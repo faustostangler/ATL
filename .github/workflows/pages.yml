@@ -32,9 +32,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          git fetch --no-tags origin "+refs/heads/*:refs/remotes/origin/*"
           git for-each-ref --format='%(refname:short) %(objectname)' refs/remotes/origin | while read -r ref sha; do
             branch="${ref#origin/}"
-            if [[ "$branch" == "HEAD" || "$branch" == "main" ]]; then
+            if [[ "$ref" == "origin" || "$branch" == "HEAD" || "$branch" == "main" ]]; then
               continue
             fi
             git branch -f "$branch" "$sha"

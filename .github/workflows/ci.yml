@@ -19,6 +19,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up uv and Python 3.12
         uses: astral-sh/setup-uv@v5
@@ -83,7 +85,7 @@ jobs:
           print(f"Verified all {len(required_assets)} bundled assets in {wheels[0]}")
           PY
 
-          uv venv /tmp/wheel-smoke
+          uv venv --python 3.12 /tmp/wheel-smoke
           uv pip install --python /tmp/wheel-smoke/bin/python dist/atl-*.whl
           /tmp/wheel-smoke/bin/atl info
           /tmp/wheel-smoke/bin/atl rebuild --out-dir /tmp/wheel-out --all-branches --target HEAD
