@@ -1,0 +1,70 @@
+name: Pages
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Check out repository with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Materialize remote wave branches as local branches
+        shell: bash
+        run: |
+          set -euo pipefail
+          git for-each-ref --format='%(refname:short) %(objectname)' refs/remotes/origin | while read -r ref sha; do
+            branch="${ref#origin/}"
+            if [[ "$branch" == "HEAD" || "$branch" == "main" ]]; then
+              continue
+            fi
+            git branch -f "$branch" "$sha"
+          done
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install locked dependencies
+        run: uv sync --locked
+
+      - name: Build static Atlas cockpit and dossiers
+        run: uv run atl rebuild --out-dir _site --all-branches --target main --markdown
+
+      - name: Prepare Pages entry point
+        run: cp _site/atlas.html _site/index.html && touch _site/.nojekyll
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

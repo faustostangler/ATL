@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - "wave-*"
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install locked dependencies
+        run: uv sync --locked
+
+      - name: Run Ruff lint check
+        run: uv run ruff check .
+
+      - name: Run Ruff format check
+        run: uv run ruff format --check .
+
+      - name: Run Mypy strict type check
+        run: uv run mypy src tests
+
+      - name: Run Import Linter boundary checks
+        run: uv run lint-imports
+
+      - name: Run Pytest with coverage
+        run: uv run pytest --cov=atl --cov-report=term-missing
+
+      - name: Run pip-audit supply-chain check
+        run: uv run pip-audit
+
+      - name: Build distribution artifacts
+        run: uv build
+
+      - name: Wheel bundling and isolated smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run python - <<'PY'
+          import glob
+          import sys
+          import zipfile
+
+          wheels = glob.glob("dist/atl-*.whl")
+          if len(wheels) != 1:
+              sys.exit(f"Expected exactly 1 wheel in dist/, found: {wheels}")
+
+          required_assets = [
+              "atl/publishing/infrastructure/web_assets/atlas_template.html",
+              "atl/publishing/infrastructure/web_assets/atlas.css",
+              "atl/publishing/infrastructure/web_assets/atlas.js",
+              "atl/publishing/infrastructure/web_assets/vendor/cytoscape.min.js",
+              "atl/publishing/infrastructure/web_assets/vendor/cytoscape-elk.js",
+              "atl/publishing/infrastructure/web_assets/vendor/d3.min.js",
+              "atl/publishing/infrastructure/web_assets/vendor/elk.bundled.js",
+          ]
+
+          with zipfile.ZipFile(wheels[0], "r") as zf:
+              names = set(zf.namelist())
+
+          missing = [asset for asset in required_assets if asset not in names]
+          if missing:
+              sys.exit(f"Missing required web assets in {wheels[0]}: {missing}")
+
+          print(f"Verified all {len(required_assets)} bundled assets in {wheels[0]}")
+          PY
+
+          uv venv /tmp/wheel-smoke
+          uv pip install --python /tmp/wheel-smoke/bin/python dist/atl-*.whl
+          /tmp/wheel-smoke/bin/atl info
+          /tmp/wheel-smoke/bin/atl rebuild --out-dir /tmp/wheel-out --all-branches --target HEAD
+          test -f /tmp/wheel-out/atlas.html
+          test -f /tmp/wheel-out/atlas_data.json
+          rm -rf /tmp/wheel-smoke /tmp/wheel-out
