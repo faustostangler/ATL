@@ -90,10 +90,33 @@ def test_diff_snapshots_detects_added_modified_removed() -> None:
     )
 
     deltas = diff_snapshots(old_snap, new_snap)
-    assert [(d.symbol, d.change) for d in deltas] == [
-        ("Added", "added"),
-        ("Changed", "modified"),
-        ("Removed", "removed"),
+    assert [(d.module, d.kind, d.symbol, d.change) for d in deltas] == [
+        ("acme.core", "class", "Added", "added"),
+        ("acme.core", "class", "Changed", "modified"),
+        ("acme.core", "class", "Removed", "removed"),
+    ]
+
+
+def test_diff_snapshots_detects_modifications_across_all_symbol_kinds() -> None:
+    """Verify modifications are detected for functions, type aliases, and constants."""
+    old_snap = _snapshot(
+        rev="old",
+        functions=(FunctionInfo(name="run", signature="run() -> int"),),
+        type_aliases=(TypeAliasInfo(name="Id", value="int"),),
+        constants=(ConstantInfo(name="LIMIT", value="1"),),
+    )
+    new_snap = _snapshot(
+        rev="new",
+        functions=(FunctionInfo(name="run", signature="run() -> str"),),
+        type_aliases=(TypeAliasInfo(name="Id", value="str"),),
+        constants=(ConstantInfo(name="LIMIT", value="2"),),
+    )
+
+    deltas = diff_snapshots(old_snap, new_snap)
+    assert [(d.module, d.kind, d.symbol, d.change) for d in deltas] == [
+        ("acme.core", "constant", "LIMIT", "modified"),
+        ("acme.core", "function", "run", "modified"),
+        ("acme.core", "type_alias", "Id", "modified"),
     ]
 
 
@@ -155,14 +178,24 @@ def test_update_lineage_tracks_introduced_and_latest() -> None:
     delta_mod = SymbolDelta(module="acme.core", symbol="Order", kind="class", change="modified")
 
     update_lineage(lineage, first, (delta_add,))
-    update_lineage(lineage, second, (delta_mod,))
+    initial = lineage[("acme.core", "class", "Order")]
+    assert initial == {
+        "introduced_sha": "1111111",
+        "introduced_date": "2026-01-01T00:00:00Z",
+        "last_sha": "1111111",
+        "last_date": "2026-01-01T00:00:00Z",
+        "last_change": "added",
+    }
 
+    update_lineage(lineage, second, (delta_mod,))
     entry = lineage[("acme.core", "class", "Order")]
-    assert entry["introduced_sha"] == "1111111"
-    assert entry["introduced_date"] == "2026-01-01T00:00:00Z"
-    assert entry["last_sha"] == "2222222"
-    assert entry["last_date"] == "2026-01-02T00:00:00Z"
-    assert entry["last_change"] == "modified"
+    assert entry == {
+        "introduced_sha": "1111111",
+        "introduced_date": "2026-01-01T00:00:00Z",
+        "last_sha": "2222222",
+        "last_date": "2026-01-02T00:00:00Z",
+        "last_change": "modified",
+    }
 
 
 def test_attach_compositions_preserves_immutability_and_copies_map() -> None:

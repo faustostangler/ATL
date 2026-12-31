@@ -13,11 +13,13 @@ from atl.contracts.atlas_types import ZonePolicy, ZoneRule
         ("acme.contracts.git_types", "contracts", "contracts"),
         ("acme.presentation.cli.app", "presentation", "presentation"),
         ("acme.config", "config", "config"),
+        ("acme.orders.domain", "orders", "domain"),
         ("acme.orders.domain.entities", "orders", "domain"),
         ("acme.orders.application.use_cases", "orders", "application"),
         ("acme.orders.infrastructure.repo", "orders", "infrastructure"),
         ("acme.orders.presentation.api", "orders", "presentation"),
         ("acme.orders", "orders", "module"),
+        ("acme.", "acme", "module"),
         ("standalone.helper", "standalone", "module"),
     ],
 )

@@ -20,6 +20,9 @@ def test_parse_docstring_parses_google_style_sections() -> None:
 
     Extended summary line.
 
+    CustomHeader:
+        ignored text.
+
     Arguments:
         source: Input source text
             spanning two lines.
@@ -36,7 +39,8 @@ def test_parse_docstring_parses_google_style_sections() -> None:
         ValueError: When source is empty.
 
     Note:
-        Pure helper without side effects.
+        Pure helper
+        without side effects.
     """
 
     doc = parse_docstring(raw)
@@ -53,14 +57,15 @@ def test_parse_docstring_parses_google_style_sections() -> None:
 
 
 def test_parse_docstring_handles_args_alias() -> None:
-    """Verify standard Args: header behaves identically to Arguments:."""
+    """Verify Args: directly after summary, colon continuations, and deep indents."""
     raw = """Do work.
-
     Args:
         count (int): Number of items.
+         note: stays attached to count.
     """
     doc = parse_docstring(raw)
-    assert doc.args == (("count", "Number of items."),)
+    assert doc.summary == "Do work."
+    assert doc.args == (("count", "Number of items. note: stays attached to count."),)
 
 
 @given(text=st.one_of(st.none(), st.text()))

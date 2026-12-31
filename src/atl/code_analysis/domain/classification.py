@@ -6,6 +6,13 @@ Pure Functional Core module classifying dotted module names into
 
 from atl.contracts.atlas_types import ZonePolicy
 
+_ROOT_SPECIAL_CONTEXTS: frozenset[str] = frozenset(
+    {"shared_kernel", "contracts", "presentation", "config"}
+)
+_HEXAGONAL_LAYERS: frozenset[str] = frozenset(
+    {"domain", "application", "infrastructure", "presentation"}
+)
+
 
 def classify_context_and_layer(
     module_name: str,
@@ -23,8 +30,28 @@ def classify_context_and_layer(
         Tuple `(context, layer)` identifying architectural context and layer.
     """
 
-    # Defer implementation until Phase 4 Green.
-    raise NotImplementedError("classify_context_and_layer is not implemented yet.")
+    # Strip root package prefix when present so classification stays repo-agnostic.
+    prefix = f"{root_pkg}."
+    relative = module_name[len(prefix) :] if module_name.startswith(prefix) else module_name
+    parts = [part for part in relative.split(".") if part]
+    if not parts:
+        return root_pkg, "module"
+
+    context = parts[0]
+
+    # Apply explicit ZonePolicy classification when supplied by caller.
+    if zone_policy is not None:
+        return context, zone_policy.classify_zone(module_name)
+
+    # Recognize canonical root-level architectural packages.
+    if context in _ROOT_SPECIAL_CONTEXTS:
+        return context, context
+
+    # Recognize standard Hexagonal sublayers inside a bounded context.
+    if len(parts) >= 2 and parts[1] in _HEXAGONAL_LAYERS:
+        return context, parts[1]
+
+    return context, "module"
 
 
 __all__: list[str] = ["classify_context_and_layer"]

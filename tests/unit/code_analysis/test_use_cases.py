@@ -1,30 +1,38 @@
 """Unit tests for `atl.code_analysis.application.use_cases`."""
 
+import inspect
+
 from atl.code_analysis.application.use_cases import BuildRepoSnapshotUseCase
 from atl.contracts.ast_types import ModuleSnapshot, TestModuleInfo
-from atl.contracts.atlas_types import ZonePolicy
+from atl.contracts.atlas_types import ZonePolicy, ZoneRule
 
 
 class _InMemoryFileSource:
-    """Minimal in-memory RevisionFileSourcePort double."""
+    """Minimal in-memory RevisionFileSourcePort double recording calls."""
 
     def __init__(self, files: dict[str, str | None]) -> None:
         self._files = files
+        self.list_calls: list[tuple[str, str]] = []
+        self.read_calls: list[tuple[str, str]] = []
 
     def list_tree_files(self, rev: str, prefix: str = "") -> tuple[str, ...]:
-        del rev
+        self.list_calls.append((rev, prefix))
         if not prefix:
             return tuple(sorted(self._files))
         norm = prefix.rstrip("/")
         return tuple(sorted(p for p in self._files if p == norm or p.startswith(f"{norm}/")))
 
     def read_file_at_rev(self, rev: str, repo_path: str) -> str | None:
-        del rev
+        self.read_calls.append((rev, repo_path))
         return self._files.get(repo_path)
 
 
 class _StubExtractor:
-    """Minimal in-memory LanguageExtractorPort stub for `.py` files."""
+    """Minimal in-memory LanguageExtractorPort stub recording call arguments."""
+
+    def __init__(self) -> None:
+        self.module_calls: list[tuple[str, str, str, str, ZonePolicy]] = []
+        self.test_calls: list[tuple[str, str, str]] = []
 
     @property
     def language_name(self) -> str:
@@ -42,10 +50,13 @@ class _StubExtractor:
         root_pkg: str,
         zone_policy: ZonePolicy,
     ) -> ModuleSnapshot | None:
-        del src_root, root_pkg, zone_policy
+        self.module_calls.append((repo_path, source, src_root, root_pkg, zone_policy))
         if "BROKEN" in source:
             return None
-        return ModuleSnapshot(module=repo_path.replace("/", ".").removesuffix(".py"), path=repo_path)
+        return ModuleSnapshot(
+            module=repo_path.replace("/", ".").removesuffix(".py"),
+            path=repo_path,
+        )
 
     def extract_test_module(
         self,
@@ -53,7 +64,7 @@ class _StubExtractor:
         source: str,
         root_pkg: str,
     ) -> TestModuleInfo | None:
-        del root_pkg
+        self.test_calls.append((repo_path, source, root_pkg))
         if "BROKEN" in source:
             return None
         return TestModuleInfo(
@@ -65,27 +76,67 @@ class _StubExtractor:
 
 def test_build_repo_snapshot_routes_by_extension_and_skips_unparseable() -> None:
     """Verify BuildRepoSnapshotUseCase skips missing, broken, and unsupported files."""
+    rev = "a" * 40
     files: dict[str, str | None] = {
-        "src/acme/ok.py": "VALUE = 1\n",
-        "src/acme/broken.py": "BROKEN SYNTAX\n",
-        "src/acme/missing.py": None,
-        "src/acme/notes.md": "# ignored\n",
-        "tests/test_ok.py": "def test_ok(): pass\n",
-        "tests/test_broken.py": "BROKEN\n",
+        "src/acme/a_notes.md": "# ignored\n",
+        "src/acme/b_missing.py": None,
+        "src/acme/c_broken.py": "BROKEN SYNTAX\n",
+        "src/acme/d_ok.py": "VALUE = 1\n",
+        "tests/a_notes.md": "# ignored\n",
+        "tests/b_missing.py": None,
+        "tests/c_broken.py": "BROKEN\n",
+        "tests/d_ok.py": "def test_ok(): pass\n",
     }
+    file_source = _InMemoryFileSource(files)
+    extractor = _StubExtractor()
+    custom_policy = ZonePolicy(
+        rules=(ZoneRule(pattern="acme.core", zone="Core", match_kind="prefix"),),
+        default_zone="Custom",
+    )
     use_case = BuildRepoSnapshotUseCase(
-        file_source=_InMemoryFileSource(files),
-        extractors=(_StubExtractor(),),
+        file_source=file_source,
+        extractors=(extractor,),
+        zone_policy=custom_policy,
     )
 
     snapshot = use_case.execute(
-        rev="a" * 40,
+        rev=rev,
         src_root="src",
         tests_root="tests",
         root_pkg="acme",
     )
 
-    assert snapshot.rev == "a" * 40
-    assert snapshot.commit_sha == "a" * 40
-    assert [m.path for m in snapshot.modules] == ["src/acme/ok.py"]
-    assert [t.path for t in snapshot.test_modules] == ["tests/test_ok.py"]
+    assert snapshot.rev == rev
+    assert snapshot.commit_sha == rev
+    assert [m.path for m in snapshot.modules] == ["src/acme/d_ok.py"]
+    assert [t.path for t in snapshot.test_modules] == ["tests/d_ok.py"]
+    assert file_source.list_calls == [(rev, "src"), (rev, "tests")]
+    assert (rev, "src/acme/d_ok.py") in file_source.read_calls
+    assert (rev, "tests/d_ok.py") in file_source.read_calls
+    assert extractor.module_calls[-1] == (
+        "src/acme/d_ok.py",
+        "VALUE = 1\n",
+        "src",
+        "acme",
+        custom_policy,
+    )
+    assert extractor.test_calls[-1] == (
+        "tests/d_ok.py",
+        "def test_ok(): pass\n",
+        "acme",
+    )
+
+
+def test_build_repo_snapshot_defaults_to_hexagonal_zone_policy() -> None:
+    """Verify default zone_policy builds ZonePolicy.default_hexagonal(root_pkg)."""
+    rev = "b" * 40
+    file_source = _InMemoryFileSource({"src/acme/mod.py": "X = 1\n"})
+    extractor = _StubExtractor()
+    use_case = BuildRepoSnapshotUseCase(file_source=file_source, extractors=(extractor,))
+
+    use_case.execute(rev=rev, src_root="src", tests_root="tests", root_pkg="acme")
+    _, _, _, _, policy = extractor.module_calls[0]
+    assert policy == ZonePolicy.default_hexagonal("acme")
+    assert inspect.signature(BuildRepoSnapshotUseCase.execute).parameters["docs_root"].default == (
+        "docs"
+    )

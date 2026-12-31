@@ -5,9 +5,10 @@ to construct immutable `RepoSnapshot` objects.
 """
 
 from collections.abc import Sequence
+from pathlib import PurePosixPath
 
 from atl.code_analysis.application.ports import LanguageExtractorPort, RevisionFileSourcePort
-from atl.contracts.ast_types import RepoSnapshot
+from atl.contracts.ast_types import ModuleSnapshot, RepoSnapshot, TestModuleInfo
 from atl.contracts.atlas_types import ZonePolicy
 
 
@@ -31,6 +32,14 @@ class BuildRepoSnapshotUseCase:
         self._extractors = tuple(extractors)
         self._zone_policy = zone_policy
 
+    def _find_extractor(self, repo_path: str) -> LanguageExtractorPort | None:
+        """Return the first extractor matching `repo_path`'s suffix, or `None`."""
+        suffix = PurePosixPath(repo_path).suffix.lower()
+        for extractor in self._extractors:
+            if suffix in extractor.supported_extensions:
+                return extractor
+        return None
+
     def execute(
         self,
         rev: str,
@@ -51,9 +60,41 @@ class BuildRepoSnapshotUseCase:
         Returns:
             Immutable `RepoSnapshot` containing parsed modules and test modules.
         """
+        del docs_root
+        zone_policy = self._zone_policy or ZonePolicy.default_hexagonal(root_pkg)
 
-        # Defer implementation until Phase 4 Green.
-        raise NotImplementedError("BuildRepoSnapshotUseCase.execute is not implemented yet.")
+        # Extract source modules routed by file extension while skipping unparseable files.
+        modules: list[ModuleSnapshot] = []
+        for repo_path in self._file_source.list_tree_files(rev, src_root):
+            extractor = self._find_extractor(repo_path)
+            if extractor is None:
+                continue
+            source = self._file_source.read_file_at_rev(rev, repo_path)
+            if source is None:
+                continue
+            parsed = extractor.extract_module(repo_path, source, src_root, root_pkg, zone_policy)
+            if parsed is not None:
+                modules.append(parsed)
+
+        # Extract test modules routed by file extension while skipping unparseable files.
+        test_modules: list[TestModuleInfo] = []
+        for repo_path in self._file_source.list_tree_files(rev, tests_root):
+            extractor = self._find_extractor(repo_path)
+            if extractor is None:
+                continue
+            source = self._file_source.read_file_at_rev(rev, repo_path)
+            if source is None:
+                continue
+            parsed_test = extractor.extract_test_module(repo_path, source, root_pkg)
+            if parsed_test is not None:
+                test_modules.append(parsed_test)
+
+        return RepoSnapshot(
+            rev=rev,
+            commit_sha=rev,
+            modules=tuple(modules),
+            test_modules=tuple(test_modules),
+        )
 
 
 __all__: list[str] = ["BuildRepoSnapshotUseCase"]
