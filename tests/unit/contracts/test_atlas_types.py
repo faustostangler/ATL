@@ -12,6 +12,7 @@ from hypothesis import strategies as st
 from atl.contracts.atlas_types import (
     SCHEMA_VERSION,
     AtlasStats,
+    ProjectMetadata,
     RenderJob,
     ZonePolicy,
     ZoneRule,
@@ -176,3 +177,20 @@ def test_render_job_rejects_blank_fields(field_name: str, bad_value: str) -> Non
 
     with pytest.raises(ValueError, match=f"\\A{field_name} must be a non-empty string\\Z"):
         RenderJob(**kwargs)
+
+
+def test_project_metadata_defaults_and_frozen() -> None:
+    """ProjectMetadata provides defaults and enforces immutability."""
+    meta = ProjectMetadata(
+        slug="demo-a1b2c3d4",
+        repo_path="/repos/demo",
+        repo_name="demo",
+        brand_mark="DM",
+        branch_tips_fingerprint="abc123",
+        updated_at="2026-12-31T00:00:00+00:00",
+    )
+
+    assert meta.status == "cached"
+    assert meta.has_offline_html is False
+    with pytest.raises(FrozenInstanceError):
+        meta.slug = "other"  # type: ignore[misc]

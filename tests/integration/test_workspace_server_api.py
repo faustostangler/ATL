@@ -1,0 +1,169 @@
+"""Integration tests for the live loopback Workspace Server HTTP API."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import threading
+import urllib.error
+import urllib.request
+from collections.abc import Iterator
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from atl.presentation.workspace_service import WorkspaceProjectService
+from atl.publishing.infrastructure.assets import PackageAssetLoader
+from atl.publishing.infrastructure.http_server import create_workspace_server
+
+
+def _init_sample_repo(repo_dir: Path, name: str) -> Path:
+    """Create a minimal git repository with one Python module and commit."""
+    pkg = repo_dir / "src" / name
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text('"""Sample package."""\n', encoding="utf-8")
+    (pkg / "app.py").write_text("def add(a: int, b: int) -> int:\n    return a + b\n", "utf-8")
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo_dir, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "dev@example.com"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "config", "user.name", "Dev"], cwd=repo_dir, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo_dir, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "feat: initial commit"],
+        cwd=repo_dir,
+        check=True,
+        capture_output=True,
+    )
+    return repo_dir
+
+
+@pytest.fixture
+def live_workspace(
+    tmp_path: Path,
+) -> Iterator[tuple[str, Path, Path, ThreadingHTTPServer]]:
+    """Start an ephemeral loopback Workspace Server backed by a temp git repo."""
+    repo = _init_sample_repo(tmp_path / "demo_repo", "demo_repo")
+    data_dir = tmp_path / "cache"
+    service = WorkspaceProjectService(data_dir=data_dir, workspace_dir=tmp_path)
+    server = create_workspace_server(
+        workspace_service=service,
+        asset_loader=PackageAssetLoader(),
+        port=0,
+        default_repo=str(repo),
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address[0], server.server_address[1]
+    base_url = f"http://{host}:{port}"
+    try:
+        yield base_url, repo, data_dir, server
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def _post_json(url: str, body: dict[str, Any]) -> tuple[int, dict[str, str], dict[str, Any]]:
+    """Send a JSON POST request and return status, headers, and decoded body."""
+    data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req) as resp:
+        return (
+            resp.status,
+            {k.lower(): v for k, v in resp.headers.items()},
+            json.loads(resp.read().decode("utf-8")),
+        )
+
+
+def test_workspace_server_routes_headers_and_clean_repo(
+    live_workspace: tuple[str, Path, Path, ThreadingHTTPServer],
+) -> None:
+    """Verify shell, allowlisted assets, load/cache/rebuild/export, and security headers."""
+    base_url, repo, data_dir, server = live_workspace
+    assert server.server_address[0] == "127.0.0.1"
+
+    # Root shell serves lightweight HTML referencing /assets/*.
+    with urllib.request.urlopen(f"{base_url}/") as resp:
+        headers = {k.lower(): v for k, v in resp.headers.items()}
+        body = resp.read().decode("utf-8")
+        assert resp.status == 200
+        assert headers.get("x-content-type-options") == "nosniff"
+        assert headers.get("referrer-policy") == "no-referrer"
+        assert "/assets/atlas.css" in body
+        assert "/assets/atlas.js" in body
+
+    # Allowlisted asset returns 200 with security headers.
+    with urllib.request.urlopen(f"{base_url}/assets/atlas.css") as resp:
+        assert resp.status == 200
+        assert resp.headers.get("X-Content-Type-Options") == "nosniff"
+
+    # Disallowed and traversal asset paths return 400 or 404.
+    for bad_path in ("/assets/secret.py", "/assets/../assets.py", "/assets/atlas_template.html"):
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(f"{base_url}{bad_path}")
+        assert exc_info.value.code in (400, 404)
+
+    # Initial project listing includes discovered repo.
+    with urllib.request.urlopen(f"{base_url}/api/projects") as resp:
+        listing = json.loads(resp.read().decode("utf-8"))
+        assert resp.status == 200
+        assert len(listing["projects"]) == 1
+
+    # Load miss, cache hit, and force rebuild.
+    status_miss, hdrs_miss, miss = _post_json(
+        f"{base_url}/api/projects/load",
+        {"repo_path": str(repo)},
+    )
+    assert status_miss == 200
+    assert hdrs_miss.get("x-content-type-options") == "nosniff"
+    assert miss["cache_hit"] is False
+
+    _, _, hit = _post_json(
+        f"{base_url}/api/projects/load",
+        {"repo_path": str(repo)},
+    )
+    assert hit["cache_hit"] is True
+
+    _, _, rebuilt = _post_json(
+        f"{base_url}/api/projects/load",
+        {"repo_path": str(repo), "force_rebuild": True},
+    )
+    assert rebuilt["cache_hit"] is False
+
+    # Export writes offline HTML inside data_dir while keeping repo clean.
+    slug = miss["metadata"]["slug"]
+    status_exp, _, exported = _post_json(f"{base_url}/api/projects/{slug}/export", {})
+    assert status_exp == 200
+    assert Path(exported["path"]).is_file()
+    assert Path(exported["path"]).is_relative_to(data_dir.resolve())
+    assert not (repo / "_site").exists()
+    assert not (repo / ".atlas_state.json").exists()
+
+    # Invalid repository returns 400.
+    req_bad = urllib.request.Request(
+        f"{base_url}/api/projects/load",
+        data=json.dumps({"repo_path": str(repo / "does-not-exist")}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with pytest.raises(urllib.error.HTTPError) as exc_bad:
+        urllib.request.urlopen(req_bad)
+    assert exc_bad.value.code == 400
+
+    # Oversized POST > 64 KB returns 413.
+    oversized = b"{" + (b"x" * 70_000) + b"}"
+    req_big = urllib.request.Request(
+        f"{base_url}/api/projects/load",
+        data=oversized,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with pytest.raises(urllib.error.HTTPError) as exc_big:
+        urllib.request.urlopen(req_big)
+    assert exc_big.value.code == 413

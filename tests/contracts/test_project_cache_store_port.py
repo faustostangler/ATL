@@ -1,0 +1,142 @@
+"""Shared Port Contract tests for ProjectCacheStorePort and named asset allowlist."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from atl.contracts.atlas_types import ProjectMetadata
+from atl.publishing.application.ports import ProjectCacheStorePort
+from atl.publishing.domain.errors import AssetNotFoundError, InvalidSlugError
+from atl.publishing.infrastructure.assets import SERVABLE_ASSET_TYPES, PackageAssetLoader
+from atl.publishing.infrastructure.project_store import FilesystemProjectCacheStore
+
+
+class InMemoryProjectCacheStore:
+    """In-memory reference adapter implementing `ProjectCacheStorePort`."""
+
+    def __init__(self) -> None:
+        """Initialize empty in-memory project cache tables."""
+        self._meta: dict[str, ProjectMetadata] = {}
+        self._payloads: dict[str, dict[str, Any]] = {}
+        self._html: dict[str, str] = {}
+
+    def list_projects(self) -> list[ProjectMetadata]:
+        """Return cached project metadata sorted by slug."""
+        return [self._meta[key] for key in sorted(self._meta)]
+
+    def load_metadata(self, slug: str) -> ProjectMetadata | None:
+        """Return metadata for a validated slug, or None when absent."""
+        from atl.publishing.domain.project_store import validate_project_slug
+
+        valid = validate_project_slug(slug)
+        return self._meta.get(valid)
+
+    def load_payload(self, slug: str) -> dict[str, Any] | None:
+        """Return cached JSON payload for a validated slug, or None when absent."""
+        from atl.publishing.domain.project_store import validate_project_slug
+
+        valid = validate_project_slug(slug)
+        return self._payloads.get(valid)
+
+    def save_project(self, metadata: ProjectMetadata, payload: dict[str, Any]) -> None:
+        """Store project metadata and payload keyed by validated slug."""
+        from atl.publishing.domain.project_store import validate_project_slug
+
+        valid = validate_project_slug(metadata.slug)
+        self._meta[valid] = metadata
+        self._payloads[valid] = payload
+
+    def save_offline_html(self, slug: str, html_content: str) -> Path:
+        """Store offline HTML content and return synthetic path."""
+        from atl.publishing.domain.project_store import validate_project_slug
+
+        valid = validate_project_slug(slug)
+        self._html[valid] = html_content
+        if valid in self._meta:
+            old = self._meta[valid]
+            self._meta[valid] = ProjectMetadata(
+                slug=old.slug,
+                repo_path=old.repo_path,
+                repo_name=old.repo_name,
+                brand_mark=old.brand_mark,
+                branch_tips_fingerprint=old.branch_tips_fingerprint,
+                updated_at=old.updated_at,
+                status=old.status,
+                has_offline_html=True,
+            )
+        return Path(f"/memory/projects/{valid}/atlas.html")
+
+
+@pytest.fixture(params=["in_memory", "filesystem"])
+def cache_store(request: pytest.FixtureRequest, tmp_path: Path) -> ProjectCacheStorePort:
+    """Yield both in-memory and filesystem ProjectCacheStorePort implementations."""
+    if request.param == "in_memory":
+        return InMemoryProjectCacheStore()
+    return FilesystemProjectCacheStore(tmp_path / "atl-cache")
+
+
+def _sample_metadata(slug: str = "demo-1234abcd") -> ProjectMetadata:
+    """Build deterministic ProjectMetadata fixture."""
+    return ProjectMetadata(
+        slug=slug,
+        repo_path="/repos/demo",
+        repo_name="demo",
+        brand_mark="DM",
+        branch_tips_fingerprint="fp-1",
+        updated_at="2026-12-31T00:00:00+00:00",
+    )
+
+
+def test_project_cache_store_roundtrip(cache_store: ProjectCacheStorePort) -> None:
+    """Saved metadata, payload, and offline HTML roundtrip through the store."""
+    assert cache_store.list_projects() == []
+    meta = _sample_metadata()
+    payload = {"repo_name": "demo", "commits": []}
+
+    cache_store.save_project(meta, payload)
+
+    loaded_meta = cache_store.load_metadata(meta.slug)
+    assert loaded_meta is not None
+    assert loaded_meta.slug == meta.slug
+    assert loaded_meta.has_offline_html is False
+    assert cache_store.load_payload(meta.slug) == payload
+    assert len(cache_store.list_projects()) == 1
+
+    html_path = cache_store.save_offline_html(meta.slug, "<html>ok</html>")
+    assert html_path.name == "atlas.html"
+
+    refreshed = cache_store.load_metadata(meta.slug)
+    assert refreshed is not None
+    assert refreshed.has_offline_html is True
+
+
+@pytest.mark.parametrize("bad_slug", ["../escape", "UPPER", "nested/slug", ""])
+def test_project_cache_store_rejects_bad_slugs(
+    cache_store: ProjectCacheStorePort,
+    bad_slug: str,
+) -> None:
+    """Store methods reject invalid or traversal slugs."""
+    with pytest.raises(InvalidSlugError):
+        cache_store.load_metadata(bad_slug)
+
+    with pytest.raises(InvalidSlugError):
+        cache_store.load_payload(bad_slug)
+
+    with pytest.raises(InvalidSlugError):
+        cache_store.save_offline_html(bad_slug, "<html/>")
+
+
+def test_package_asset_loader_read_named_asset_allowlist() -> None:
+    """read_named_asset serves only explicitly allowlisted web assets."""
+    loader = PackageAssetLoader()
+    for rel_path, expected_mime in SERVABLE_ASSET_TYPES.items():
+        data, content_type = loader.read_named_asset(rel_path)
+        assert len(data) > 0
+        assert content_type == expected_mime
+
+    for forbidden in ("atlas_template.html", "../assets.py", "secret.py", "vendor/unknown.js"):
+        with pytest.raises(AssetNotFoundError):
+            loader.read_named_asset(forbidden)
