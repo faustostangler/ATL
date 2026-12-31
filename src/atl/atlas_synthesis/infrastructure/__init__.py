@@ -1,3 +1,5 @@
 """Infrastructure layer for the Atlas Synthesis bounded context."""
 
-__all__: list[str] = []
+from atl.atlas_synthesis.infrastructure.json_writer import JsonAtlasWriter
+
+__all__: list[str] = ["JsonAtlasWriter"]
