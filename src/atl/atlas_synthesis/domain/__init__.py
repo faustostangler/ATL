@@ -1,3 +1,31 @@
 """Domain layer for the Atlas Synthesis bounded context."""
 
-__all__: list[str] = []
+from atl.atlas_synthesis.domain.errors import (
+    AtlasSynthesisError,
+    EmptyHistoryError,
+    SnapshotMismatchError,
+)
+from atl.atlas_synthesis.domain.graph_builder import build_edges, slice_snippet
+from atl.atlas_synthesis.domain.metrics import (
+    CumulativeState,
+    classify_commit_category,
+    compute_docstring_coverage,
+    derive_brand_mark,
+    update_cumulative_metrics,
+)
+from atl.atlas_synthesis.domain.payload_builder import SourceLookup, build_atlas_payload
+
+__all__: list[str] = [
+    "AtlasSynthesisError",
+    "CumulativeState",
+    "EmptyHistoryError",
+    "SnapshotMismatchError",
+    "SourceLookup",
+    "build_atlas_payload",
+    "build_edges",
+    "classify_commit_category",
+    "compute_docstring_coverage",
+    "derive_brand_mark",
+    "slice_snippet",
+    "update_cumulative_metrics",
+]
