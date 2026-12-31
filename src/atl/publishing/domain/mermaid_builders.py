@@ -22,7 +22,13 @@ def safe_id(raw: str) -> str:
 
 def safe_flow_label(raw: str) -> str:
     """Escape a label for safe inclusion inside a Mermaid flowchart node."""
-    return raw.replace("\r", " ").replace("\n", " ").replace('"', "'").replace("<", "&lt;").replace(">", "&gt;")
+    return (
+        raw.replace("\r", " ")
+        .replace("\n", " ")
+        .replace('"', "'")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+    )
 
 
 def safe_class_member(raw: str) -> str:
