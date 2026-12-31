@@ -4,7 +4,12 @@ All value objects use `@dataclass(frozen=True, slots=True)` and enforce invarian
 at construction time, raising `ValueError` on invalid input.
 """
 
+import re
 from dataclasses import dataclass
+
+from atl.shared_kernel._validation import require_trimmed_non_empty, require_valid_sha
+
+_REF_TAG_PATTERN = re.compile(r"\A(?:ADR|SPEC)-\d{3,4}\Z")
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,8 +21,8 @@ class CommitSha:
     def __post_init__(self) -> None:
         """Validate and normalize SHA string at construction."""
 
-        # Defer implementation until Phase 4 Green.
-        raise NotImplementedError("CommitSha is not implemented yet.")
+        # Store normalized lowercase SHA on the frozen instance.
+        object.__setattr__(self, "value", require_valid_sha(self.value, "sha"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,8 +34,8 @@ class BranchName:
     def __post_init__(self) -> None:
         """Validate and trim branch name at construction."""
 
-        # Defer implementation until Phase 4 Green.
-        raise NotImplementedError("BranchName is not implemented yet.")
+        # Store trimmed branch identifier on the frozen instance.
+        object.__setattr__(self, "value", require_trimmed_non_empty(self.value, "branch"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,8 +50,22 @@ class RepoRelPath:
     def __post_init__(self) -> None:
         """Validate path traversal safety at construction."""
 
-        # Defer implementation until Phase 4 Green.
-        raise NotImplementedError("RepoRelPath is not implemented yet.")
+        # Reject blank input first before inspecting separators and segments.
+        normalized = require_trimmed_non_empty(self.value, "path")
+
+        # Block NUL byte injection and cross-platform backslash smuggling.
+        if "\x00" in normalized or "\\" in normalized:
+            raise ValueError("path must not contain backslashes or NUL bytes.")
+
+        # Block absolute POSIX paths escaping repository root.
+        if normalized.startswith("/"):
+            raise ValueError("path must be relative, not absolute.")
+
+        # Block parent-directory traversal segments.
+        if ".." in normalized.split("/"):
+            raise ValueError("path must not contain '..' traversal segments.")
+
+        object.__setattr__(self, "value", normalized)
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,8 +77,8 @@ class ModuleName:
     def __post_init__(self) -> None:
         """Validate and trim module name at construction."""
 
-        # Defer implementation until Phase 4 Green.
-        raise NotImplementedError("ModuleName is not implemented yet.")
+        # Store trimmed module identifier on the frozen instance.
+        object.__setattr__(self, "value", require_trimmed_non_empty(self.value, "module"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,8 +90,12 @@ class RefTag:
     def __post_init__(self) -> None:
         """Validate canonical ADR/SPEC reference tag format at construction."""
 
-        # Defer implementation until Phase 4 Green.
-        raise NotImplementedError("RefTag is not implemented yet.")
+        # Trim surrounding whitespace before validating canonical identifier format.
+        normalized = require_trimmed_non_empty(self.value, "ref_tag")
+        if not _REF_TAG_PATTERN.fullmatch(normalized):
+            raise ValueError("ref_tag must match ^(?:ADR|SPEC)-\\d{3,4}$.")
+
+        object.__setattr__(self, "value", normalized)
 
 
 __all__: list[str] = [

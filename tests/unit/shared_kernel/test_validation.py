@@ -28,6 +28,7 @@ def test_require_trimmed_non_empty_rejects_blank_values(raw: str) -> None:
     [
         ("abcdef1", "abcdef1"),
         ("  ABCDEF1234567890  ", "abcdef1234567890"),
+        ("  abcdef1\n", "abcdef1"),
         ("0" * 40, "0" * 40),
     ],
 )
@@ -43,7 +44,7 @@ def test_require_valid_sha_normalizes_valid_hex(raw: str, expected: str) -> None
         "abc123",
         "a" * 41,
         "abcdefg",
-        "1234567\n",
+        "1234567\n8",
         "123 5678",
     ],
 )

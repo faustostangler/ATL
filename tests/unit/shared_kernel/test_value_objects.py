@@ -1,5 +1,6 @@
 """Unit and property tests for `atl.shared_kernel.value_objects`."""
 
+import re
 from dataclasses import FrozenInstanceError
 from typing import Any
 
@@ -21,7 +22,7 @@ def test_commit_sha_normalizes_and_rejects_invalid() -> None:
     sha = CommitSha("  DeadBEEF12  ")
     assert sha.value == "deadbeef12"
 
-    with pytest.raises(ValueError, match="sha"):
+    with pytest.raises(ValueError, match=r"\Asha must be 7 to 40 hexadecimal characters\.\Z"):
         CommitSha("12345")
 
 
@@ -43,7 +44,7 @@ def test_branch_name_trims_and_rejects_blank() -> None:
     """Verify BranchName trims valid names and rejects blank input."""
     assert BranchName("  main  ").value == "main"
 
-    with pytest.raises(ValueError, match="branch"):
+    with pytest.raises(ValueError, match=r"\Abranch must not be empty\.\Z"):
         BranchName("   ")
 
 
@@ -51,7 +52,7 @@ def test_module_name_trims_and_rejects_blank() -> None:
     """Verify ModuleName trims valid module identifiers and rejects blank input."""
     assert ModuleName("  atl.shared_kernel  ").value == "atl.shared_kernel"
 
-    with pytest.raises(ValueError, match="module"):
+    with pytest.raises(ValueError, match=r"\Amodule must not be empty\.\Z"):
         ModuleName("")
 
 
@@ -69,21 +70,24 @@ def test_repo_rel_path_accepts_safe_relative_paths(raw: str, expected: str) -> N
 
 
 @pytest.mark.parametrize(
-    "unsafe_path",
+    ("unsafe_path", "expected_message"),
     [
-        "",
-        "   ",
-        "/etc/passwd",
-        "../secret.py",
-        "a/../../b.py",
-        "a/..",
-        "dir\\file.py",
-        "a\x00b",
+        ("", "path must not be empty."),
+        ("   ", "path must not be empty."),
+        ("/etc/passwd", "path must be relative, not absolute."),
+        ("../secret.py", "path must not contain '..' traversal segments."),
+        ("a/../../b.py", "path must not contain '..' traversal segments."),
+        ("a/..", "path must not contain '..' traversal segments."),
+        ("dir\\file.py", "path must not contain backslashes or NUL bytes."),
+        ("a\x00b", "path must not contain backslashes or NUL bytes."),
     ],
 )
-def test_repo_rel_path_blocks_traversal_and_unsafe_paths(unsafe_path: str) -> None:
+def test_repo_rel_path_blocks_traversal_and_unsafe_paths(
+    unsafe_path: str,
+    expected_message: str,
+) -> None:
     """Verify RepoRelPath rejects blank, absolute, traversal, backslash, and NUL paths."""
-    with pytest.raises(ValueError, match="path"):
+    with pytest.raises(ValueError, match=f"\\A{re.escape(expected_message)}\\Z"):
         RepoRelPath(unsafe_path)
 
 
@@ -100,10 +104,19 @@ def test_ref_tag_accepts_canonical_identifiers(tag: str) -> None:
     assert RefTag(f"  {tag}  ").value == tag
 
 
-@pytest.mark.parametrize("tag", ["", "RFC-001", "ADR-12", "SPEC-12345", "adr-001"])
-def test_ref_tag_rejects_non_canonical_identifiers(tag: str) -> None:
+@pytest.mark.parametrize(
+    ("tag", "expected_message"),
+    [
+        ("", "ref_tag must not be empty."),
+        ("RFC-001", "ref_tag must match ^(?:ADR|SPEC)-\\d{3,4}$."),
+        ("ADR-12", "ref_tag must match ^(?:ADR|SPEC)-\\d{3,4}$."),
+        ("SPEC-12345", "ref_tag must match ^(?:ADR|SPEC)-\\d{3,4}$."),
+        ("adr-001", "ref_tag must match ^(?:ADR|SPEC)-\\d{3,4}$."),
+    ],
+)
+def test_ref_tag_rejects_non_canonical_identifiers(tag: str, expected_message: str) -> None:
     """Verify RefTag rejects non-canonical reference tags."""
-    with pytest.raises(ValueError, match="ref_tag"):
+    with pytest.raises(ValueError, match=f"\\A{re.escape(expected_message)}\\Z"):
         RefTag(tag)
 
 

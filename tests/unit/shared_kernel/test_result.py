@@ -7,12 +7,12 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from atl.shared_kernel.result import Err, Ok, Result
+from atl.shared_kernel.result import Err, Ok
 
 
 def test_ok_semantics_and_combinators() -> None:
     """Verify Ok properties, unwrap behavior, and functor/monad combinators."""
-    ok: Result[int, str] = Ok(10)
+    ok: Ok[int] = Ok(10)
 
     assert ok.is_ok is True
     assert ok.is_err is False
@@ -23,7 +23,7 @@ def test_ok_semantics_and_combinators() -> None:
     assert ok.and_then(lambda _x: Err("boom")) == Err("boom")
 
     # Verify calling unwrap_err on Ok fails explicitly.
-    with pytest.raises(ValueError, match="Ok"):
+    with pytest.raises(ValueError, match=r"\ACannot call unwrap_err\(\) on Ok\.\Z"):
         ok.unwrap_err()
 
 
@@ -36,18 +36,21 @@ def test_err_semantics_and_short_circuiting() -> None:
         called = True
         return value + 1
 
+    def chain_fail(value: int) -> Ok[int]:
+        return Ok(fail_if_called(value))
+
     err: Err[str] = Err("bad")
 
     assert err.is_ok is False
     assert err.is_err is True
     assert err.unwrap_err() == "bad"
     assert err.map(fail_if_called) == Err("bad")
-    assert err.and_then(lambda x: Ok(fail_if_called(x))) == Err("bad")
+    assert err.and_then(chain_fail) == Err("bad")
     assert called is False
     assert err.map_err(str.upper) == Err("BAD")
 
     # Verify calling unwrap on Err fails explicitly.
-    with pytest.raises(ValueError, match="Err"):
+    with pytest.raises(ValueError, match=r"\ACannot call unwrap\(\) on Err\.\Z"):
         err.unwrap()
 
 
