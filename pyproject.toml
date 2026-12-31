@@ -159,6 +159,10 @@ source_paths = [
 also_copy = [
     "src/atl/__init__.py",
     "src/atl/config.py",
+    "src/atl/git_history/infrastructure",
+    "src/atl/code_analysis/infrastructure",
     "src/atl/atlas_synthesis/infrastructure",
+    "src/atl/publishing/infrastructure",
+    "src/atl/presentation",
 ]
 pytest_add_cli_args_test_selection = ["tests/unit"]

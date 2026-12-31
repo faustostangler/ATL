@@ -379,7 +379,7 @@ class AtlasOrchestrator:
             default_repo=default_repo.as_posix() if default_repo is not None else "",
         )
         bound_host = str(server.server_address[0])
-        bound_port = int(server.server_address[1])
+        bound_port = server.server_address[1]
 
         # Open browser only after the listening socket is bound and ready.
         if open_browser:

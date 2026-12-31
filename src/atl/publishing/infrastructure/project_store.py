@@ -124,9 +124,9 @@ class FilesystemProjectCacheStore:
         state_path.write_text(json.dumps(state_data, indent=2) + "\n", encoding="utf-8")
 
         meta_dict = asdict(metadata)
-        meta_dict["has_offline_html"] = (project_dir / _OFFLINE_HTML_FILE).is_file() or bool(
-            metadata.has_offline_html
-        )
+        meta_dict["has_offline_html"] = (
+            project_dir / _OFFLINE_HTML_FILE
+        ).is_file() or metadata.has_offline_html
         meta_path = project_dir / _METADATA_FILE
         meta_path.write_text(json.dumps(meta_dict, indent=2) + "\n", encoding="utf-8")
 

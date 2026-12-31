@@ -56,7 +56,7 @@ def build_project_slug(repo_path: Path | str, repo_name: str) -> str:
     digest = hashlib.sha256(path_key.encode("utf-8")).hexdigest()[:8]
 
     # Cap prefix length so `<prefix>-<8-hex>` always fits within 64 characters.
-    prefix = normalized[:55].rstrip("-_") or "repo"
+    prefix = normalized[:55].rstrip("-_")
     return f"{prefix}-{digest}"
 
 
