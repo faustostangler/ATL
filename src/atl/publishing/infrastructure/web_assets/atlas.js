@@ -2522,6 +2522,42 @@
   }
 
   // ── Workspace Server Mode (Auto-enabled only when /api/projects responds) ───
+  let loadingTimerId = null;
+  let loadingStartedAt = 0;
+
+  function showLoadingOverlay(title, subtitle) {
+    const overlay = document.getElementById("atlas-loading-overlay");
+    if (!overlay) return;
+    const titleEl = document.getElementById("atlas-loading-title");
+    const subtitleEl = document.getElementById("atlas-loading-subtitle");
+    const elapsedEl = document.getElementById("atlas-loading-elapsed");
+    if (titleEl && title) titleEl.textContent = String(title);
+    if (subtitleEl && subtitle) subtitleEl.textContent = String(subtitle);
+    if (elapsedEl) elapsedEl.textContent = "0.0s";
+    overlay.hidden = false;
+
+    if (loadingTimerId !== null) {
+      clearInterval(loadingTimerId);
+      loadingTimerId = null;
+    }
+    loadingStartedAt = Date.now();
+    loadingTimerId = setInterval(() => {
+      const target = document.getElementById("atlas-loading-elapsed");
+      if (target) {
+        target.textContent = `${((Date.now() - loadingStartedAt) / 1000).toFixed(1)}s`;
+      }
+    }, 100);
+  }
+
+  function hideLoadingOverlay() {
+    if (loadingTimerId !== null) {
+      clearInterval(loadingTimerId);
+      loadingTimerId = null;
+    }
+    const overlay = document.getElementById("atlas-loading-overlay");
+    if (overlay) overlay.hidden = true;
+  }
+
   function setProjectStatus(text, kind) {
     const pill = document.getElementById("project-status-pill");
     if (!pill) return;
@@ -2581,8 +2617,16 @@
   async function loadWorkspaceProject(repoPath, forceRebuild) {
     const targetPath = String(repoPath || "").trim();
     if (!targetPath) return false;
+    const matchedProj = workspaceState.projects.find((p) => p.repo_path === targetPath);
+    const displayLabel = matchedProj && matchedProj.repo_name
+      ? String(matchedProj.repo_name)
+      : targetPath.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || targetPath;
     setProjectControlsBusy(true);
     setProjectStatus(forceRebuild ? "Rebuilding..." : "Loading...", "loading");
+    showLoadingOverlay(
+      forceRebuild ? `Rebuilding ${displayLabel}...` : `Analyzing ${displayLabel}...`,
+      "Walking Git branches, parsing AST snapshots, and computing 5-axis metrics. First load caches automatically."
+    );
     announce(forceRebuild ? `Rebuilding ${targetPath}` : `Loading ${targetPath}`);
 
     try {
@@ -2637,6 +2681,7 @@
       announce(msg);
       return false;
     } finally {
+      hideLoadingOverlay();
       setProjectControlsBusy(false);
     }
   }
@@ -2649,6 +2694,10 @@
     }
     setProjectControlsBusy(true);
     setProjectStatus("Exporting HTML...", "loading");
+    showLoadingOverlay(
+      "Exporting offline atlas.html...",
+      "Bundling self-contained 5-axis HTML artifact into project cache..."
+    );
     try {
       const resp = await fetch(`/api/projects/${encodeURIComponent(slug)}/export`, {
         method: "POST",
@@ -2674,6 +2723,7 @@
       setProjectStatus(msg, "error");
       announce(msg);
     } finally {
+      hideLoadingOverlay();
       setProjectControlsBusy(false);
     }
   }
@@ -2755,16 +2805,30 @@
     // Stay strictly in offline static mode when opened from disk.
     if (window.location.protocol === "file:") return;
 
+    if (commits.length === 0) {
+      showLoadingOverlay(
+        "Connecting to ATL Workspace...",
+        "Discovering local Git repositories..."
+      );
+    }
+
     let data = null;
     try {
       const resp = await fetch("/api/projects", { headers: { Accept: "application/json" } });
-      if (!resp.ok) return;
+      if (!resp.ok) {
+        hideLoadingOverlay();
+        return;
+      }
       data = await resp.json();
     } catch (_err) {
+      hideLoadingOverlay();
       return;
     }
 
-    if (!data || !Array.isArray(data.projects)) return;
+    if (!data || !Array.isArray(data.projects)) {
+      hideLoadingOverlay();
+      return;
+    }
 
     workspaceState.serverMode = true;
     workspaceState.projects = data.projects.slice();
@@ -2787,6 +2851,8 @@
     // Auto-load default repository when the server shell starts with an empty payload.
     if (commits.length === 0 && matchingInitial && matchingInitial.repo_path) {
       await loadWorkspaceProject(matchingInitial.repo_path, false);
+    } else {
+      hideLoadingOverlay();
     }
   }
 
