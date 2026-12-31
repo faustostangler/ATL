@@ -138,5 +138,20 @@ forbidden_modules = [
 ]
 
 [tool.mutmut]
-source_paths = ["src/atl"]
+source_paths = [
+    "src/atl/shared_kernel",
+    "src/atl/contracts",
+    "src/atl/git_history/domain",
+    "src/atl/git_history/application",
+    "src/atl/code_analysis/domain",
+    "src/atl/code_analysis/application",
+    "src/atl/atlas_synthesis/domain",
+    "src/atl/atlas_synthesis/application",
+    "src/atl/publishing/domain",
+    "src/atl/publishing/application",
+]
+also_copy = [
+    "src/atl/__init__.py",
+    "src/atl/config.py",
+]
 pytest_add_cli_args_test_selection = ["tests/unit"]

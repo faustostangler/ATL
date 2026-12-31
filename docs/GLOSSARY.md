@@ -47,3 +47,36 @@ _Avoid_: Detail page, report file
 **Wave**:
 A scoped, independently verifiable delivery increment progressing sequentially through ADR, SPEC, Red tests, Green implementation, and verification audit.
 _Avoid_: Sprint, phase dump, milestone batch
+
+**CommitSha**:
+A validated, lowercase hexadecimal git commit identifier between 7 and 40 characters defined in `atl.shared_kernel.value_objects`.
+_Avoid_: Raw hash, commit id string
+
+**BranchName**:
+A validated, trimmed non-empty git branch identifier defined in `atl.shared_kernel.value_objects`.
+_Avoid_: Raw ref string, branch label
+
+**RepoRelPath**:
+A validated, immutable POSIX repository-relative path that rejects absolute prefixes, `..` traversal segments, backslashes, and NUL bytes.
+_Avoid_: Unchecked path, raw filepath
+
+**ModuleName**:
+A validated, trimmed non-empty dotted Python module identifier defined in `atl.shared_kernel.value_objects`.
+_Avoid_: Import string, package path
+
+**RefTag**:
+A validated architectural or specification reference tag matching `^(?:ADR|SPEC)-\d{3,4}$`.
+_Avoid_: Ticket id, doc tag
+
+**Result**:
+An explicit immutable algebraic container (`Ok[T] | Err[E]`) representing either a successful value or a typed error without hidden exceptions.
+_Avoid_: Optional error tuple, status dict
+
+**Published Language**:
+The pure, deeply immutable DTO layer (`atl.contracts`) used as the sole interchange schema between ATL bounded contexts.
+_Avoid_: Shared models, common structs
+
+**CommitRecord**:
+An immutable Published Language record capturing commit metadata, single `parent`, full `parents` tuple, refs, and `FileChange` entries.
+_Avoid_: Commit dict, git log entry
+
