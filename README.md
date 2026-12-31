@@ -13,10 +13,24 @@ Self-contained static intelligence cockpit for Python repositories. ATL reads Gi
 
 ## Quickstart
 
-Run directly without installing into your project environment:
+Run directly without installing into your project environment (zero prior `atl rebuild` required):
 
 ```bash
 uvx --from git+https://github.com/faustostangler/ATL atl serve
+```
+
+Launch the live Workspace Server, scan a workspace directory for repositories, and open the browser automatically:
+
+```bash
+atl open --workspace ~/Projects --data-dir ~/.cache/atl
+```
+
+Configure defaults with `ATL_DATA_DIR` (defaults to `~/.cache/atl`) and `ATL_WORKSPACE_DIR`. When serving in Workspace Server mode, ATL serves a lightweight shell at `/`, exposes packaged assets at `/assets/*`, caches per-project payloads under `<data_dir>/projects/<slug>/` without writing inside target repositories, and activates the Chrome Project Selector (`#project-controls`) with live switching, `+ Path`, `Rebuild`, and `Export HTML`. Static `file://` exports and GitHub Pages keep `#project-controls` hidden automatically.
+
+To serve a pre-generated static directory instead:
+
+```bash
+atl serve --out-dir _site
 ```
 
 Install as a persistent CLI tool:
@@ -56,8 +70,8 @@ Both `atl` and `code-atlas` invoke the same entry point (`atl.presentation.cli.a
 | `atl sync` | Incrementally synchronize Atlas artifacts with repository state and cache |
 | `atl rebuild` | Force a full multi-branch or single-target rebuild of `atlas_data.json`, `atlas.html`, and optional Markdown dossiers |
 | `atl diff` | Compare two Git revisions and emit a focused diff bundle |
-| `atl serve` | Serve the generated Atlas directory over loopback (`127.0.0.1` by default) |
-| `atl open` | Open the generated `atlas.html` in the default system browser |
+| `atl serve` | Start the loopback Workspace Server (`127.0.0.1`), or serve static `--out-dir` when provided |
+| `atl open` | Bind the loopback server and open the Cockpit in the default system browser |
 | `atl watch` | Watch repository HEAD changes and re-run synchronization automatically |
 | `atl install-hook` | Install a Git `post-commit` hook to keep Atlas artifacts updated after commits |
 | `atl info` | Inspect detected repository layout (`repo_name`, `brand_mark`, `src_root`, `root_pkg`, `tests_root`) |

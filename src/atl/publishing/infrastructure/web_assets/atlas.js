@@ -90,57 +90,86 @@
     return s.length > max ? s.slice(0, max - 1) + "…" : s;
   }
 
-  // ── Load embedded payload ───────────────────────────────────────────────────
+  // ── Load embedded payload (mutable for live workspace switching) ────────────
   const dataNode = document.getElementById("atlas-data");
-  let payload = { repo_name: "ATL", brand_mark: "ATL", root_pkg: "", repo_root: "", commits: [], lineage: {} };
+  let initialPayload = { repo_name: "ATL", brand_mark: "ATL", root_pkg: "", repo_root: "", commits: [], lineage: {} };
   try {
-    payload = JSON.parse(dataNode ? dataNode.textContent || "{}" : "{}");
+    initialPayload = JSON.parse(dataNode ? dataNode.textContent || "{}" : "{}");
   } catch (err) {
     console.error("Failed to parse embedded atlas JSON:", err);
   }
 
-  const commits = Array.isArray(payload.commits) ? payload.commits : [];
-  const lineageMap = payload.lineage && typeof payload.lineage === "object" ? payload.lineage : {};
-  const repoRoot = String(payload.repo_root || "");
+  let payload = { repo_name: "ATL", brand_mark: "ATL", root_pkg: "", repo_root: "", commits: [], lineage: {} };
+  let commits = [];
+  let lineageMap = {};
+  let repoRoot = "";
+  let branches = [];
+  let defaultBranchObj = null;
+  let defaultBranchName = "HEAD";
+  let uiBound = false;
+  let workspaceControlsBound = false;
 
-  // Normalize schema v1.1 branches with graceful fallback for v1.0 payloads.
-  const branches = Array.isArray(payload.branches) && payload.branches.length > 0
-    ? payload.branches.map((b) => {
-      const validIndices = Array.isArray(b.commit_indices)
-        ? b.commit_indices.filter((i) => typeof i === "number" && i >= 0 && i < commits.length)
-        : [];
-      return {
-        name: String(b.name || "HEAD"),
-        tip_sha: String(b.tip_sha || ""),
-        full_tip_sha: String(b.full_tip_sha || ""),
-        is_default: Boolean(b.is_default),
-        is_current: Boolean(b.is_current),
-        commit_indices: validIndices,
-        commit_count: typeof b.commit_count === "number" ? b.commit_count : validIndices.length,
-        unique_commit_count: typeof b.unique_commit_count === "number" ? b.unique_commit_count : 0,
-      };
-    })
-    : [
+  const workspaceState = {
+    serverMode: false,
+    projects: [],
+    activeSlug: "",
+    activeRepoPath: "",
+    defaultRepo: "",
+    loading: false,
+  };
+
+  function normalizeBranchesForPayload(rawPayload, commitList) {
+    if (Array.isArray(rawPayload.branches) && rawPayload.branches.length > 0) {
+      return rawPayload.branches.map((b) => {
+        const validIndices = Array.isArray(b.commit_indices)
+          ? b.commit_indices.filter((i) => typeof i === "number" && i >= 0 && i < commitList.length)
+          : [];
+        return {
+          name: String(b.name || "HEAD"),
+          tip_sha: String(b.tip_sha || ""),
+          full_tip_sha: String(b.full_tip_sha || ""),
+          is_default: Boolean(b.is_default),
+          is_current: Boolean(b.is_current),
+          commit_indices: validIndices,
+          commit_count: typeof b.commit_count === "number" ? b.commit_count : validIndices.length,
+          unique_commit_count: typeof b.unique_commit_count === "number" ? b.unique_commit_count : 0,
+        };
+      });
+    }
+    return [
       {
-        name: String(payload.default_branch || payload.head_sha || "HEAD"),
-        tip_sha: String(payload.head_sha || ""),
+        name: String(rawPayload.default_branch || rawPayload.head_sha || "HEAD"),
+        tip_sha: String(rawPayload.head_sha || ""),
         full_tip_sha: "",
         is_default: true,
         is_current: true,
-        commit_indices: commits.map((_, i) => i),
-        commit_count: commits.length,
+        commit_indices: commitList.map((_, i) => i),
+        commit_count: commitList.length,
         unique_commit_count: 0,
       },
     ];
+  }
 
-  const defaultBranchObj =
-    branches.find((b) => payload.default_branch && b.name === payload.default_branch) ||
-    branches.find((b) => b.is_default) ||
-    branches[0];
-  const defaultBranchName = defaultBranchObj ? defaultBranchObj.name : "HEAD";
-  const initialIndices = defaultBranchObj ? defaultBranchObj.commit_indices : [];
-  const initialBranchPos = Math.max(0, initialIndices.length - 1);
-  const initialCommitIndex = initialIndices.length ? initialIndices[initialBranchPos] : 0;
+  function applyPayloadBindings(nextPayload) {
+    payload = nextPayload && typeof nextPayload === "object"
+      ? nextPayload
+      : { repo_name: "ATL", brand_mark: "ATL", root_pkg: "", repo_root: "", commits: [], lineage: {} };
+    commits = Array.isArray(payload.commits) ? payload.commits : [];
+    lineageMap = payload.lineage && typeof payload.lineage === "object" ? payload.lineage : {};
+    repoRoot = String(payload.repo_root || "");
+    branches = normalizeBranchesForPayload(payload, commits);
+    defaultBranchObj =
+      branches.find((b) => payload.default_branch && b.name === payload.default_branch) ||
+      branches.find((b) => b.is_default) ||
+      branches[0];
+    defaultBranchName = defaultBranchObj ? defaultBranchObj.name : "HEAD";
+    const initialIndices = defaultBranchObj ? defaultBranchObj.commit_indices : [];
+    const initialBranchPos = Math.max(0, initialIndices.length - 1);
+    const initialCommitIndex = initialIndices.length ? initialIndices[initialBranchPos] : 0;
+    return { initialIndices, initialBranchPos, initialCommitIndex };
+  }
+
+  const bootBounds = applyPayloadBindings(initialPayload);
 
   // ── Semantic Blueprint Palette ──────────────────────────────────────────────
   const PALETTE = {
@@ -184,14 +213,16 @@
     return PALETTE.rose;
   }
 
-  // ── Global 4-Axis State ─────────────────────────────────────────────────────
+  // ── Global 5-Axis State ─────────────────────────────────────────────────────
   const state = {
     activeBranch: defaultBranchName,
-    branchPos: initialBranchPos,
-    commitIndex: initialCommitIndex,
+    branchPos: bootBounds.initialBranchPos,
+    commitIndex: bootBounds.initialCommitIndex,
     mode: "snapshot", // "snapshot" | "diff"
-    baseIndex: initialIndices.length > 1 ? initialIndices[initialIndices.length - 2] : initialCommitIndex,
-    targetIndex: initialCommitIndex,
+    baseIndex: bootBounds.initialIndices.length > 1
+      ? bootBounds.initialIndices[bootBounds.initialIndices.length - 2]
+      : bootBounds.initialCommitIndex,
+    targetIndex: bootBounds.initialCommitIndex,
     playing: false,
     playTimer: null,
 
@@ -559,15 +590,123 @@
     announce(`Switched to branch ${nextBranch.name} (${indices.length} commits)`);
   }
 
-  function initUI() {
+  function stopPlayIfRunning() {
+    if (state.playing) {
+      state.playing = false;
+      if (state.playTimer !== null) {
+        clearInterval(state.playTimer);
+        state.playTimer = null;
+      }
+      const btn = document.getElementById("btn-play-toggle");
+      if (btn) {
+        btn.textContent = "▶";
+        btn.setAttribute("aria-pressed", "false");
+        btn.setAttribute("aria-label", "Play commit evolution");
+      }
+    }
+  }
+
+  function hydratePayload(newPayload) {
+    // Stop active playback and tear down prior Cytoscape graph cleanly.
+    stopPlayIfRunning();
+    if (activeLayout) {
+      try { activeLayout.stop(); } catch (_err) { /* ignore stale stop errors */ }
+      activeLayout = null;
+    }
+    graphRenderGen += 1;
+    if (cyInstance && !cyInstance.destroyed()) {
+      try { cyInstance.destroy(); } catch (_err) { /* ignore destroy errors */ }
+    }
+    cyInstance = null;
+
+    // Rebuild immutable-ish module bindings for branches, commits, and lineage.
+    const bounds = applyPayloadBindings(newPayload);
+
+    // Reset state across all 5 axes: Branch, Time, Zoom, Projections, Lenses, Diff, Search, Inspector.
+    state.activeBranch = defaultBranchName;
+    state.branchPos = bounds.initialBranchPos;
+    state.commitIndex = bounds.initialCommitIndex;
+    state.mode = "snapshot";
+    state.baseIndex = bounds.initialIndices.length > 1
+      ? bounds.initialIndices[bounds.initialIndices.length - 2]
+      : bounds.initialCommitIndex;
+    state.targetIndex = bounds.initialCommitIndex;
+    state.activeTab = "panel-graph";
+    state.zoomLevel = 0;
+    state.showStubs = true;
+    state.scope = { context: null, module: null, cls: null };
+    state.lens = "architecture";
+    state.adrRef = "";
+    state.selected = null;
+    state.blastRadius = false;
+    state.treemapMetric = "loc";
+    state.treemapScope = { context: null, module: null };
+    state.dsmScope = "contexts";
+    state.treeFilter = "";
+    state.treeExpanded = new Set();
+    state.lineageFilter = "";
+    state.lineageState = "all";
+    state.searchActiveIdx = 0;
+    state.diffCache = null;
+    state.diffCacheKey = "";
+    searchItems = [];
+
+    // Update branding header and document title safely via textContent.
     const repoLabel = String(payload.repo_name || "ATL");
     const brandNode = document.getElementById("brand-mark");
-    if (brandNode && payload.brand_mark) brandNode.textContent = String(payload.brand_mark);
-    document.getElementById("atlas-title").textContent = `${repoLabel} Code Atlas`;
+    if (brandNode) brandNode.textContent = String(payload.brand_mark || "ATL");
+    const titleNode = document.getElementById("atlas-title");
+    if (titleNode) titleNode.textContent = `${repoLabel} Code Atlas`;
+    document.title = `${repoLabel} | ATL 5-Axis Code Atlas`;
+
+    // Sync controls to reset state without duplicating listeners.
+    const modeSnapBtn = document.getElementById("mode-snapshot");
+    const modeDiffBtn = document.getElementById("mode-diff");
+    const diffPickers = document.getElementById("diff-pickers");
+    if (modeSnapBtn) modeSnapBtn.setAttribute("aria-pressed", "true");
+    if (modeDiffBtn) modeDiffBtn.setAttribute("aria-pressed", "false");
+    if (diffPickers) diffPickers.hidden = true;
+
+    const lensSel = document.getElementById("lens-select");
+    const adrSel = document.getElementById("adr-select");
+    const adrLabel = document.getElementById("adr-select-label");
+    if (lensSel) lensSel.value = "architecture";
+    if (adrSel) adrSel.hidden = true;
+    if (adrLabel) adrLabel.hidden = true;
+
+    document.querySelectorAll(".zoom-btn").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(Number(btn.dataset.zoom) === 0));
+    });
+    const stubChk = document.getElementById("chk-show-stubs");
+    if (stubChk) stubChk.checked = true;
+
+    document.querySelectorAll('[role="tab"]').forEach((tab, idx) => {
+      const isGraph = tab.dataset.panel === "panel-graph";
+      tab.setAttribute("aria-selected", String(isGraph));
+      tab.setAttribute("tabindex", isGraph ? "0" : "-1");
+      const panel = document.getElementById(tab.dataset.panel);
+      if (panel) panel.hidden = !isGraph;
+      if (idx === 0 && !isGraph) tab.setAttribute("tabindex", "-1");
+    });
+
+    const treeFilterInput = document.getElementById("tree-filter");
+    if (treeFilterInput) treeFilterInput.value = "";
+    const linFilterInput = document.getElementById("lineage-filter");
+    if (linFilterInput) linFilterInput.value = "";
+    const linStateSel = document.getElementById("lineage-state-filter");
+    if (linStateSel) linStateSel.value = "all";
+    const zoomPct = document.getElementById("graph-zoom-pct");
+    if (zoomPct) zoomPct.textContent = "100%";
 
     populateBranchSelect();
     syncSliderBounds();
     populateDiffPickers();
+    renderAll();
+  }
+
+  function initUI() {
+    if (uiBound) return;
+    uiBound = true;
 
     const branchSel = document.getElementById("branch-select");
     const slider = document.getElementById("time-slider");
@@ -773,7 +912,8 @@
       }
     });
 
-    renderAll();
+    hydratePayload(initialPayload);
+    initWorkspaceServerMode();
   }
 
   function syncSliderProgress(slider) {
@@ -787,6 +927,8 @@
         "aria-valuetext",
         `Branch ${state.activeBranch} · Commit ${state.branchPos + 1} of ${indices.length}: ${c.short_sha} ${c.subject}`
       );
+    } else {
+      slider.setAttribute("aria-valuetext", "No commits loaded");
     }
   }
 
@@ -940,7 +1082,12 @@
     document.getElementById("btn-prev-commit").disabled = state.branchPos <= 0;
     document.getElementById("btn-next-commit").disabled = state.branchPos >= Math.max(0, indices.length - 1);
     if (!c) {
+      document.getElementById("commit-index-badge").textContent = "0 / 0";
+      document.getElementById("commit-ts").textContent = "";
+      document.getElementById("commit-sha").textContent = "";
       document.getElementById("commit-subject").textContent = "No commits loaded.";
+      clear(document.getElementById("commit-refs"));
+      document.getElementById("commit-delta").textContent = "";
       return;
     }
     document.getElementById("commit-index-badge").textContent = `${state.branchPos + 1} / ${indices.length}`;
@@ -1301,6 +1448,9 @@
     const commit = getActiveCommit();
     if (!commit || !cyLib) {
       if (container && !cyLib) container.textContent = "Cytoscape.js bundle missing.";
+      else if (cyInstance && !cyInstance.destroyed()) {
+        cyInstance.elements().remove();
+      }
       return;
     }
 
@@ -2369,6 +2519,275 @@
     };
     img.onerror = () => URL.revokeObjectURL(url);
     img.src = url;
+  }
+
+  // ── Workspace Server Mode (Auto-enabled only when /api/projects responds) ───
+  function setProjectStatus(text, kind) {
+    const pill = document.getElementById("project-status-pill");
+    if (!pill) return;
+    pill.classList.remove("is-loading", "is-ok", "is-error");
+    if (!text) {
+      pill.textContent = "";
+      pill.hidden = true;
+      return;
+    }
+    pill.textContent = text;
+    if (kind === "loading") pill.classList.add("is-loading");
+    else if (kind === "ok") pill.classList.add("is-ok");
+    else if (kind === "error") pill.classList.add("is-error");
+    pill.hidden = false;
+  }
+
+  function setProjectControlsBusy(busy) {
+    workspaceState.loading = busy;
+    const ids = ["project-select", "btn-add-repo", "btn-rebuild-project", "btn-export-offline-html"];
+    for (const id of ids) {
+      const node = document.getElementById(id);
+      if (node) node.disabled = busy;
+    }
+  }
+
+  function formatProjectOptionLabel(project) {
+    const name = String(project.repo_name || project.slug || project.repo_path || "repo");
+    const statusTag = project.status === "cached" ? "[cached]" : "[new]";
+    return `${name} ${statusTag}`;
+  }
+
+  function renderProjectSelect() {
+    const sel = document.getElementById("project-select");
+    if (!sel) return;
+    clear(sel);
+    for (const proj of workspaceState.projects) {
+      const val = String(proj.repo_path || "");
+      sel.appendChild(el("option", { value: val, text: formatProjectOptionLabel(proj) }));
+    }
+    if (workspaceState.activeRepoPath) {
+      sel.value = workspaceState.activeRepoPath;
+    }
+  }
+
+  function upsertProjectMetadata(meta) {
+    if (!meta || !meta.repo_path) return;
+    const idx = workspaceState.projects.findIndex(
+      (p) => p.repo_path === meta.repo_path || (meta.slug && p.slug === meta.slug)
+    );
+    if (idx >= 0) {
+      workspaceState.projects[idx] = Object.assign({}, workspaceState.projects[idx], meta);
+    } else {
+      workspaceState.projects.push(meta);
+    }
+  }
+
+  async function loadWorkspaceProject(repoPath, forceRebuild) {
+    const targetPath = String(repoPath || "").trim();
+    if (!targetPath) return false;
+    setProjectControlsBusy(true);
+    setProjectStatus(forceRebuild ? "Rebuilding..." : "Loading...", "loading");
+    announce(forceRebuild ? `Rebuilding ${targetPath}` : `Loading ${targetPath}`);
+
+    try {
+      const resp = await fetch("/api/projects/load", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          repo_path: targetPath,
+          force_rebuild: Boolean(forceRebuild),
+        }),
+      });
+      let body = null;
+      try {
+        body = await resp.json();
+      } catch (_parseErr) {
+        body = null;
+      }
+      if (!resp.ok || !body) {
+        const errMsg = (body && body.error) ? String(body.error) : `Load failed (HTTP ${resp.status})`;
+        setProjectStatus(errMsg, "error");
+        announce(errMsg);
+        return false;
+      }
+
+      const nextPayload = body.payload && typeof body.payload === "object" ? body.payload : body;
+      const meta = body.metadata || body.project || null;
+      if (meta && typeof meta === "object") {
+        upsertProjectMetadata(meta);
+        workspaceState.activeSlug = String(meta.slug || workspaceState.activeSlug);
+        workspaceState.activeRepoPath = String(meta.repo_path || targetPath);
+      } else {
+        workspaceState.activeRepoPath = targetPath;
+        const matched = workspaceState.projects.find((p) => p.repo_path === targetPath);
+        if (matched) {
+          matched.status = "cached";
+          workspaceState.activeSlug = String(matched.slug || workspaceState.activeSlug);
+        }
+      }
+
+      renderProjectSelect();
+      hydratePayload(nextPayload);
+      const label = String(nextPayload.repo_name || workspaceState.activeSlug || targetPath);
+      setProjectStatus(`${label} ready`, "ok");
+      announce(`Loaded project ${label}`);
+      return true;
+    } catch (err) {
+      const msg = err && err.message ? String(err.message) : "Network error loading repository";
+      setProjectStatus(msg, "error");
+      announce(msg);
+      return false;
+    } finally {
+      setProjectControlsBusy(false);
+    }
+  }
+
+  async function exportWorkspaceProjectHtml() {
+    const slug = workspaceState.activeSlug;
+    if (!slug) {
+      setProjectStatus("Load a project first", "error");
+      return;
+    }
+    setProjectControlsBusy(true);
+    setProjectStatus("Exporting HTML...", "loading");
+    try {
+      const resp = await fetch(`/api/projects/${encodeURIComponent(slug)}/export`, {
+        method: "POST",
+        headers: { Accept: "application/json" },
+      });
+      let body = null;
+      try {
+        body = await resp.json();
+      } catch (_parseErr) {
+        body = null;
+      }
+      if (!resp.ok || !body) {
+        const errMsg = (body && body.error) ? String(body.error) : `Export failed (HTTP ${resp.status})`;
+        setProjectStatus(errMsg, "error");
+        announce(errMsg);
+        return;
+      }
+      const savedPath = String(body.output_path || body.path || body.html_path || "atlas.html");
+      setProjectStatus(`Saved: ${savedPath}`, "ok");
+      announce(`Exported offline HTML to ${savedPath}`);
+    } catch (err) {
+      const msg = err && err.message ? String(err.message) : "Export network error";
+      setProjectStatus(msg, "error");
+      announce(msg);
+    } finally {
+      setProjectControlsBusy(false);
+    }
+  }
+
+  function bindWorkspaceControls() {
+    if (workspaceControlsBound) return;
+    workspaceControlsBound = true;
+
+    const projSel = document.getElementById("project-select");
+    const addBtn = document.getElementById("btn-add-repo");
+    const rebuildBtn = document.getElementById("btn-rebuild-project");
+    const exportBtn = document.getElementById("btn-export-offline-html");
+    const dialog = document.getElementById("repo-path-dialog");
+    const form = document.getElementById("repo-path-form");
+    const input = document.getElementById("repo-path-input");
+    const errNode = document.getElementById("repo-path-error");
+    const cancelBtn = document.getElementById("btn-repo-path-cancel");
+
+    if (projSel) {
+      projSel.addEventListener("change", () => {
+        if (projSel.value) void loadWorkspaceProject(projSel.value, false);
+      });
+    }
+    if (rebuildBtn) {
+      rebuildBtn.addEventListener("click", () => {
+        if (workspaceState.activeRepoPath) void loadWorkspaceProject(workspaceState.activeRepoPath, true);
+      });
+    }
+    if (exportBtn) {
+      exportBtn.addEventListener("click", () => {
+        void exportWorkspaceProjectHtml();
+      });
+    }
+    if (addBtn && dialog && input && errNode) {
+      addBtn.addEventListener("click", () => {
+        errNode.textContent = "";
+        errNode.hidden = true;
+        input.value = "";
+        if (!dialog.open) dialog.showModal();
+        input.focus();
+      });
+    }
+    if (cancelBtn && dialog) {
+      cancelBtn.addEventListener("click", () => dialog.close());
+    }
+    if (dialog && !("closedBy" in HTMLDialogElement.prototype)) {
+      dialog.addEventListener("click", (event) => {
+        if (event.target !== dialog) return;
+        const rect = dialog.getBoundingClientRect();
+        const inside = rect.top <= event.clientY && event.clientY <= rect.top + rect.height &&
+                       rect.left <= event.clientX && event.clientX <= rect.left + rect.width;
+        if (!inside) dialog.close();
+      });
+    }
+    if (form && input && errNode && dialog) {
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const entered = input.value.trim();
+        if (!entered) {
+          errNode.textContent = "Please enter a local git repository path.";
+          errNode.hidden = false;
+          return;
+        }
+        errNode.textContent = "";
+        errNode.hidden = true;
+        const ok = await loadWorkspaceProject(entered, false);
+        if (ok) {
+          dialog.close();
+        } else {
+          const pill = document.getElementById("project-status-pill");
+          errNode.textContent = (pill && pill.textContent) || "Failed to load repository.";
+          errNode.hidden = false;
+        }
+      });
+    }
+  }
+
+  async function initWorkspaceServerMode() {
+    // Stay strictly in offline static mode when opened from disk.
+    if (window.location.protocol === "file:") return;
+
+    let data = null;
+    try {
+      const resp = await fetch("/api/projects", { headers: { Accept: "application/json" } });
+      if (!resp.ok) return;
+      data = await resp.json();
+    } catch (_err) {
+      return;
+    }
+
+    if (!data || !Array.isArray(data.projects)) return;
+
+    workspaceState.serverMode = true;
+    workspaceState.projects = data.projects.slice();
+    workspaceState.defaultRepo = String(data.default_repo || payload.default_repo || "");
+
+    const controls = document.getElementById("project-controls");
+    if (controls) controls.hidden = false;
+    bindWorkspaceControls();
+
+    const matchingInitial = workspaceState.projects.find(
+      (p) => (repoRoot && p.repo_path === repoRoot) || (workspaceState.defaultRepo && (p.repo_path === workspaceState.defaultRepo || p.slug === workspaceState.defaultRepo))
+    ) || workspaceState.projects[0] || null;
+
+    if (matchingInitial) {
+      workspaceState.activeSlug = String(matchingInitial.slug || "");
+      workspaceState.activeRepoPath = String(matchingInitial.repo_path || "");
+    }
+    renderProjectSelect();
+
+    // Auto-load default repository when the server shell starts with an empty payload.
+    if (commits.length === 0 && matchingInitial && matchingInitial.repo_path) {
+      await loadWorkspaceProject(matchingInitial.repo_path, false);
+    }
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initUI);

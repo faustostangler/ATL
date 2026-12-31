@@ -20,6 +20,15 @@
           <h1 class="brand-title" id="atlas-title">Code Atlas</h1>
         </div>
 
+        <div class="project-controls" id="project-controls" hidden aria-label="Workspace project selector">
+          <label for="project-select" class="inline-label">Project</label>
+          <select id="project-select" class="select-input project-select" aria-label="Active workspace repository"></select>
+          <button type="button" class="btn btn-sm" id="btn-add-repo" title="Load repository from local path">+ Path</button>
+          <button type="button" class="btn btn-sm" id="btn-rebuild-project" title="Force rebuild active project">Rebuild</button>
+          <button type="button" class="btn btn-sm" id="btn-export-offline-html" title="Export self-contained offline atlas.html">Export HTML</button>
+          <span class="pill pill-slate project-status-pill" id="project-status-pill" hidden></span>
+        </div>
+
         <div class="branch-controls" aria-label="Branch navigation">
           <label for="branch-select" class="inline-label">Branch</label>
           <select id="branch-select" class="select-input branch-select" aria-label="Active git branch"></select>
@@ -279,6 +288,27 @@
       <label for="search-input" class="visually-hidden">Search contexts, modules, classes, methods, functions, and ADR or SPEC references</label>
       <input type="search" id="search-input" class="search-input" placeholder="Search contexts, modules, classes, methods, ADR/SPEC refs..." autocomplete="off" autofocus>
       <ul id="search-results" class="search-results" role="listbox" aria-label="Search results"></ul>
+    </div>
+  </dialog>
+
+  <!-- Native Modal Dialog for Loading a Repository by Local Path -->
+  <dialog id="repo-path-dialog" class="search-dialog" closedby="any" aria-labelledby="repo-path-dialog-title">
+    <div class="search-dialog-shell">
+      <div class="search-dialog-header">
+        <h1 id="repo-path-dialog-title" class="search-dialog-title">Load Local Repository</h1>
+        <form method="dialog">
+          <button type="submit" class="btn btn-sm" aria-label="Close repository dialog">Esc</button>
+        </form>
+      </div>
+      <form id="repo-path-form" class="repo-path-form">
+        <label for="repo-path-input" class="inline-label">Local Git Repository Path</label>
+        <input type="text" id="repo-path-input" class="search-input mono" placeholder="/path/to/git/repository" autocomplete="off" required>
+        <p id="repo-path-error" class="repo-path-error" role="alert" hidden></p>
+        <div class="repo-path-actions">
+          <button type="button" class="btn" id="btn-repo-path-cancel">Cancel</button>
+          <button type="submit" class="btn btn-active" id="btn-repo-path-submit">Load Repository</button>
+        </div>
+      </form>
     </div>
   </dialog>
 

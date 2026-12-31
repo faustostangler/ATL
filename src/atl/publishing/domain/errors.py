@@ -21,9 +21,19 @@ class HookInstallError(PublishingError):
     """Raised when installing the optional git post-commit hook fails."""
 
 
+class InvalidSlugError(PublishingError):
+    """Raised when a project slug fails the strict cache identifier pattern."""
+
+
+class ProjectStoreError(PublishingError):
+    """Raised on cache store corruption or path-traversal attempts."""
+
+
 __all__: list[str] = [
     "AssetNotFoundError",
     "HookInstallError",
     "InvalidPayloadError",
+    "InvalidSlugError",
+    "ProjectStoreError",
     "PublishingError",
 ]

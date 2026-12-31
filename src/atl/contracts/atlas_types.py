@@ -8,7 +8,8 @@ Key dependencies:
     Standard library (`dataclasses`, `typing`) and `atl.contracts.git_types`.
 
 Public exports:
-    `SCHEMA_VERSION`, `ZoneRule`, `ZonePolicy`, `AtlasStats`, `RenderJob`.
+    `SCHEMA_VERSION`, `ZoneRule`, `ZonePolicy`, `AtlasStats`, `RenderJob`,
+    `ProjectMetadata`.
 
 Import side effects:
     None.
@@ -216,3 +217,31 @@ class RenderJob:
         ):
             if not value.strip():
                 raise ValueError(f"{field_name} must be a non-empty string")
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectMetadata:
+    """Immutable metadata entry describing a workspace repository in the cache.
+
+    Object invariant:
+        `status` is either `"cached"` or `"not_built"`.
+
+    Attributes:
+        slug: Strict filesystem-safe project cache identifier.
+        repo_path: Absolute resolved POSIX path to the repository root.
+        repo_name: Display repository name.
+        brand_mark: Short brand badge string shown in the Cockpit header.
+        branch_tips_fingerprint: Deterministic digest of branch tips and flags.
+        updated_at: ISO-8601 UTC timestamp of last cache update (empty if unbuilt).
+        status: Whether the project payload is cached or not yet built.
+        has_offline_html: True when an exported `atlas.html` exists in cache.
+    """
+
+    slug: str
+    repo_path: str
+    repo_name: str
+    brand_mark: str
+    branch_tips_fingerprint: str
+    updated_at: str
+    status: Literal["cached", "not_built"] = "cached"
+    has_offline_html: bool = False

@@ -18,6 +18,15 @@ VENDOR_BUNDLE_ORDER: tuple[str, ...] = (
     "d3.min.js",
 )
 
+SERVABLE_ASSET_TYPES: dict[str, str] = {
+    "atlas.css": "text/css; charset=utf-8",
+    "atlas.js": "application/javascript; charset=utf-8",
+    "vendor/cytoscape.min.js": "application/javascript; charset=utf-8",
+    "vendor/elk.bundled.js": "application/javascript; charset=utf-8",
+    "vendor/cytoscape-elk.js": "application/javascript; charset=utf-8",
+    "vendor/d3.min.js": "application/javascript; charset=utf-8",
+}
+
 _CLOSE_SCRIPT_PATTERN: re.Pattern[str] = re.compile(r"</script", re.IGNORECASE)
 
 
@@ -102,5 +111,27 @@ class PackageAssetLoader:
             chunks.append(f"/* vendor: {bundle_name} */\n{safe_bundle}")
         return "\n;\n".join(chunks)
 
+    def read_named_asset(self, rel_path: str) -> tuple[bytes, str]:
+        """Read an explicitly allowlisted web asset as raw bytes with MIME type.
 
-__all__: list[str] = ["VENDOR_BUNDLE_ORDER", "PackageAssetLoader"]
+        Args:
+            rel_path: Relative asset key listed in `SERVABLE_ASSET_TYPES`.
+
+        Returns:
+            Tuple of `(content_bytes, content_type)`.
+
+        Raises:
+            AssetNotFoundError: If `rel_path` is not allowlisted or missing.
+        """
+
+        # Enforce strict allowlist before resolving any package resource path.
+        content_type = SERVABLE_ASSET_TYPES.get(rel_path)
+        if content_type is None:
+            raise AssetNotFoundError(f"Asset not allowlisted: {rel_path!r}")
+
+        parts = rel_path.split("/")
+        text = self._read_resource(*parts)
+        return text.encode("utf-8"), content_type
+
+
+__all__: list[str] = ["SERVABLE_ASSET_TYPES", "VENDOR_BUNDLE_ORDER", "PackageAssetLoader"]

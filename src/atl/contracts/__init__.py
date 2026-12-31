@@ -28,6 +28,7 @@ from atl.contracts.ast_types import (
 from atl.contracts.atlas_types import (
     SCHEMA_VERSION,
     AtlasStats,
+    ProjectMetadata,
     RenderJob,
     ZonePolicy,
     ZoneRule,
@@ -53,6 +54,7 @@ __all__ = [
     "FileChange",
     "FunctionInfo",
     "ModuleSnapshot",
+    "ProjectMetadata",
     "RenderJob",
     "RepoSnapshot",
     "SymbolDelta",

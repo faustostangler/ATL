@@ -14,6 +14,8 @@ ENV_VARS = (
     "ATL_OUTPUT_DIR",
     "ATL_STATE_FILE",
     "ATL_MAX_WORKERS",
+    "ATL_DATA_DIR",
+    "ATL_WORKSPACE_DIR",
 )
 
 
@@ -33,6 +35,8 @@ def test_atlas_settings_loads_typed_defaults() -> None:
     assert settings.output_dir == Path("_site")
     assert settings.state_file == Path(".atlas_state.json")
     assert settings.max_workers == 4
+    assert settings.data_dir == Path.home() / ".cache" / "atl"
+    assert settings.workspace_dir is None
 
 
 def test_atlas_settings_honors_atl_env_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -42,6 +46,8 @@ def test_atlas_settings_honors_atl_env_prefix(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setenv("ATL_OUTPUT_DIR", "build/atlas")
     monkeypatch.setenv("ATL_STATE_FILE", "tmp/state.json")
     monkeypatch.setenv("ATL_MAX_WORKERS", "8")
+    monkeypatch.setenv("ATL_DATA_DIR", "/tmp/atl-cache")
+    monkeypatch.setenv("ATL_WORKSPACE_DIR", "/tmp/atl-workspace")
 
     # Instantiate settings after populating environment overrides.
     settings = AtlasSettings()
@@ -51,6 +57,8 @@ def test_atlas_settings_honors_atl_env_prefix(monkeypatch: pytest.MonkeyPatch) -
     assert settings.output_dir == Path("build/atlas")
     assert settings.state_file == Path("tmp/state.json")
     assert settings.max_workers == 8
+    assert settings.data_dir == Path("/tmp/atl-cache")
+    assert settings.workspace_dir == Path("/tmp/atl-workspace")
 
 
 def test_atlas_settings_is_immutable() -> None:

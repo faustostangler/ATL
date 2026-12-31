@@ -80,3 +80,23 @@ _Avoid_: Shared models, common structs
 An immutable Published Language record capturing commit metadata, single `parent`, full `parents` tuple, refs, and `FileChange` entries.
 _Avoid_: Commit dict, git log entry
 
+**Workspace Server**:
+The loopback-only (`127.0.0.1`) HTTP server serving the Server Shell, allowlisted `/assets/*` bundles, and `/api/projects*` endpoints for live multi-project inspection without prior `atl rebuild`.
+_Avoid_: Dev proxy, global daemon
+
+**Project Cache Store**:
+The rebuildable derived data store at `~/.cache/atl/projects/<slug>/` holding `ProjectMetadata`, synthesized Atlas JSON payloads, and optional exported offline `atlas.html` files.
+_Avoid_: Repo cache folder, temp dump
+
+**Project Slug**:
+A validated, deterministic lowercase identifier matching `^[a-z0-9][a-z0-9_-]{0,63}$` that uniquely maps a local repository path to a directory inside the Project Cache Store.
+_Avoid_: Folder name, raw repo key
+
+**Branch Tips Fingerprint**:
+A deterministic, insertion-order-independent digest over branch tip references and synthesis flags used to verify whether a cached Atlas payload is fresh.
+_Avoid_: Cache timestamp, dirty flag
+
+**Server Shell**:
+The lightweight HTML document assembled by `assemble_server_shell_document` that references `/assets/atlas.css`, `/assets/vendor/*.js`, and `/assets/atlas.js` instead of inlining all bundles.
+_Avoid_: Partial HTML, template page
+

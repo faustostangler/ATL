@@ -165,6 +165,49 @@ body {
   min-width: 0;
 }
 
+/* Workspace Server Project Selector Controls */
+.project-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  min-width: 0;
+  padding: 2px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+}
+
+.project-select {
+  max-width: 240px;
+  min-width: 130px;
+}
+
+.project-status-pill {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.project-status-pill.is-loading {
+  background: var(--blue-fill);
+  color: var(--blue-text);
+  border-color: var(--blue-stroke);
+}
+
+.project-status-pill.is-ok {
+  background: var(--green-fill);
+  color: var(--green-text);
+  border-color: var(--green-stroke);
+}
+
+.project-status-pill.is-error {
+  background: var(--rose-fill);
+  color: var(--rose-text);
+  border-color: var(--rose-stroke);
+}
+
 .branch-select {
   max-width: 220px;
   min-width: 110px;
@@ -1224,7 +1267,43 @@ dialog.search-dialog::backdrop {
   white-space: nowrap;
 }
 
+.repo-path-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.repo-path-error {
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--rose-stroke);
+  background: var(--rose-fill);
+  color: var(--rose-text);
+  font-size: 12px;
+}
+
+.repo-path-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 @media (max-width: 960px) {
+  .topbar-primary {
+    align-items: flex-start;
+  }
+
+  .project-controls {
+    width: 100%;
+  }
+
+  .project-select {
+    flex: 1 1 160px;
+    max-width: none;
+  }
+
   .workspace {
     flex-direction: column;
   }
