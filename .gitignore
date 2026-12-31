@@ -1,0 +1,50 @@
+# Python bytecode and build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+dist/
+build/
+*.egg-info/
+*.egg
+wheels/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Testing, coverage, and mutation artifacts
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.mutmut-cache
+mutants/
+
+# Linters and type checkers
+.ruff_cache/
+.mypy_cache/
+.ty_cache/
+
+# Environment variables and secrets
+.env
+.env.*
+
+# Logs and local databases
+*.log
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+
+# Generated sites and local state
+_site/
+.atlas_state.json
+
+# Scratch directories in architectural spikes
+sandbox/**/scratch/
+
+# Preserve VS Code workspace settings
+!.vscode/
+!.vscode/settings.json
