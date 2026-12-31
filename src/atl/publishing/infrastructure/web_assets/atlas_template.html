@@ -117,6 +117,16 @@
 
     <!-- Center Stage + Right-Hand Zoom-4 Leaf Inspector -->
     <div class="workspace">
+      <!-- Dominant Workspace Loading Overlay (Server Mode Initial Load / Switch / Rebuild) -->
+      <div id="atlas-loading-overlay" class="atlas-loading-overlay" role="status" aria-live="polite" aria-busy="true" hidden>
+        <div class="atlas-loading-card">
+          <progress class="loading-spinner" aria-label="Analyzing repository"></progress>
+          <p class="atlas-loading-title" id="atlas-loading-title">Analyzing repository...</p>
+          <p class="atlas-loading-subtitle" id="atlas-loading-subtitle">Walking Git branches, parsing AST snapshots, and building the 5-axis Code Atlas. First load caches automatically.</p>
+          <span class="pill pill-slate atlas-loading-elapsed" id="atlas-loading-elapsed">0.0s</span>
+        </div>
+      </div>
+
       <main class="stage" id="stage">
         <!-- Tab 1: Blueprint Graph -->
         <section id="panel-graph" role="tabpanel" aria-labelledby="tab-graph" class="tabpanel">
