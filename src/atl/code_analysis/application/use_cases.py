@@ -1,13 +1,15 @@
 """Application use cases for the Code Analysis bounded context.
 
-Orchestrates revision file enumeration and extension-routed language extraction
-to construct immutable `RepoSnapshot` objects.
+Orchestrates revision file enumeration, extension-routed language extraction,
+cross-module composition resolution, and ADR/SPEC discovery to construct
+immutable `RepoSnapshot` objects.
 """
 
 from collections.abc import Sequence
 from pathlib import PurePosixPath
 
 from atl.code_analysis.application.ports import LanguageExtractorPort, RevisionFileSourcePort
+from atl.code_analysis.domain.diff_engine import attach_compositions
 from atl.contracts.ast_types import ModuleSnapshot, RepoSnapshot, TestModuleInfo
 from atl.contracts.atlas_types import ZonePolicy
 
@@ -40,6 +42,11 @@ class BuildRepoSnapshotUseCase:
                 return extractor
         return None
 
+    def _list_markdown_docs(self, rev: str, prefix: str) -> tuple[str, ...]:
+        """Return sorted POSIX `.md` file paths under `prefix` at `rev`."""
+        files = self._file_source.list_tree_files(rev, prefix)
+        return tuple(sorted(path for path in files if path.lower().endswith(".md")))
+
     def execute(
         self,
         rev: str,
@@ -58,13 +65,13 @@ class BuildRepoSnapshotUseCase:
             docs_root: Repository-relative documentation root directory.
 
         Returns:
-            Immutable `RepoSnapshot` containing parsed modules and test modules.
+            Immutable `RepoSnapshot` containing enriched modules, test modules,
+            and discovered ADR/SPEC Markdown files.
         """
-        del docs_root
         zone_policy = self._zone_policy or ZonePolicy.default_hexagonal(root_pkg)
 
         # Extract source modules routed by file extension while skipping unparseable files.
-        modules: list[ModuleSnapshot] = []
+        raw_modules: dict[str, ModuleSnapshot] = {}
         for repo_path in self._file_source.list_tree_files(rev, src_root):
             extractor = self._find_extractor(repo_path)
             if extractor is None:
@@ -74,7 +81,10 @@ class BuildRepoSnapshotUseCase:
                 continue
             parsed = extractor.extract_module(repo_path, source, src_root, root_pkg, zone_policy)
             if parsed is not None:
-                modules.append(parsed)
+                raw_modules[parsed.module] = parsed
+
+        # Attach cross-module field compositions across all extracted modules.
+        enriched_modules = attach_compositions(raw_modules)
 
         # Extract test modules routed by file extension while skipping unparseable files.
         test_modules: list[TestModuleInfo] = []
@@ -89,11 +99,18 @@ class BuildRepoSnapshotUseCase:
             if parsed_test is not None:
                 test_modules.append(parsed_test)
 
+        # Discover ADR and SPEC Markdown files under docs_root.
+        norm_docs = docs_root.rstrip("/")
+        adr_files = self._list_markdown_docs(rev, f"{norm_docs}/adr")
+        spec_files = self._list_markdown_docs(rev, f"{norm_docs}/specs")
+
         return RepoSnapshot(
             rev=rev,
             commit_sha=rev,
-            modules=tuple(modules),
+            modules=tuple(enriched_modules[k] for k in sorted(enriched_modules)),
             test_modules=tuple(test_modules),
+            adr_files=adr_files,
+            spec_files=spec_files,
         )
 
 

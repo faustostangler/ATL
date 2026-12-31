@@ -4,7 +4,7 @@ Runs identical behavioral assertions against both an in-memory reference
 adapter and `PythonAstExtractor`, plus deep Python 3.12+ extraction tests
 covering PEP 695 syntax, stereotypes, async/decorators, calls, raises,
 inline comments, cyclomatic complexity, relative imports, exports, constants,
-test discovery, and syntax error resilience.
+AST fingerprints, test-to-production traceability, and syntax error resilience.
 """
 
 from __future__ import annotations
@@ -65,6 +65,9 @@ _SAMPLE_TEST_SOURCE = textwrap.dedent(
     '''\
     """Unit tests for orders."""
 
+    import acme.orders.domain.model
+    from acme.orders.application import service
+
 
     def test_top_level() -> None:
         assert True
@@ -99,12 +102,15 @@ class InMemoryLanguageExtractorAdapter:
             module="acme.orders.domain.model",
             path=repo_path,
             doc=DocInfo(summary="Order domain model."),
-            classes=(ClassInfo(name="Order", is_dataclass=True, lineno=14),),
+            classes=(ClassInfo(name="Order", is_dataclass=True, kind="dataclass", lineno=14),),
             functions=(
                 FunctionInfo(
                     name="build_order",
+                    qualified_name="build_order",
                     signature="def build_order(order_id: OrderId) -> Order",
+                    returns="Order",
                     lineno=21,
+                    end_lineno=23,
                 ),
             ),
             type_aliases=(TypeAliasInfo(name="OrderId", value="str", lineno=7),),
@@ -113,6 +119,11 @@ class InMemoryLanguageExtractorAdapter:
             ),
             imports=("__future__", "dataclasses"),
             re_exports=("MAX_ITEMS", "Order", "OrderId", "build_order"),
+            context="orders",
+            layer="Bounded Contexts",
+            loc=len(source.splitlines()),
+            internal_imports=(),
+            external_imports=("__future__", "dataclasses"),
         )
 
     def extract_test_module(
@@ -130,6 +141,7 @@ class InMemoryLanguageExtractorAdapter:
             path=repo_path,
             test_names=("TestOrder.test_method", "test_top_level"),
             doc=DocInfo(summary="Unit tests for orders."),
+            imported_modules=("acme.orders.application", "acme.orders.domain.model"),
         )
 
 
@@ -171,6 +183,9 @@ class TestLanguageExtractorPortContract:
         assert snapshot.is_populated
         assert snapshot.module == "acme.orders.domain.model"
         assert snapshot.path == _SAMPLE_MODULE_PATH
+        assert snapshot.context == "orders"
+        assert snapshot.loc == len(_SAMPLE_MODULE_SOURCE.splitlines())
+        assert "dataclasses" in snapshot.external_imports
         assert {cls.name for cls in snapshot.classes} == {"Order"}
         assert {fn.name for fn in snapshot.functions} == {"build_order"}
         assert {alias.name for alias in snapshot.type_aliases} == {"OrderId"}
@@ -193,7 +208,7 @@ class TestLanguageExtractorPortContract:
         assert result is None
 
     def test_extract_test_module_discovers_tests(self, extractor: LanguageExtractorPort) -> None:
-        """Valid test module discovers both top-level functions and class methods."""
+        """Valid test module discovers tests and traces imported internal modules."""
         result = extractor.extract_test_module(
             repo_path=_SAMPLE_TEST_PATH,
             source=_SAMPLE_TEST_SOURCE,
@@ -204,6 +219,10 @@ class TestLanguageExtractorPortContract:
         assert result.path == _SAMPLE_TEST_PATH
         assert result.test_names == ("TestOrder.test_method", "test_top_level")
         assert result.doc.summary == "Unit tests for orders."
+        assert result.imported_modules == (
+            "acme.orders.application",
+            "acme.orders.domain.model",
+        )
 
     def test_extract_test_module_returns_none_on_syntax_error(
         self, extractor: LanguageExtractorPort
@@ -222,7 +241,7 @@ class TestPythonAstExtractorDeep:
     """Python 3.12+ specific AST and tokenize extraction assertions."""
 
     def test_extracts_pep695_generics_stereotypes_and_decorators(self) -> None:
-        """Extracts PEP 695 aliases, generic signatures, enums, protocols, and decorators."""
+        """Extracts PEP 695 aliases, generic signatures, enums, protocols, and rich metrics."""
         source = textwrap.dedent(
             '''\
             """Rich Python 3.12 module."""
@@ -263,6 +282,7 @@ class TestPythonAstExtractorDeep:
 
                 @classmethod
                 def wrap(cls, value: T) -> Box[T]:
+                    # Construct a new generic box.
                     return cls(item=value)
 
                 @staticmethod
@@ -281,6 +301,11 @@ class TestPythonAstExtractorDeep:
 
         assert snapshot is not None
         assert snapshot.module == "acme.core"
+        assert snapshot.context == "core"
+        assert snapshot.layer
+        assert snapshot.loc == len(source.splitlines())
+        assert snapshot.internal_imports == ()
+        assert "dataclasses" in snapshot.external_imports
         assert snapshot.re_exports == ("Status", "RepoPort")
         assert snapshot.type_aliases[0].name == "Payload"
         assert snapshot.type_aliases[0].value == "list[T]"
@@ -290,22 +315,80 @@ class TestPythonAstExtractorDeep:
         assert "ANNOTATED_ALL" in const_map
 
         cls_map = {cls.name: cls for cls in snapshot.classes}
-        assert cls_map["Status"].is_enum
-        assert cls_map["Status"].fields[0].name == "ACTIVE"
-        assert cls_map["RepoPort"].is_protocol
-        assert cls_map["RepoPort"].methods[0].is_async
-        assert cls_map["RepoPort"].methods[0].signature == (
-            "async def fetch[T](self, key: str) -> T"
-        )
+        status = cls_map["Status"]
+        assert status.is_enum
+        assert status.kind == "enum"
+        assert status.enum_members == (("ACTIVE", "'active'"),)
+        assert status.fields[0].name == "ACTIVE"
+        assert status.fields[0].lineno > 0
+        assert status.compositions == ()
+        assert status.ast_fingerprint
+
+        repo_port = cls_map["RepoPort"]
+        assert repo_port.is_protocol
+        assert repo_port.kind == "protocol"
+        fetch = repo_port.methods[0]
+        assert fetch.is_async
+        assert fetch.qualified_name == "RepoPort.fetch"
+        assert fetch.returns == "T"
+        assert fetch.signature == "async def fetch[T](self, key: str) -> T"
 
         box = cls_map["Box"]
         assert box.is_dataclass
+        assert box.kind == "dataclass"
+        assert box.type_params == "[T]"
+        assert box.decorators == ("@dataclass(frozen=True)",)
+        assert box.end_lineno >= box.lineno
         assert box.fields[0].description == "Stored value."
+        assert box.fields[0].lineno > 0
+        assert box.ast_fingerprint
         method_map = {m.name: m for m in box.methods}
         assert method_map["unwrapped"].is_property
         assert method_map["unwrapped"].is_method
         assert method_map["wrap"].is_classmethod
+        assert method_map["wrap"].comments == ("Construct a new generic box.",)
+        assert method_map["wrap"].ast_fingerprint
         assert method_map["label"].is_staticmethod
+
+    def test_extract_module_populates_function_calls_raises_comments_and_complexity(self) -> None:
+        """Top-level `FunctionInfo` records include calls, raises, comments, and complexity."""
+        source = textwrap.dedent(
+            """\
+            from .helpers import normalize as norm
+
+            # Outside comment must not be captured.
+            def process(items: list[str]) -> list[str]:
+                # Guard empty input.
+                if not items:
+                    raise ValueError("items must be non-empty and contain valid tokens for parsing")
+
+                # Transform items with conditional filter.
+                return [norm(item) for item in items if item and item.strip()]
+            """
+        )
+        extractor = PythonAstExtractor()
+        snapshot = extractor.extract_module(
+            repo_path="src/acme/orders/domain/service.py",
+            source=source,
+            src_root="src",
+            root_pkg="acme",
+            zone_policy=ZonePolicy.default_hexagonal("acme"),
+        )
+
+        assert snapshot is not None
+        assert snapshot.internal_imports == ("acme.orders.domain.helpers",)
+        fn = snapshot.functions[0]
+        assert fn.qualified_name == "process"
+        assert fn.returns == "list[str]"
+        assert fn.end_lineno > fn.lineno
+        assert "normalize" in fn.calls
+        assert any(r.startswith("ValueError(") and r.endswith("...)") for r in fn.raises)
+        assert fn.comments == (
+            "Guard empty input.",
+            "Transform items with conditional filter.",
+        )
+        assert fn.complexity >= 4
+        assert fn.ast_fingerprint
 
     def test_resolves_relative_and_external_imports(self) -> None:
         """Resolves relative imports differently for packages vs leaf modules."""
@@ -346,39 +429,6 @@ class TestPythonAstExtractorDeep:
         assert _classify_class_kind(("ValueError",), ()) == "exception"
         assert _classify_class_kind(("object",), ()) == "class"
 
-    def test_analyze_function_extracts_calls_raises_comments_and_complexity(self) -> None:
-        """Extracts resolved calls, raises, inline comments, and McCabe complexity."""
-        source = textwrap.dedent(
-            """\
-            from .helpers import normalize as norm
-
-            # Outside comment must not be captured.
-            def process(items: list[str]) -> list[str]:
-                # Guard empty input.
-                if not items:
-                    raise ValueError("items must be non-empty and contain valid tokens for parsing")
-
-                # Transform items with conditional filter.
-                return [norm(item) for item in items if item and item.strip()]
-            """
-        )
-        extractor = PythonAstExtractor()
-        analysis = extractor.analyze_function(
-            source=source,
-            function_name="process",
-            module_name="acme.orders.domain.service",
-            root_pkg="acme",
-        )
-
-        assert analysis is not None
-        assert "normalize" in analysis.calls
-        assert any(r.startswith("ValueError(") and r.endswith("...)") for r in analysis.raises)
-        assert analysis.comments == (
-            "Guard empty input.",
-            "Transform items with conditional filter.",
-        )
-        assert analysis.complexity >= 4
-
     def test_analyze_function_resolves_self_calls_and_handles_missing_or_invalid(self) -> None:
         """Handles class method self calls, missing functions, and SyntaxError safely."""
         source = textwrap.dedent(
@@ -411,6 +461,8 @@ class TestPythonAstExtractorDeep:
         """Discovers async test functions and async class test methods."""
         source = textwrap.dedent(
             """\
+            from acme.worker import Worker
+
             async def test_async_fn() -> None:
                 assert True
 
@@ -428,3 +480,4 @@ class TestPythonAstExtractorDeep:
 
         assert info is not None
         assert info.test_names == ("TestAsyncSuite.test_async_method", "test_async_fn")
+        assert info.imported_modules == ("acme.worker",)

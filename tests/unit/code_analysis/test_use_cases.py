@@ -110,7 +110,12 @@ def test_build_repo_snapshot_routes_by_extension_and_skips_unparseable() -> None
     assert snapshot.commit_sha == rev
     assert [m.path for m in snapshot.modules] == ["src/acme/d_ok.py"]
     assert [t.path for t in snapshot.test_modules] == ["tests/d_ok.py"]
-    assert file_source.list_calls == [(rev, "src"), (rev, "tests")]
+    assert file_source.list_calls == [
+        (rev, "src"),
+        (rev, "tests"),
+        (rev, "docs/adr"),
+        (rev, "docs/specs"),
+    ]
     assert (rev, "src/acme/d_ok.py") in file_source.read_calls
     assert (rev, "tests/d_ok.py") in file_source.read_calls
     assert extractor.module_calls[-1] == (
@@ -128,15 +133,30 @@ def test_build_repo_snapshot_routes_by_extension_and_skips_unparseable() -> None
 
 
 def test_build_repo_snapshot_defaults_to_hexagonal_zone_policy() -> None:
-    """Verify default zone_policy builds ZonePolicy.default_hexagonal(root_pkg)."""
+    """Verify default zone_policy, adr_files, and spec_files discovery."""
     rev = "b" * 40
-    file_source = _InMemoryFileSource({"src/acme/mod.py": "X = 1\n"})
+    file_source = _InMemoryFileSource(
+        {
+            "src/acme/mod.py": "X = 1\n",
+            "docs/adr/ADR-0001-init.md": "# ADR\n",
+            "docs/adr/notes.txt": "ignored\n",
+            "docs/specs/SPEC-0001-init.md": "# SPEC\n",
+        }
+    )
     extractor = _StubExtractor()
     use_case = BuildRepoSnapshotUseCase(file_source=file_source, extractors=(extractor,))
 
-    use_case.execute(rev=rev, src_root="src", tests_root="tests", root_pkg="acme")
+    snapshot = use_case.execute(
+        rev=rev,
+        src_root="src",
+        tests_root="tests",
+        root_pkg="acme",
+        docs_root="docs/",
+    )
     _, _, _, _, policy = extractor.module_calls[0]
     assert policy == ZonePolicy.default_hexagonal("acme")
+    assert snapshot.adr_files == ("docs/adr/ADR-0001-init.md",)
+    assert snapshot.spec_files == ("docs/specs/SPEC-0001-init.md",)
     assert inspect.signature(BuildRepoSnapshotUseCase.execute).parameters["docs_root"].default == (
         "docs"
     )

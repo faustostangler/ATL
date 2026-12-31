@@ -6,7 +6,8 @@ Responsibility:
     `ast` and `tokenize` with zero code execution. Supports PEP 695 type
     aliases and generic type parameters, semantic class stereotypes, McCabe
     cyclomatic complexity, relative import resolution, call/raise extraction,
-    inline step comment extraction, `__all__` exports, and constant previews.
+    inline step comment extraction, `__all__` exports, constant previews,
+    AST fingerprints, and test-to-production import traceability.
 
 Key dependencies:
     Standard library (`ast`, `io`, `posixpath`, `tokenize`),
@@ -272,8 +273,8 @@ def _extract_calls_and_raises(
     return tuple(sorted(calls)), tuple(sorted(raises))
 
 
-def _format_signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
-    """Format a canonical function signature including PEP 695 type parameters."""
+def _format_signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, str]:
+    """Return `(full_signature, return_annotation)` including PEP 695 generics."""
 
     # Assemble coroutine prefix, optional PEP 695 generics, parameters, and return annotation.
     prefix = "async def " if isinstance(node, ast.AsyncFunctionDef) else "def "
@@ -283,7 +284,7 @@ def _format_signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
     args = ast.unparse(node.args)
     returns = ast.unparse(node.returns) if node.returns else ""
     ret_suffix = f" -> {returns}" if returns else ""
-    return f"{prefix}{node.name}{tparams}({args}){ret_suffix}"
+    return f"{prefix}{node.name}{tparams}({args}){ret_suffix}", returns
 
 
 def _decorator_head(decorator: ast.expr) -> str:
@@ -349,16 +350,26 @@ def _preview_value(value: ast.expr | None, limit: int = 80) -> str:
 def _extract_function(
     node: ast.FunctionDef | ast.AsyncFunctionDef,
     owner_class: str | None,
+    comments_by_line: dict[int, str],
+    symbol_map: dict[str, str],
 ) -> FunctionInfo:
     """Build an immutable `FunctionInfo` contract from a function or method AST node."""
 
-    # Derive decorator metadata and canonical signature with PEP 695 type parameters.
+    # Derive qualified name, decorators, signature, docstring, and 5-axis metrics.
+    qualified_name = f"{owner_class}.{node.name}" if owner_class else node.name
     decorators = tuple(f"@{ast.unparse(dec)}" for dec in node.decorator_list)
     dec_heads = {_decorator_head(dec) for dec in node.decorator_list}
+    signature, returns = _format_signature(node)
     doc = parse_docstring(ast.get_docstring(node))
+    calls, raises = _extract_calls_and_raises(node, owner_class, symbol_map)
+    end_lineno = node.end_lineno or node.lineno
+    body_comments = tuple(
+        comments_by_line[ln] for ln in sorted(comments_by_line) if node.lineno <= ln <= end_lineno
+    )
+
     return FunctionInfo(
         name=node.name,
-        signature=_format_signature(node),
+        signature=signature,
         doc=doc,
         is_async=isinstance(node, ast.AsyncFunctionDef),
         is_method=owner_class is not None,
@@ -367,19 +378,41 @@ def _extract_function(
         is_property="property" in dec_heads or "cached_property" in dec_heads,
         decorators=decorators,
         lineno=node.lineno,
+        end_lineno=end_lineno,
+        qualified_name=qualified_name,
+        returns=returns,
+        calls=calls,
+        raises=raises,
+        comments=body_comments,
+        complexity=_cyclomatic_complexity(node),
+        ast_fingerprint=ast.unparse(node),
     )
 
 
-def _extract_class(node: ast.ClassDef) -> ClassInfo:
-    """Build an immutable `ClassInfo` contract from a class definition AST node."""
+def _extract_class(
+    node: ast.ClassDef,
+    comments_by_line: dict[int, str],
+    symbol_map: dict[str, str],
+) -> ClassInfo:
+    """Build an immutable `ClassInfo` contract from a class definition AST node.
 
-    # Classify semantic stereotypes from bases and decorators.
+    Compositions are left empty until `attach_compositions` runs across the
+    full repository snapshot.
+    """
+
+    # Classify semantic stereotypes and PEP 695 generic type parameters.
     bases = tuple(ast.unparse(base) for base in node.bases)
     decorators = tuple(f"@{ast.unparse(dec)}" for dec in node.decorator_list)
     kind = _classify_class_kind(bases, decorators)
+    type_params = (
+        "[" + ", ".join(ast.unparse(tp) for tp in node.type_params) + "]"
+        if node.type_params
+        else ""
+    )
     doc = parse_docstring(ast.get_docstring(node))
     attr_docs = dict(doc.attributes)
     fields: list[FieldInfo] = []
+    enum_members: list[tuple[str, str]] = []
     methods: list[FunctionInfo] = []
 
     # Collect annotated fields, enum members, and methods from the class body.
@@ -392,21 +425,25 @@ def _extract_class(node: ast.ClassDef) -> ClassInfo:
                     type_annotation=ast.unparse(item.annotation),
                     default=_preview_value(item.value) if item.value is not None else None,
                     description=attr_docs.get(fname, ""),
+                    lineno=item.lineno,
                 )
             )
         elif isinstance(item, ast.Assign) and kind == "enum":
             for target in item.targets:
                 if isinstance(target, ast.Name):
+                    preview = _preview_value(item.value)
+                    enum_members.append((target.id, preview))
                     fields.append(
                         FieldInfo(
                             name=target.id,
                             type_annotation="",
-                            default=_preview_value(item.value),
+                            default=preview,
                             description=attr_docs.get(target.id, ""),
+                            lineno=item.lineno,
                         )
                     )
         elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            methods.append(_extract_function(item, node.name))
+            methods.append(_extract_function(item, node.name, comments_by_line, symbol_map))
 
     return ClassInfo(
         name=node.name,
@@ -418,6 +455,13 @@ def _extract_class(node: ast.ClassDef) -> ClassInfo:
         is_protocol=kind == "protocol",
         is_enum=kind == "enum",
         lineno=node.lineno,
+        kind=kind,
+        type_params=type_params,
+        decorators=decorators,
+        end_lineno=node.end_lineno or node.lineno,
+        enum_members=tuple(enum_members),
+        compositions=(),
+        ast_fingerprint=ast.unparse(node),
     )
 
 
@@ -465,13 +509,14 @@ class PythonAstExtractor:
         except SyntaxError:
             return None
 
-        # Derive module name, context classification, imports, docstrings, and exports.
+        # Derive module identity, architectural classification, imports, comments, and exports.
         module_name = _path_to_module(repo_path, src_root)
         is_package = posixpath.basename(repo_path.replace("\\", "/")) == "__init__.py"
-        _ = classify_context_and_layer(module_name, root_pkg, zone_policy)
-        internal_imports, external_imports, _symbol_map = _extract_imports(
+        context, layer = classify_context_and_layer(module_name, root_pkg, zone_policy)
+        internal_imports, external_imports, symbol_map = _extract_imports(
             tree, module_name, is_package, root_pkg
         )
+        comments_by_line = _extract_comments_by_line(source)
         mod_doc = parse_docstring(ast.get_docstring(tree))
         re_exports = _extract_exports(tree)
 
@@ -483,9 +528,9 @@ class PythonAstExtractor:
 
         for node in tree.body:
             if isinstance(node, ast.ClassDef):
-                classes.append(_extract_class(node))
+                classes.append(_extract_class(node, comments_by_line, symbol_map))
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                functions.append(_extract_function(node, None))
+                functions.append(_extract_function(node, None, comments_by_line, symbol_map))
             elif isinstance(node, ast.TypeAlias):
                 type_aliases.append(
                     TypeAliasInfo(
@@ -531,6 +576,11 @@ class PythonAstExtractor:
             constants=tuple(constants),
             imports=tuple(sorted((*internal_imports, *external_imports))),
             re_exports=re_exports,
+            context=context,
+            layer=layer,
+            loc=len(source.splitlines()),
+            internal_imports=internal_imports,
+            external_imports=external_imports,
         )
 
     def extract_test_module(
@@ -539,12 +589,12 @@ class PythonAstExtractor:
         source: str,
         root_pkg: str,
     ) -> TestModuleInfo | None:
-        """Discover `test_*` functions and `Test*` methods in a Python test file.
+        """Discover tests and internal production imports in a Python test file.
 
         Args:
             repo_path: Repository-relative POSIX path to the test `.py` file.
             source: UTF-8 Python test source text.
-            root_pkg: Top-level package identifier (retained for port contract parity).
+            root_pkg: Top-level package identifier used to trace imported modules.
 
         Returns:
             Populated `TestModuleInfo`, or `None` when `source` contains a
@@ -552,7 +602,6 @@ class PythonAstExtractor:
         """
 
         # Guard invalid test module syntax during historical snapshot traversal.
-        del root_pkg
         try:
             tree = ast.parse(source)
         except SyntaxError:
@@ -562,6 +611,7 @@ class PythonAstExtractor:
         module_name = _path_to_module(repo_path, "")
         mod_doc = parse_docstring(ast.get_docstring(tree))
         test_names: list[str] = []
+        imported: set[str] = set()
 
         # Collect top-level test_* functions and Test* class test_* methods.
         for node in tree.body:
@@ -576,11 +626,25 @@ class PythonAstExtractor:
                     ) and item.name.startswith("test_"):
                         test_names.append(f"{node.name}.{item.name}")
 
+        # Record internal package imports for symbol-to-test traceability.
+        for walk_node in ast.walk(tree):
+            if isinstance(walk_node, ast.Import):
+                for alias in walk_node.names:
+                    if alias.name == root_pkg or alias.name.startswith(f"{root_pkg}."):
+                        imported.add(alias.name)
+            elif (
+                isinstance(walk_node, ast.ImportFrom)
+                and walk_node.module
+                and (walk_node.module == root_pkg or walk_node.module.startswith(f"{root_pkg}."))
+            ):
+                imported.add(walk_node.module)
+
         return TestModuleInfo(
             module=module_name,
             path=repo_path.replace("\\", "/"),
             test_names=tuple(sorted(test_names)),
             doc=mod_doc,
+            imported_modules=tuple(sorted(imported)),
         )
 
     def analyze_function(
