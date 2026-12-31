@@ -70,6 +70,7 @@ def test_update_cumulative_metrics_tracks_module_context_and_class_churn() -> No
     deltas = (
         SymbolDelta(module="acme.orders", symbol="Order", kind="class", change="added"),
         SymbolDelta(module="acme.orders", symbol="Order.total", kind="method", change="added"),
+        SymbolDelta(module="acme.orders", symbol="Order.amount", kind="field", change="modified"),
     )
 
     updated = update_cumulative_metrics(state, commit, snap, deltas)
@@ -78,6 +79,20 @@ def test_update_cumulative_metrics_tracks_module_context_and_class_churn() -> No
     assert updated.cls_churn == {("acme.orders", "Order"): 1}
     assert updated.mod_refs == {"src/acme/orders.py": {"ADR-0001"}}
     assert updated.ctx_refs == {"orders": {"ADR-0001"}}
+
+    # Second commit increments churn cumulatively and tracks standalone field delta.
+    commit2 = _commit("2222222", paths=("src/acme/orders.py",), refs=("SPEC-0002",))
+    update_cumulative_metrics(
+        updated,
+        commit2,
+        snap,
+        (SymbolDelta(module="acme.orders", symbol="Order.amount", kind="field", change="added"),),
+    )
+    assert updated.mod_churn == {"src/acme/orders.py": 2}
+    assert updated.ctx_churn == {"orders": 2}
+    assert updated.cls_churn == {("acme.orders", "Order"): 2}
+    assert updated.mod_refs == {"src/acme/orders.py": {"ADR-0001", "SPEC-0002"}}
+    assert updated.ctx_refs == {"orders": {"ADR-0001", "SPEC-0002"}}
 
 
 def test_compute_docstring_coverage_handles_populated_and_empty_modules() -> None:

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from atl.atlas_synthesis.application.ports import AtlasPayloadStorePort, SourceReaderPort
+from atl.atlas_synthesis.domain.payload_builder import build_atlas_payload
 from atl.contracts.ast_types import RepoSnapshot, SymbolDelta
 from atl.contracts.atlas_types import ZonePolicy
 from atl.contracts.git_types import BranchRecord, CommitRecord
@@ -45,8 +46,36 @@ class SynthesizeAtlasUseCase:
     ) -> dict[str, Any]:
         """Synthesize payload reading each `(rev, repo_path)` at most once."""
 
-        # Defer implementation until Phase 4 Green.
-        raise NotImplementedError("SynthesizeAtlasUseCase.execute is not implemented yet.")
+        # Memoize source reads per (rev, repo_path) so every file is fetched once.
+        cache: dict[tuple[str, str], str | None] = {}
+
+        def _cached_lookup(rev: str, repo_path: str) -> str | None:
+            key = (rev, repo_path)
+            if key not in cache:
+                cache[key] = self._source_reader.read_file_at_rev(rev, repo_path)
+            return cache[key]
+
+        payload = build_atlas_payload(
+            commits,
+            snapshots,
+            deltas_list,
+            external_lineage,
+            branches=branches,
+            default_branch=default_branch,
+            repo_name=repo_name,
+            brand_mark=brand_mark,
+            repo_root=repo_root,
+            root_pkg=root_pkg,
+            zone_policy=zone_policy,
+            source_lookup=_cached_lookup,
+            generated_at=generated_at,
+        )
+
+        # Persist payload only when both persistence adapter and target path exist.
+        if self._store is not None and out_path is not None:
+            self._store.write_payload(payload, out_path)
+
+        return payload
 
 
 __all__: list[str] = ["SynthesizeAtlasUseCase"]

@@ -186,3 +186,195 @@ def test_build_atlas_payload_raises_on_length_mismatch() -> None:
     s = RepoSnapshot(rev="1" * 40, commit_sha="1" * 40)
     with pytest.raises(SnapshotMismatchError):
         build_atlas_payload((c,), (s,), ())
+
+
+def test_build_atlas_payload_full_schema_v1_1_keys_and_lineage() -> None:
+    """Verify full schema v1.1 serialized shape, branches=None fallback, and lineage."""
+    from atl.contracts.ast_types import ConstantInfo, TypeAliasInfo
+
+    sha1 = "a" * 40
+    sha2 = "b" * 40
+    c1 = _commit(sha1, subject="feat: add core", paths=("src/atl/core.py",), refs=("ADR-0001",))
+    c2 = _commit(
+        sha2,
+        parent=sha1,
+        parents=(sha1,),
+        subject="refactor: remove helper",
+        paths=("src/atl/core.py",),
+    )
+
+    mod = ModuleSnapshot(
+        module="atl.core",
+        path="src/atl/core.py",
+        context="core",
+        layer="domain",
+        loc=20,
+        doc=DocInfo(summary="Core module."),
+        re_exports=("Item",),
+        internal_imports=(),
+        external_imports=("dataclasses",),
+        constants=(ConstantInfo(name="MAX_N", value="5", type_annotation="int", lineno=1),),
+        type_aliases=(TypeAliasInfo(name="ItemId", value="str", lineno=2),),
+        classes=(
+            ClassInfo(
+                name="Item",
+                kind="enum",
+                type_params="",
+                bases=("Enum",),
+                decorators=("@final",),
+                lineno=3,
+                end_lineno=8,
+                doc=DocInfo(summary="Item enum.", attributes=(("A", "First"),)),
+                fields=(
+                    FieldInfo(
+                        name="label",
+                        type_annotation="str",
+                        default="'x'",
+                        description="Label",
+                        lineno=4,
+                    ),
+                ),
+                enum_members=(("A", "1"),),
+                compositions=(("other", "atl.other.Other"),),
+                methods=(
+                    FunctionInfo(
+                        name="show",
+                        qualified_name="Item.show",
+                        signature="show(self) -> str",
+                        returns="str",
+                        is_async=False,
+                        decorators=("@property",),
+                        lineno=5,
+                        end_lineno=6,
+                        doc=DocInfo(
+                            summary="Show item.",
+                            args=(("self", "Self"),),
+                            returns="Text.",
+                            raises=(("ValueError", "If empty"),),
+                        ),
+                        calls=("str",),
+                        raises=("ValueError",),
+                        comments=("Return label.",),
+                        complexity=2,
+                    ),
+                ),
+            ),
+        ),
+        functions=(
+            FunctionInfo(
+                name="helper",
+                qualified_name="helper",
+                signature="helper() -> None",
+                lineno=10,
+                end_lineno=11,
+            ),
+        ),
+    )
+    snap1 = RepoSnapshot(
+        rev=sha1,
+        commit_sha=sha1,
+        modules=(mod,),
+        test_modules=(
+            TestModuleInfo(
+                module="tests.test_core",
+                path="tests/test_core.py",
+                test_names=("test_item",),
+                imported_modules=("atl.core",),
+            ),
+        ),
+        adr_files=("docs/adr/ADR-0001.md",),
+        spec_files=("docs/specs/SPEC-0001.md",),
+    )
+    snap2 = RepoSnapshot(rev=sha2, commit_sha=sha2, modules=(mod,))
+
+    deltas1 = (
+        SymbolDelta(
+            module="atl.core",
+            symbol="Item",
+            kind="class",
+            change="added",
+            detail="(Enum)",
+            summary="Item enum.",
+        ),
+        SymbolDelta(module="atl.core", symbol="atl.core", kind="module", change="added"),
+    )
+    deltas2 = (
+        SymbolDelta(
+            module="atl.core",
+            symbol="Item",
+            kind="class",
+            change="removed",
+            detail="",
+            summary="Removed item.",
+        ),
+    )
+
+    payload = build_atlas_payload(
+        (c1, c2),
+        (snap1, snap2),
+        (deltas1, deltas2),
+        external_lineage={("atl.ext", "class", "Ext"): {"created_sha": "1234567"}},
+        default_branch="trunk",
+        repo_name="ATL",
+        brand_mark="AT",
+        repo_root="/repo",
+        root_pkg="atl",
+        source_lookup=lambda _r, _p: "line1\nline2\nline3\nline4\nline5\nline6\n",
+        generated_at="2026-12-31T12:00:00Z",
+    )
+
+    assert payload["brand_mark"] == "AT"
+    assert payload["repo_root"] == "/repo"
+    assert payload["default_branch"] == "trunk"
+    assert payload["head_sha"] == sha2[:7]
+    assert len(payload["branches"]) == 1
+    assert payload["branches"][0]["commit_indices"] == [0, 1]
+    assert payload["branches"][0]["is_default"] is True
+    assert payload["branches"][0]["is_current"] is True
+
+    first = payload["commits"][0]
+    assert first["adrs"] == ["docs/adr/ADR-0001.md"]
+    assert first["specs"] == ["docs/specs/SPEC-0001.md"]
+    assert first["changed_files"] == [{"status": "M", "path": "src/atl/core.py"}]
+    assert first["metrics"] == {
+        "total_modules": 1,
+        "populated_modules": 1,
+        "total_loc": 20,
+        "total_classes": 1,
+        "total_methods": 1,
+        "total_functions": 1,
+        "total_type_aliases": 1,
+        "total_symbols": 4,
+        "total_tests": 1,
+        "added": 2,
+        "modified": 0,
+        "removed": 0,
+    }
+    mod_p = first["modules"][0]
+    assert mod_p["short_name"] == "core"
+    assert mod_p["exports"] == ["Item"]
+    assert mod_p["external_imports"] == ["dataclasses"]
+    assert mod_p["constants"] == [{"name": "MAX_N", "annotation": "int", "value": "5", "lineno": 1}]
+    assert mod_p["type_aliases"] == [{"name": "ItemId", "value": "str", "lineno": 2}]
+    assert mod_p["mapped_tests"] == [{"path": "tests/test_core.py", "count": 1}]
+    cls_p = mod_p["classes"][0]
+    assert cls_p["id"] == "cls:atl.core.Item"
+    assert cls_p["kind"] == "enum"
+    assert cls_p["doc_attributes"] == {"A": "First"}
+    assert cls_p["enum_members"] == [{"name": "A", "value": "1"}]
+    assert cls_p["compositions"] == [{"field": "other", "target": "atl.other.Other"}]
+    assert cls_p["fields"] == [
+        {"name": "label", "annotation": "str", "default": "'x'", "doc": "Label", "lineno": 4}
+    ]
+    meth_p = cls_p["methods"][0]
+    assert meth_p["id"] == "fn:atl.core.Item.show"
+    assert meth_p["doc_args"] == {"self": "Self"}
+    assert meth_p["doc_raises"] == {"ValueError": "If empty"}
+    assert meth_p["snippet"] == "line4\nline5\nline6"
+
+    lineage_item = payload["lineage"]["atl.core::class::Item"]
+    assert lineage_item["state"] == "removed"
+    assert lineage_item["summary"] == "Removed item."
+    assert len(lineage_item["history"]) == 2
+    assert "atl.core::module::atl.core" not in payload["lineage"]
+    assert payload["lineage"]["atl.ext::class::Ext"]["created_sha"] == "1234567"

@@ -5,13 +5,463 @@ into the JSON-serializable Cockpit payload with strict sibling-branch isolation.
 """
 
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from typing import Any
 
-from atl.contracts.ast_types import RepoSnapshot, SymbolDelta
-from atl.contracts.atlas_types import ZonePolicy
-from atl.contracts.git_types import BranchRecord, CommitRecord
+from atl.atlas_synthesis.domain.errors import SnapshotMismatchError
+from atl.atlas_synthesis.domain.graph_builder import build_edges, slice_snippet
+from atl.atlas_synthesis.domain.metrics import (
+    CumulativeState,
+    classify_commit_category,
+    compute_docstring_coverage,
+    derive_brand_mark,
+    update_cumulative_metrics,
+)
+from atl.contracts.ast_types import ClassInfo, FunctionInfo, RepoSnapshot, SymbolDelta
+from atl.contracts.atlas_types import SCHEMA_VERSION, ZonePolicy
+from atl.contracts.git_types import WORKTREE_REV, BranchRecord, CommitRecord
 
 SourceLookup = Callable[[str, str], str | None]
+
+
+def _serialize_callable(
+    fn: FunctionInfo,
+    module_name: str,
+    rev: str,
+    repo_path: str,
+    source_lookup: SourceLookup | None,
+) -> dict[str, Any]:
+    """Serialize a `FunctionInfo` record with its capped source snippet."""
+    source = source_lookup(rev, repo_path) if source_lookup is not None else None
+    snippet = slice_snippet(
+        source=source,
+        lineno=fn.lineno,
+        end_lineno=fn.end_lineno,
+        decorator_count=len(fn.decorators),
+    )
+    qname = fn.qualified_name or fn.name
+    return {
+        "id": f"fn:{module_name}.{qname}",
+        "name": fn.name,
+        "qualified_name": qname,
+        "is_async": fn.is_async,
+        "decorators": list(fn.decorators),
+        "signature": fn.signature,
+        "returns": fn.returns,
+        "lineno": fn.lineno,
+        "end_lineno": fn.end_lineno,
+        "doc_summary": fn.doc.summary,
+        "doc_args": dict(fn.doc.args),
+        "doc_returns": fn.doc.returns,
+        "doc_raises": dict(fn.doc.raises),
+        "calls": list(fn.calls),
+        "raises": list(fn.raises),
+        "comments": list(fn.comments),
+        "complexity": fn.complexity,
+        "snippet": snippet,
+    }
+
+
+def _serialize_class(
+    cls: ClassInfo,
+    module_name: str,
+    rev: str,
+    repo_path: str,
+    churn: int,
+    source_lookup: SourceLookup | None,
+) -> dict[str, Any]:
+    """Serialize a `ClassInfo` record including fields, enums, compositions, and methods."""
+    methods = [
+        _serialize_callable(method, module_name, rev, repo_path, source_lookup)
+        for method in cls.methods
+    ]
+    return {
+        "id": f"cls:{module_name}.{cls.name}",
+        "name": cls.name,
+        "kind": cls.kind,
+        "type_params": cls.type_params,
+        "bases": list(cls.bases),
+        "decorators": list(cls.decorators),
+        "lineno": cls.lineno,
+        "end_lineno": cls.end_lineno,
+        "doc_summary": cls.doc.summary,
+        "doc_attributes": dict(cls.doc.attributes),
+        "fields": [
+            {
+                "name": field.name,
+                "annotation": field.type_annotation,
+                "default": field.default,
+                "doc": field.description,
+                "lineno": field.lineno,
+            }
+            for field in cls.fields
+        ],
+        "enum_members": [{"name": name, "value": value} for name, value in cls.enum_members],
+        "compositions": [{"field": field, "target": target} for field, target in cls.compositions],
+        "churn": churn,
+        "methods": methods,
+    }
+
+
+def _update_lineage_history(
+    lineage_records: dict[str, dict[str, Any]],
+    index: int,
+    commit: CommitRecord,
+    deltas: Sequence[SymbolDelta],
+) -> None:
+    """Append commit delta events into the structured lineage history map."""
+    for delta in deltas:
+        if delta.kind == "module":
+            continue
+        key = f"{delta.module}::{delta.kind}::{delta.symbol}"
+        state = "removed" if delta.change == "removed" else "active"
+        event = {
+            "index": index,
+            "sha": commit.short_sha,
+            "ts": commit.file_ts,
+            "change": delta.change,
+            "subject": commit.subject,
+        }
+        existing = lineage_records.get(key)
+        if existing is None:
+            lineage_records[key] = {
+                "module": delta.module,
+                "kind": delta.kind,
+                "symbol": delta.symbol,
+                "state": state,
+                "summary": delta.summary,
+                "created_index": index,
+                "created_ts": commit.file_ts,
+                "created_sha": commit.short_sha,
+                "last_index": index,
+                "last_ts": commit.file_ts,
+                "last_sha": commit.short_sha,
+                "last_subject": commit.subject,
+                "history": [event],
+            }
+        else:
+            if delta.summary:
+                existing["summary"] = delta.summary
+            existing["state"] = state
+            existing["last_index"] = index
+            existing["last_ts"] = commit.file_ts
+            existing["last_sha"] = commit.short_sha
+            existing["last_subject"] = commit.subject
+            existing["history"].append(event)
+
+
+def _merge_external_lineage(
+    lineage_records: dict[str, dict[str, Any]],
+    external_lineage: dict[tuple[str, str, str], dict[str, str]],
+) -> None:
+    """Preserve upstream lineage records absent from synthesized delta history."""
+    for (mod_name, kind, symbol), entry in external_lineage.items():
+        key = f"{mod_name}::{kind}::{symbol}"
+        if key in lineage_records:
+            continue
+        lineage_records[key] = {
+            "module": mod_name,
+            "kind": kind,
+            "symbol": symbol,
+            "state": entry.get("state", "active"),
+            "summary": entry.get("summary", ""),
+            "created_index": -1,
+            "created_ts": entry.get("created_ts", ""),
+            "created_sha": entry.get("created_sha", ""),
+            "last_index": -1,
+            "last_ts": entry.get("last_ts", ""),
+            "last_sha": entry.get("last_sha", ""),
+            "last_subject": entry.get("last_subject", ""),
+            "history": [],
+        }
+
+
+def _build_branches_payload(
+    *,
+    commits: Sequence[CommitRecord],
+    branches: Sequence[BranchRecord] | None,
+    resolved_default_branch: str,
+    target_branch_name: str,
+) -> tuple[list[dict[str, Any]], dict[int, list[str]], str]:
+    """Assemble `branches[]`, per-commit branch tags, and default `head_sha`."""
+    sha_to_index = {commit.sha: idx for idx, commit in enumerate(commits)}
+    worktree_index = sha_to_index.get(WORKTREE_REV)
+    branch_names_by_index: dict[int, list[str]] = {}
+
+    if not branches:
+        all_indices = list(range(len(commits)))
+        for idx in all_indices:
+            branch_names_by_index[idx] = [resolved_default_branch]
+        tip = next((c for c in reversed(commits) if c.sha != WORKTREE_REV), None)
+        tip_sha = tip.short_sha if tip else WORKTREE_REV
+        full_tip_sha = tip.sha if tip else WORKTREE_REV
+        return (
+            [
+                {
+                    "name": resolved_default_branch,
+                    "tip_sha": tip_sha,
+                    "full_tip_sha": full_tip_sha,
+                    "is_default": True,
+                    "is_current": True,
+                    "commit_indices": all_indices,
+                    "commit_count": len(all_indices),
+                    "unique_commit_count": 0,
+                }
+            ],
+            branch_names_by_index,
+            tip_sha,
+        )
+
+    indices_by_name: dict[str, list[int]] = {}
+    for branch in branches:
+        b_indices = [sha_to_index[sha] for sha in branch.commit_shas if sha in sha_to_index]
+        if (
+            worktree_index is not None
+            and branch.name == target_branch_name
+            and worktree_index not in b_indices
+        ):
+            b_indices.append(worktree_index)
+        indices_by_name[branch.name] = b_indices
+        for idx in b_indices:
+            branch_names_by_index.setdefault(idx, []).append(branch.name)
+
+    default_index_set = set(indices_by_name.get(resolved_default_branch, []))
+    branches_payload: list[dict[str, Any]] = []
+    head_sha = commits[-1].short_sha if commits else WORKTREE_REV
+    for branch in branches:
+        b_indices = indices_by_name[branch.name]
+        is_default = branch.name == resolved_default_branch
+        unique_count = (
+            0 if is_default else sum(1 for idx in b_indices if idx not in default_index_set)
+        )
+        if is_default and branch.tip_sha:
+            head_sha = branch.tip_sha
+        branches_payload.append(
+            {
+                "name": branch.name,
+                "tip_sha": branch.tip_sha,
+                "full_tip_sha": branch.full_tip_sha,
+                "is_default": is_default,
+                "is_current": branch.is_current,
+                "commit_indices": b_indices,
+                "commit_count": len(b_indices),
+                "unique_commit_count": unique_count,
+            }
+        )
+    return branches_payload, branch_names_by_index, head_sha
+
+
+def _build_commit_entry(
+    *,
+    index: int,
+    commit: CommitRecord,
+    snapshot: RepoSnapshot,
+    deltas: Sequence[SymbolDelta],
+    state: CumulativeState,
+    root_pkg: str,
+    zone_policy: ZonePolicy,
+    source_lookup: SourceLookup | None,
+) -> dict[str, Any]:
+    """Serialize one commit entry matching `schema_version: "1.1"`."""
+    modules_by_name = {mod.module: mod for mod in snapshot.modules}
+    tests_by_mod: dict[str, list[dict[str, Any]]] = {}
+    test_files_by_ctx: dict[str, dict[str, int]] = {}
+    for test_mod in snapshot.test_modules:
+        test_count = len(test_mod.test_names)
+        seen_ctx: set[str] = set()
+        for imp_mod in test_mod.imported_modules:
+            tests_by_mod.setdefault(imp_mod, []).append(
+                {"path": test_mod.path, "count": test_count}
+            )
+            prod_mod = modules_by_name.get(imp_mod)
+            if prod_mod is not None and prod_mod.context not in seen_ctx:
+                seen_ctx.add(prod_mod.context)
+                test_files_by_ctx.setdefault(prod_mod.context, {})[test_mod.path] = test_count
+
+    modules_payload: list[dict[str, Any]] = []
+    ctx_acc: dict[str, dict[str, int]] = {}
+    total_loc = 0
+    total_classes = 0
+    total_methods = 0
+    total_functions = 0
+    total_type_aliases = 0
+    populated_modules = 0
+
+    for mod in sorted(snapshot.modules, key=lambda m: m.module):
+        zone = zone_policy.classify_zone(mod.module)
+        all_fns = [*mod.functions]
+        for cls in mod.classes:
+            all_fns.extend(cls.methods)
+        complexity_sum = sum(fn.complexity for fn in all_fns)
+        complexity_max = max((fn.complexity for fn in all_fns), default=0)
+        n_methods = sum(len(cls.methods) for cls in mod.classes)
+
+        total_loc += mod.loc
+        total_classes += len(mod.classes)
+        total_methods += n_methods
+        total_functions += len(mod.functions)
+        total_type_aliases += len(mod.type_aliases)
+        if mod.is_populated:
+            populated_modules += 1
+
+        ctx_name = mod.context or mod.module.split(".", 1)[0]
+        acc = ctx_acc.setdefault(
+            ctx_name,
+            {
+                "files": 0,
+                "populated_files": 0,
+                "loc": 0,
+                "classes": 0,
+                "methods": 0,
+                "functions": 0,
+                "type_aliases": 0,
+                "complexity_sum": 0,
+            },
+        )
+        acc["files"] += 1
+        acc["populated_files"] += 1 if mod.is_populated else 0
+        acc["loc"] += mod.loc
+        acc["classes"] += len(mod.classes)
+        acc["methods"] += n_methods
+        acc["functions"] += len(mod.functions)
+        acc["type_aliases"] += len(mod.type_aliases)
+        acc["complexity_sum"] += complexity_sum
+
+        classes_payload = [
+            _serialize_class(
+                cls=cls,
+                module_name=mod.module,
+                rev=snapshot.rev,
+                repo_path=mod.path,
+                churn=state.cls_churn.get((mod.module, cls.name), 0),
+                source_lookup=source_lookup,
+            )
+            for cls in mod.classes
+        ]
+        functions_payload = [
+            _serialize_callable(
+                fn=fn,
+                module_name=mod.module,
+                rev=snapshot.rev,
+                repo_path=mod.path,
+                source_lookup=source_lookup,
+            )
+            for fn in mod.functions
+        ]
+        mapped_tests = sorted(
+            tests_by_mod.get(mod.module, []),
+            key=lambda item: str(item["path"]),
+        )
+        modules_payload.append(
+            {
+                "id": f"mod:{mod.module}",
+                "module_name": mod.module,
+                "short_name": mod.module.removeprefix(f"{root_pkg}."),
+                "repo_path": mod.path,
+                "context": ctx_name,
+                "layer": mod.layer,
+                "zone": zone,
+                "is_populated": mod.is_populated,
+                "loc": mod.loc,
+                "doc": mod.doc.summary,
+                "exports": list(mod.re_exports),
+                "internal_imports": list(mod.internal_imports),
+                "external_imports": list(mod.external_imports),
+                "constants": [
+                    {
+                        "name": c.name,
+                        "annotation": c.type_annotation,
+                        "value": c.value,
+                        "lineno": c.lineno,
+                    }
+                    for c in mod.constants
+                ],
+                "type_aliases": [
+                    {"name": t.name, "value": t.value, "lineno": t.lineno} for t in mod.type_aliases
+                ],
+                "churn": state.mod_churn.get(mod.path, 0),
+                "complexity_max": complexity_max,
+                "complexity_sum": complexity_sum,
+                "docstring_coverage": compute_docstring_coverage(mod),
+                "mapped_tests": mapped_tests,
+                "refs": sorted(state.mod_refs.get(mod.path, set())),
+                "classes": classes_payload,
+                "functions": functions_payload,
+            }
+        )
+
+    contexts_payload = [
+        {
+            "id": f"ctx:{ctx_name}",
+            "name": ctx_name,
+            "zone": zone_policy.classify_zone(f"{root_pkg}.{ctx_name}"),
+            "files": acc["files"],
+            "populated_files": acc["populated_files"],
+            "loc": acc["loc"],
+            "classes": acc["classes"],
+            "methods": acc["methods"],
+            "functions": acc["functions"],
+            "type_aliases": acc["type_aliases"],
+            "complexity_sum": acc["complexity_sum"],
+            "churn": state.ctx_churn.get(ctx_name, 0),
+            "test_count": sum(test_files_by_ctx.get(ctx_name, {}).values()),
+            "refs": sorted(state.ctx_refs.get(ctx_name, set())),
+        }
+        for ctx_name, acc in sorted(ctx_acc.items())
+    ]
+
+    added = sum(1 for d in deltas if d.change == "added")
+    modified = sum(1 for d in deltas if d.change == "modified")
+    removed = sum(1 for d in deltas if d.change == "removed")
+    total_symbols = total_classes + total_methods + total_functions + total_type_aliases
+
+    return {
+        "index": index,
+        "sha": commit.sha,
+        "short_sha": commit.short_sha,
+        "parent": commit.parent,
+        "parents": list(commit.parents),
+        "iso_date": commit.iso_date,
+        "file_ts": commit.file_ts,
+        "author": commit.author,
+        "subject": commit.subject,
+        "body": commit.body,
+        "category": classify_commit_category(commit.sha, commit.subject),
+        "refs": list(commit.refs),
+        "changed_files": [
+            {"status": ch.status, "path": ch.repo_path} for ch in commit.changed_files
+        ],
+        "metrics": {
+            "total_modules": len(snapshot.modules),
+            "populated_modules": populated_modules,
+            "total_loc": total_loc,
+            "total_classes": total_classes,
+            "total_methods": total_methods,
+            "total_functions": total_functions,
+            "total_type_aliases": total_type_aliases,
+            "total_symbols": total_symbols,
+            "total_tests": sum(len(t.test_names) for t in snapshot.test_modules),
+            "added": added,
+            "modified": modified,
+            "removed": removed,
+        },
+        "deltas": [
+            {
+                "change": d.change,
+                "module": d.module,
+                "kind": d.kind,
+                "symbol": d.symbol,
+                "summary": d.summary,
+                "detail": d.detail,
+            }
+            for d in deltas
+        ],
+        "adrs": sorted(snapshot.adr_files),
+        "specs": sorted(snapshot.spec_files),
+        "contexts": contexts_payload,
+        "modules": modules_payload,
+        "edges": build_edges(snapshot),
+    }
 
 
 def build_atlas_payload(
@@ -32,8 +482,84 @@ def build_atlas_payload(
 ) -> dict[str, Any]:
     """Build the complete `schema_version: "1.1"` temporal Atlas JSON payload."""
 
-    # Defer implementation until Phase 4 Green.
-    raise NotImplementedError("build_atlas_payload is not implemented yet.")
+    # Enforce strict 1:1 alignment across commits, snapshots, and deltas.
+    if not (len(commits) == len(snapshots) == len(deltas_list)):
+        raise SnapshotMismatchError(
+            "commits, snapshots, and deltas_list must have equal length; got "
+            f"{len(commits)}, {len(snapshots)}, {len(deltas_list)}"
+        )
+
+    policy = zone_policy or ZonePolicy.default_hexagonal(root_pkg)
+    mark = brand_mark if brand_mark is not None else derive_brand_mark(repo_name)
+    timestamp = generated_at if generated_at is not None else datetime.now(UTC).isoformat()
+
+    # Resolve baseline default branch and active target branch for WORKTREE attachment.
+    if default_branch is not None:
+        resolved_default_branch = default_branch
+    elif branches:
+        default_obj = next((b for b in branches if b.is_default), branches[0])
+        resolved_default_branch = default_obj.name
+    else:
+        resolved_default_branch = "main"
+
+    if branches:
+        current_obj = next(
+            (b for b in branches if b.is_current),
+            next((b for b in branches if b.is_default), branches[0]),
+        )
+        target_branch_name = current_obj.name
+    else:
+        target_branch_name = resolved_default_branch
+
+    branches_payload, branch_names_by_index, head_sha = _build_branches_payload(
+        commits=commits,
+        branches=branches,
+        resolved_default_branch=resolved_default_branch,
+        target_branch_name=target_branch_name,
+    )
+
+    # Walk timeline cloning each commit's state strictly from its parent.
+    state_by_sha: dict[str, CumulativeState] = {}
+    lineage_records: dict[str, dict[str, Any]] = {}
+    commits_payload: list[dict[str, Any]] = []
+
+    for index, (commit, snapshot, deltas) in enumerate(
+        zip(commits, snapshots, deltas_list, strict=True)
+    ):
+        parent_state = state_by_sha.get(commit.parent) if commit.parent is not None else None
+        state = parent_state.copy() if parent_state is not None else CumulativeState.empty()
+        update_cumulative_metrics(state, commit, snapshot, deltas)
+        state_by_sha[commit.sha] = state
+        _update_lineage_history(lineage_records, index, commit, deltas)
+        entry = _build_commit_entry(
+            index=index,
+            commit=commit,
+            snapshot=snapshot,
+            deltas=deltas,
+            state=state,
+            root_pkg=root_pkg,
+            zone_policy=policy,
+            source_lookup=source_lookup,
+        )
+        entry["branches"] = sorted(branch_names_by_index.get(index, []))
+        commits_payload.append(entry)
+
+    if external_lineage:
+        _merge_external_lineage(lineage_records, external_lineage)
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "repo_name": repo_name,
+        "brand_mark": mark,
+        "root_pkg": root_pkg,
+        "repo_root": repo_root,
+        "generated_at": timestamp,
+        "head_sha": head_sha,
+        "default_branch": resolved_default_branch,
+        "branches": branches_payload,
+        "commits": commits_payload,
+        "lineage": dict(sorted(lineage_records.items())),
+    }
 
 
 __all__: list[str] = ["SourceLookup", "build_atlas_payload"]

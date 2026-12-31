@@ -80,6 +80,13 @@ def test_synthesize_atlas_memoizes_source_reads_and_persists(tmp_path: Path) -> 
         (commit,),
         (snap,),
         ((),),
+        external_lineage={("atl.ext", "class", "Ext"): {"created_sha": "1234567"}},
+        default_branch="trunk",
+        repo_name="code-atlas",
+        brand_mark="CA",
+        repo_root="/repo",
+        root_pkg="atl",
+        generated_at="2026-12-31T00:00:00Z",
         out_path=out_path,
     )
 
@@ -87,3 +94,9 @@ def test_synthesize_atlas_memoizes_source_reads_and_persists(tmp_path: Path) -> 
     assert len(store.saved) == 1
     assert store.saved[0][0] == out_path
     assert store.saved[0][1] is payload
+    assert payload["repo_name"] == "code-atlas"
+    assert payload["brand_mark"] == "CA"
+    assert payload["repo_root"] == "/repo"
+    assert payload["default_branch"] == "trunk"
+    assert payload["generated_at"] == "2026-12-31T00:00:00Z"
+    assert "atl.ext::class::Ext" in payload["lineage"]
