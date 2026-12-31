@@ -136,3 +136,7 @@ forbidden_modules = [
     "typer",
     "rich",
 ]
+
+[tool.mutmut]
+source_paths = ["src/atl"]
+pytest_add_cli_args_test_selection = ["tests/unit"]

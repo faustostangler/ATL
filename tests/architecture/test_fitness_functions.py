@@ -74,7 +74,9 @@ def test_every_package_defines_dunder_all() -> None:
     init_files = sorted(PACKAGE_ROOT.rglob("__init__.py"))
     assert init_files, "Expected package __init__.py files under src/atl/."
 
-    missing = [str(path.relative_to(REPO_ROOT)) for path in init_files if not _defines_dunder_all(path)]
+    missing = [
+        str(path.relative_to(REPO_ROOT)) for path in init_files if not _defines_dunder_all(path)
+    ]
     assert missing == [], f"Packages missing __all__: {missing}"
 
 
