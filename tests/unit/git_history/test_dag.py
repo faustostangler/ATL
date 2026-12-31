@@ -45,10 +45,21 @@ def test_format_filename_timestamp_normalizes_utc_and_offsets() -> None:
     assert format_filename_timestamp("2026-12-31 14:27:16 +0000") == "20261231_142716"
 
 
-@pytest.mark.parametrize("raw", ["", "   ", "not-a-date", "2026-13-45T99:99:99Z"])
-def test_format_filename_timestamp_rejects_invalid_strings(raw: str) -> None:
+@pytest.mark.parametrize(
+    ("raw", "expected_pattern"),
+    [
+        ("", r"\Atimestamp must not be empty\.\Z"),
+        ("   ", r"\Atimestamp must not be empty\.\Z"),
+        ("not-a-date", r"Invalid ISO-8601 timestamp"),
+        ("2026-13-45T99:99:99Z", r"Invalid ISO-8601 timestamp"),
+    ],
+)
+def test_format_filename_timestamp_rejects_invalid_strings(
+    raw: str,
+    expected_pattern: str,
+) -> None:
     """Verify empty or malformed timestamps raise TimestampFormatError."""
-    with pytest.raises(TimestampFormatError, match="timestamp"):
+    with pytest.raises(TimestampFormatError, match=expected_pattern):
         format_filename_timestamp(raw)
 
 
@@ -127,7 +138,10 @@ def test_resolve_default_branch_name_preference_order() -> None:
     """Verify default branch resolution follows target -> head -> main -> master -> first."""
     assert resolve_default_branch_name("feat", "main", ("main", "feat")) == "feat"
     assert resolve_default_branch_name("HEAD", "dev", ("main", "dev")) == "dev"
+    assert resolve_default_branch_name("HEAD", "dev", ("HEAD", "dev")) == "dev"
+    assert resolve_default_branch_name("HEAD", "ghost", ("dev", "main")) == "main"
     assert resolve_default_branch_name("HEAD", None, ("dev", "main")) == "main"
     assert resolve_default_branch_name("HEAD", None, ("dev", "master")) == "master"
     assert resolve_default_branch_name("HEAD", None, ("alpha", "beta")) == "alpha"
     assert resolve_default_branch_name("fallback", None, ()) == "fallback"
+    assert resolve_default_branch_name("missing", None, ("alpha", "beta")) == "alpha"

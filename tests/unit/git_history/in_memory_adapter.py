@@ -43,7 +43,7 @@ class InMemoryGitRepositoryAdapter:
                     return branch_commits[-1].sha
             raise InvalidRevisionError(f"Cannot resolve revision: {ref}")
 
-        if ref in self._commits_by_ref and self._commits_by_ref[ref]:
+        if self._commits_by_ref.get(ref):
             return self._commits_by_ref[ref][-1].sha
 
         for commits in self._commits_by_ref.values():
@@ -103,9 +103,7 @@ class InMemoryGitRepositoryAdapter:
         normalized = prefix.rstrip("/")
         return tuple(
             sorted(
-                path
-                for path in files
-                if path == normalized or path.startswith(f"{normalized}/")
+                path for path in files if path == normalized or path.startswith(f"{normalized}/")
             )
         )
 

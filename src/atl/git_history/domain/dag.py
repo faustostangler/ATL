@@ -4,9 +4,15 @@ Implements the Functional Core of the Git History bounded context with zero I/O,
 subprocess, CLI, or configuration dependencies.
 """
 
+import heapq
+import re
 from collections.abc import Sequence
+from datetime import UTC, datetime
 
 from atl.contracts.git_types import CommitRecord
+from atl.git_history.domain.errors import TimestampFormatError
+
+_REF_PATTERN = re.compile(r"\b(?:ADR|SPEC)-\d{3,4}\b")
 
 
 def format_filename_timestamp(iso_date: str) -> str:
@@ -22,8 +28,19 @@ def format_filename_timestamp(iso_date: str) -> str:
         TimestampFormatError: If `iso_date` is empty or cannot be parsed.
     """
 
-    # Defer implementation until Phase 4 Green.
-    raise NotImplementedError("format_filename_timestamp is not implemented yet.")
+    # Reject empty or whitespace-only inputs before parsing.
+    raw = iso_date.strip()
+    if not raw:
+        raise TimestampFormatError("timestamp must not be empty.")
+
+    # Parse ISO-8601 string natively (Python 3.12+ supports trailing Z and offsets).
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError as exc:
+        raise TimestampFormatError(f"Invalid ISO-8601 timestamp: {iso_date!r}.") from exc
+
+    # Normalize timestamps to UTC and format deterministically.
+    return parsed.astimezone(UTC).strftime("%Y%m%d_%H%M%S")
 
 
 def extract_adr_spec_refs(text: str) -> tuple[str, ...]:
@@ -38,8 +55,14 @@ def extract_adr_spec_refs(text: str) -> tuple[str, ...]:
         Tuple of unique reference tags in first-occurrence order.
     """
 
-    # Defer implementation until Phase 4 Green.
-    raise NotImplementedError("extract_adr_spec_refs is not implemented yet.")
+    # Preserve first-occurrence ordering while removing duplicates.
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for match in _REF_PATTERN.findall(text):
+        if match not in seen:
+            seen.add(match)
+            ordered.append(match)
+    return tuple(ordered)
 
 
 def toposort_commits(commits: Sequence[CommitRecord]) -> tuple[CommitRecord, ...]:
@@ -55,8 +78,48 @@ def toposort_commits(commits: Sequence[CommitRecord]) -> tuple[CommitRecord, ...
         Topologically ordered tuple of unique `CommitRecord` instances.
     """
 
-    # Defer implementation until Phase 4 Green.
-    raise NotImplementedError("toposort_commits is not implemented yet.")
+    # Deduplicate commits by SHA so graph edges reference unique nodes.
+    unique: dict[str, CommitRecord] = {}
+    for commit in commits:
+        if commit.sha not in unique:
+            unique[commit.sha] = commit
+
+    if not unique:
+        return ()
+
+    # Build child adjacency lists and in-degree counts across ALL parents.
+    children_by_parent: dict[str, list[str]] = {}
+    in_degree: dict[str, int] = dict.fromkeys(unique, 0)
+    for sha, commit in unique.items():
+        for parent_sha in dict.fromkeys(commit.parents):
+            if parent_sha in unique:
+                children_by_parent.setdefault(parent_sha, []).append(sha)
+                in_degree[sha] += 1
+
+    # Seed priority queue with zero-in-degree commits ordered by (iso_date, sha).
+    heap: list[tuple[str, str]] = [
+        (unique[sha].iso_date, sha) for sha, deg in in_degree.items() if deg == 0
+    ]
+    heapq.heapify(heap)
+
+    # Emit ready commits while unlocking children once all parents are emitted.
+    ordered: list[CommitRecord] = []
+    emitted: set[str] = set()
+    while heap:
+        _, sha = heapq.heappop(heap)
+        ordered.append(unique[sha])
+        emitted.add(sha)
+        for child_sha in children_by_parent.get(sha, ()):
+            in_degree[child_sha] -= 1
+            if in_degree[child_sha] == 0:
+                heapq.heappush(heap, (unique[child_sha].iso_date, child_sha))
+
+    # Append any cycle participants deterministically so execution always terminates.
+    remaining = [unique[sha] for sha in unique if sha not in emitted]
+    remaining.sort(key=lambda c: (c.iso_date, c.sha))
+    ordered.extend(remaining)
+
+    return tuple(ordered)
 
 
 def resolve_default_branch_name(
@@ -78,8 +141,23 @@ def resolve_default_branch_name(
         Resolved default branch name.
     """
 
-    # Defer implementation until Phase 4 Green.
-    raise NotImplementedError("resolve_default_branch_name is not implemented yet.")
+    # Check explicit non-HEAD target first before consulting HEAD or defaults.
+    if target != "HEAD" and target in branch_names:
+        return target
+
+    if head_branch is not None and head_branch in branch_names:
+        return head_branch
+
+    if "main" in branch_names:
+        return "main"
+
+    if "master" in branch_names:
+        return "master"
+
+    if branch_names:
+        return branch_names[0]
+
+    return target
 
 
 __all__: list[str] = [

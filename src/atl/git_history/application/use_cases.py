@@ -5,6 +5,7 @@ Orchestrates pure DAG domain rules across `GitRepositoryPort` implementations.
 
 from atl.contracts.git_types import BranchRecord, CommitRecord
 from atl.git_history.application.ports import GitRepositoryPort
+from atl.git_history.domain.dag import resolve_default_branch_name, toposort_commits
 
 
 class CollectBranchGraphUseCase:
@@ -35,8 +36,54 @@ class CollectBranchGraphUseCase:
             Pair `(ordered_commits, branch_records)` with deduplicated commits.
         """
 
-        # Defer implementation until Phase 4 Green.
-        raise NotImplementedError("CollectBranchGraphUseCase.execute is not implemented yet.")
+        # Handle single-branch mode or repositories without local branch refs.
+        local_branches = self._git_repo.list_local_branches() if all_branches else ()
+        if not all_branches or not local_branches:
+            commits = self._git_repo.list_commits_for_ref(default_target, base=base)
+            ordered = toposort_commits(commits)
+            if not ordered:
+                return (), ()
+            tip = ordered[-1]
+            single = BranchRecord(
+                name=default_target,
+                tip_sha=tip.short_sha,
+                full_tip_sha=tip.sha,
+                is_default=True,
+                is_current=True,
+                commit_shas=tuple(c.sha for c in ordered),
+            )
+            return ordered, (single,)
+
+        # Resolve baseline branch and walk each local branch reusing a shared cache.
+        current_branch = self._git_repo.get_current_branch()
+        default_name = resolve_default_branch_name(default_target, current_branch, local_branches)
+        commit_cache: dict[str, CommitRecord] = {}
+        branch_records: list[BranchRecord] = []
+
+        for branch_name in local_branches:
+            branch_commits = self._git_repo.list_commits_for_ref(
+                branch_name,
+                base=base,
+                commit_cache=commit_cache,
+            )
+            if not branch_commits:
+                continue
+            tip = branch_commits[-1]
+            branch_records.append(
+                BranchRecord(
+                    name=branch_name,
+                    tip_sha=tip.short_sha,
+                    full_tip_sha=tip.sha,
+                    is_default=(branch_name == default_name),
+                    is_current=(branch_name == current_branch),
+                    commit_shas=tuple(c.sha for c in branch_commits),
+                )
+            )
+
+        # Order unique commits topologically and sort branches with default/current first.
+        ordered_commits = toposort_commits(tuple(commit_cache.values()))
+        branch_records.sort(key=lambda b: (not b.is_default, not b.is_current, b.name))
+        return ordered_commits, tuple(branch_records)
 
 
 __all__: list[str] = ["CollectBranchGraphUseCase"]
