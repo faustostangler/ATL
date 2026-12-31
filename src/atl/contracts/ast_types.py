@@ -20,7 +20,7 @@ Import side effects:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import ClassVar, Literal
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +66,7 @@ class FieldInfo:
     type_annotation: str = ""
     default: str | None = None
     description: str = ""
+    lineno: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +96,14 @@ class FunctionInfo:
     is_property: bool = False
     decorators: tuple[str, ...] = ()
     lineno: int = 1
+    end_lineno: int = 1
+    qualified_name: str = ""
+    returns: str = ""
+    calls: tuple[str, ...] = ()
+    raises: tuple[str, ...] = ()
+    comments: tuple[str, ...] = ()
+    complexity: int = 1
+    ast_fingerprint: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +131,13 @@ class ClassInfo:
     is_protocol: bool = False
     is_enum: bool = False
     lineno: int = 1
+    kind: str = "class"
+    type_params: str = ""
+    decorators: tuple[str, ...] = ()
+    end_lineno: int = 1
+    enum_members: tuple[tuple[str, str], ...] = ()
+    compositions: tuple[tuple[str, str], ...] = ()
+    ast_fingerprint: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,6 +201,11 @@ class ModuleSnapshot:
     constants: tuple[ConstantInfo, ...] = ()
     imports: tuple[str, ...] = ()
     re_exports: tuple[str, ...] = ()
+    context: str = ""
+    layer: str = ""
+    loc: int = 0
+    internal_imports: tuple[str, ...] = ()
+    external_imports: tuple[str, ...] = ()
 
     @property
     def is_populated(self) -> bool:
@@ -208,10 +229,13 @@ class TestModuleInfo:
         doc: Module-level docstring metadata.
     """
 
+    __test__: ClassVar[bool] = False
+
     module: str
     path: str
     test_names: tuple[str, ...] = ()
     doc: DocInfo = EMPTY_DOC
+    imported_modules: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,6 +253,8 @@ class RepoSnapshot:
     commit_sha: str
     modules: tuple[ModuleSnapshot, ...] = ()
     test_modules: tuple[TestModuleInfo, ...] = ()
+    adr_files: tuple[str, ...] = ()
+    spec_files: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,3 +274,4 @@ class SymbolDelta:
     kind: str
     change: Literal["added", "modified", "removed", "renamed"]
     detail: str = ""
+    summary: str = ""
