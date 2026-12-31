@@ -91,3 +91,31 @@ def test_assets_have_zero_scx_remnants_and_zero_external_cdns() -> None:
         urls = re.findall(r"https?://[^\s'\"<>)]+", content)
         external_urls = [u for u in urls if u != "http://www.w3.org/2000/svg"]
         assert not external_urls, f"External URLs found in {path.name}: {external_urls}"
+
+
+def test_loading_overlay_markup_styles_and_js_hooks() -> None:
+    """Confirm dominant loading spinner overlay meets accessibility and fallback rules."""
+    html = _read_asset(TEMPLATE_PATH)
+    css = _read_asset(CSS_PATH)
+    js = _read_asset(JS_PATH)
+
+    overlay_match = re.search(r'<div[^>]*id="atlas-loading-overlay"[^>]*>', html)
+    assert overlay_match is not None
+    overlay_tag = overlay_match.group(0)
+    assert "hidden" in overlay_tag
+    assert 'role="status"' in overlay_tag
+    assert '<progress class="loading-spinner"' in html
+    assert 'id="atlas-loading-title"' in html
+    assert 'id="atlas-loading-subtitle"' in html
+    assert 'id="atlas-loading-elapsed"' in html
+
+    assert ".atlas-loading-overlay" in css
+    assert ".atlas-loading-overlay[hidden]" in css
+    assert "progress.loading-spinner:indeterminate" in css
+    assert "@property --arc-start" in css
+    assert "@supports not (background-clip: border-area)" in css
+    assert "@media (prefers-reduced-motion: reduce)" in css
+    assert "@media (forced-colors: active)" in css
+
+    assert "function showLoadingOverlay(" in js
+    assert "function hideLoadingOverlay(" in js
