@@ -1,3 +1,5 @@
 """Command-line interface package for ATL."""
 
-__all__: list[str] = []
+from atl.presentation.cli.app import app, main
+
+__all__: list[str] = ["app", "main"]
