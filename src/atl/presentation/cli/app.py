@@ -5,6 +5,7 @@ Exposes `app` and `main(argv)` backing both `atl` and `code-atlas` console scrip
 
 import webbrowser
 from pathlib import Path
+from typing import NoReturn
 
 import typer
 from rich.console import Console
@@ -24,7 +25,7 @@ app = typer.Typer(
 console = Console()
 
 
-def _fail(message: str) -> None:
+def _fail(message: str) -> NoReturn:
     """Print a friendly Rich error Panel and exit with status code 1."""
     console.print(Panel(message, title="ATL Error", border_style="red"))
     raise typer.Exit(code=1)
@@ -210,7 +211,7 @@ def cmd_info(
     table.add_column("Field", style="cyan")
     table.add_column("Value", style="green")
     for key, value in info.items():
-        table.add_row(str(key), str(value))
+        table.add_row(key, str(value))
     console.print(table)
 
 
@@ -219,9 +220,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         app(args=argv, standalone_mode=False)
     except typer.Exit as exc:
-        return int(exc.exit_code)
+        return exc.exit_code
     except SystemExit as exc:
-        return int(exc.code) if isinstance(exc.code, int) else 1
+        return exc.code if isinstance(exc.code, int) else 1
     return 0
 
 

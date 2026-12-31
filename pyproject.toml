@@ -56,6 +56,12 @@ explicit_package_bases = true
 warn_unreachable = true
 warn_unused_ignores = true
 
+[tool.pyrefly]
+python-version = "3.12"
+search-path = ["src", "."]
+project-includes = ["src", "tests"]
+project-excludes = ["sandbox/**", "mutants/**", ".venv/**"]
+
 [tool.pytest.ini_options]
 pythonpath = ["src", "."]
 testpaths = ["tests"]
