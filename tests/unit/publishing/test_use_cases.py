@@ -52,7 +52,12 @@ def test_publish_cockpit_use_case_assembles_and_writes_html(tmp_path: Path) -> N
     """Verify PublishCockpitUseCase writes self-contained offline HTML."""
     writer = _RecordingWriter()
     out_path = tmp_path / "atlas.html"
-    payload = {"schema_version": "1.1", "repo_name": "Acme", "brand_mark": "AC", "commits": []}
+    payload: dict[str, object] = {
+        "schema_version": "1.1",
+        "repo_name": "Acme",
+        "brand_mark": "AC",
+        "commits": [],
+    }
 
     result = PublishCockpitUseCase(_InMemoryAssetLoader(), writer).execute(payload, out_path)
 

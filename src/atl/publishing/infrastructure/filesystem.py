@@ -87,7 +87,7 @@ class JsonStateCache:
             return {}
 
         return {
-            str(key): str(value)
+            key: value
             for key, value in raw_hashes.items()
             if isinstance(key, str) and isinstance(value, str)
         }

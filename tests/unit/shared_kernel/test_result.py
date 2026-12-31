@@ -46,7 +46,7 @@ def test_err_semantics_and_short_circuiting() -> None:
     assert err.unwrap_err() == "bad"
     assert err.map(fail_if_called) == Err("bad")
     assert err.and_then(chain_fail) == Err("bad")
-    assert called is False
+    assert not called
     assert err.map_err(str.upper) == Err("BAD")
 
     # Verify calling unwrap on Err fails explicitly.
@@ -83,4 +83,4 @@ def test_err_map_short_circuits_property(error: str) -> None:
 
     result = Err(error).map(transform)
     assert result == Err(error)
-    assert invoked is False
+    assert not invoked
