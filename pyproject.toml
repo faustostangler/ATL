@@ -1,0 +1,142 @@
+[project]
+name = "atl"
+version = "0.1.0"
+description = "Code Atlas: repository history analysis, code analysis, Atlas synthesis, and static publishing"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.7.0",
+    "rich>=13.9.0",
+    "typer>=0.15.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/faustostangler/ATL"
+Repository = "https://github.com/faustostangler/ATL"
+Documentation = "https://faustostangler.github.io/ATL/"
+
+[project.scripts]
+atl = "atl.presentation.cli.app:main"
+code-atlas = "atl.presentation.cli.app:main"
+
+[dependency-groups]
+dev = [
+    "hypothesis>=6.124.0",
+    "import-linter>=2.3",
+    "mutmut>=3.2.0",
+    "mypy>=1.14.0",
+    "pip-audit>=2.7.0",
+    "polyfactory>=2.18.0",
+    "pytest>=8.3.0",
+    "pytest-cov>=6.0.0",
+    "ruff>=0.9.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/atl"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "UP", "B", "SIM", "RUF", "PT"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+mypy_path = ["src"]
+explicit_package_bases = true
+warn_unreachable = true
+warn_unused_ignores = true
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+
+[tool.importlinter]
+root_package = "atl"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Hexagonal layer direction within bounded contexts"
+type = "layers"
+layers = [
+    "infrastructure",
+    "application",
+    "domain",
+]
+containers = [
+    "atl.git_history",
+    "atl.code_analysis",
+    "atl.atlas_synthesis",
+    "atl.publishing",
+]
+
+[[tool.importlinter.contracts]]
+name = "Bounded contexts remain independent"
+type = "independence"
+modules = [
+    "atl.git_history",
+    "atl.code_analysis",
+    "atl.atlas_synthesis",
+    "atl.publishing",
+]
+
+[[tool.importlinter.contracts]]
+name = "Shared kernel remains isolated"
+type = "forbidden"
+source_modules = ["atl.shared_kernel"]
+forbidden_modules = [
+    "atl.git_history",
+    "atl.code_analysis",
+    "atl.atlas_synthesis",
+    "atl.publishing",
+    "atl.contracts",
+    "atl.presentation",
+    "atl.config",
+    "pydantic_settings",
+]
+
+[[tool.importlinter.contracts]]
+name = "Contracts remain isolated Published Language"
+type = "forbidden"
+source_modules = ["atl.contracts"]
+forbidden_modules = [
+    "atl.git_history",
+    "atl.code_analysis",
+    "atl.atlas_synthesis",
+    "atl.publishing",
+    "atl.presentation",
+    "atl.config",
+    "pydantic_settings",
+]
+
+[[tool.importlinter.contracts]]
+name = "Domain layers exclude presentation, config, and I/O frameworks"
+type = "forbidden"
+source_modules = [
+    "atl.git_history.domain",
+    "atl.code_analysis.domain",
+    "atl.atlas_synthesis.domain",
+    "atl.publishing.domain",
+]
+forbidden_modules = [
+    "atl.presentation",
+    "atl.config",
+    "pydantic_settings",
+    "subprocess",
+    "typer",
+    "rich",
+]
+
+[tool.mutmut]
+source_paths = ["src/atl"]
+pytest_add_cli_args_test_selection = ["tests/unit"]

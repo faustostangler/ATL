@@ -1,0 +1,43 @@
+"""Runtime configuration module for ATL.
+
+Exposes fail-fast typed settings loaded from `ATL_`-prefixed environment variables
+via `pydantic_settings`. No import side effects occur when importing this module.
+"""
+
+from pathlib import Path
+from typing import ClassVar, Literal
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+
+
+class AtlasSettings(BaseSettings):
+    """Immutable runtime settings loaded from `ATL_`-prefixed environment variables.
+
+    Invariant: Every field passes Pydantic type and range validation at instantiation,
+    and instances reject attribute reassignment after construction.
+
+    Attributes:
+        app_name: Display identifier for the CLI application.
+        log_level: Minimum severity level for runtime logging output.
+        output_dir: Destination directory for generated static Atlas artifacts.
+        state_file: Path to the local Atlas incremental state file.
+        max_workers: Upper bound on worker concurrency (1 to 64 inclusive).
+    """
+
+    model_config: ClassVar[SettingsConfigDict] = SettingsConfigDict(
+        env_prefix="ATL_",
+        frozen=True,
+        extra="ignore",
+    )
+
+    app_name: str = Field(default="atl", min_length=1)
+    log_level: LogLevel = "INFO"
+    output_dir: Path = Path("_site")
+    state_file: Path = Path(".atlas_state.json")
+    max_workers: int = Field(default=4, ge=1, le=64)
+
+
+__all__: list[str] = ["AtlasSettings", "LogLevel"]
