@@ -24,6 +24,22 @@ _Avoid_: Disk util
 The application-layer `Protocol` persisting incremental `.atlas_state.json` content hashes to avoid redundant writes.
 _Avoid_: Temp cache dict
 
+**project_store (domain)**:
+The pure functional module (`atl.publishing.domain.project_store`) owning deterministic Project Slug construction, slug validation (`^[a-z0-9][a-z0-9_-]{0,63}$`), Branch Tips Fingerprint computation, and cache freshness checks.
+_Avoid_: Cache helper utils
+
+**ProjectCacheStorePort**:
+The application-layer `Protocol` abstracting cached `ProjectMetadata`, synthesized Atlas JSON payloads, and exported offline `atlas.html` storage under `~/.cache/atl/projects/<slug>/`.
+_Avoid_: Disk cache manager
+
+**WorkspaceServicePort**:
+The application-layer `Protocol` decoupling the loopback Workspace Server HTTP layer from sibling bounded contexts so `presentation` wires orchestration cleanly.
+_Avoid_: Cross-context importer
+
+**Server Shell**:
+The lightweight HTML document rendered by `RenderServerShellUseCase` and `assemble_server_shell_document` linking `/assets/*` bundles while leaving static offline `assemble_atlas_document` untouched.
+_Avoid_: Inline template
+
 ## Example Dialogue
 
 **Dev:** "Can the Cockpit load `cytoscape` and `d3` from a CDN to keep `atlas.html` small?"

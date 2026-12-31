@@ -38,11 +38,18 @@ flowchart TB
         shared_kernel["shared_kernel<br/>(Pure Primitive Types)"]
     end
 
+    workspace_server["Loopback Workspace Server<br/>(127.0.0.1: /assets/* & /api/projects*)"]
+    project_cache["Project Cache Store<br/>(~/.cache/atl/projects/&lt;slug&gt;/)"]
+
     presentation --> config
     presentation --> git_history
     presentation --> code_analysis
     presentation --> atlas_synthesis
     presentation --> publishing
+
+    publishing --> workspace_server
+    workspace_server --> project_cache
+    presentation --> project_cache
 
     git_history --> contracts
     code_analysis --> contracts
