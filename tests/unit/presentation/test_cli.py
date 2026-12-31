@@ -27,9 +27,7 @@ def test_cli_serve_missing_atlas_html_exits_nonzero(tmp_path: Path) -> None:
 
 def test_cli_serve_without_out_dir_starts_workspace_server(tmp_path: Path) -> None:
     """Verify serve without --out-dir launches Workspace Server mode."""
-    with patch(
-        "atl.presentation.cli.app.AtlasOrchestrator.run_workspace_serve"
-    ) as mock_serve:
+    with patch("atl.presentation.cli.app.AtlasOrchestrator.run_workspace_serve") as mock_serve:
         result = runner.invoke(
             app,
             [
@@ -56,9 +54,7 @@ def test_cli_serve_without_out_dir_starts_workspace_server(tmp_path: Path) -> No
 
 def test_cli_open_without_out_dir_opens_browser_in_workspace_mode(tmp_path: Path) -> None:
     """Verify open without --out-dir launches Workspace Server with open_browser=True."""
-    with patch(
-        "atl.presentation.cli.app.AtlasOrchestrator.run_workspace_serve"
-    ) as mock_serve:
+    with patch("atl.presentation.cli.app.AtlasOrchestrator.run_workspace_serve") as mock_serve:
         result = runner.invoke(
             app,
             [

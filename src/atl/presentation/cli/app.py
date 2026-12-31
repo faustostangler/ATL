@@ -12,6 +12,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
+from atl.config import AtlasSettings
 from atl.contracts.atlas_types import AtlasStats
 from atl.git_history.domain.errors import GitHistoryError
 from atl.presentation.composition import AtlasOrchestrator
@@ -132,34 +133,98 @@ def cmd_diff(
 
 @app.command("serve")
 def cmd_serve(
-    out_dir: Path = typer.Option(Path("_site"), "--out-dir", help="Output directory."),  # noqa: B008
+    repo: Path = typer.Option(Path("."), "--repo", help="Default git repository path."),  # noqa: B008
+    workspace: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--workspace",
+        help="Workspace directory scanned for git repositories.",
+    ),
+    data_dir: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--data-dir",
+        help="Cache directory for workspace project payloads.",
+    ),
+    out_dir: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--out-dir",
+        help="Optional static output directory to serve instead of Workspace Server mode.",
+    ),
     host: str = typer.Option("127.0.0.1", "--host", help="Bind host (loopback default)."),
     port: int = typer.Option(8765, "--port", help="Bind TCP port."),
 ) -> None:
-    """Serve generated `atlas.html` over loopback HTTP."""
-    atlas_html = out_dir / "atlas.html"
-    if not atlas_html.is_file():
-        _fail(f"Missing atlas.html in {out_dir}. Run `atl rebuild --out-dir {out_dir}` first.")
+    """Serve the live Workspace Server, or a static `--out-dir` when provided."""
+    if out_dir is not None:
+        atlas_html = out_dir / "atlas.html"
+        if not atlas_html.is_file():
+            _fail(f"Missing atlas.html in {out_dir}. Run `atl rebuild --out-dir {out_dir}` first.")
+        try:
+            AtlasOrchestrator().run_serve(out_dir=out_dir, host=host, port=port)
+        except (PublishingError, OSError) as exc:
+            _fail(str(exc))
+        return
+
+    settings = AtlasSettings()
+    resolved_data_dir = data_dir if data_dir is not None else settings.data_dir
+    resolved_workspace = workspace if workspace is not None else settings.workspace_dir
+    console.print(f"Serving ATL Workspace Server at http://{host}:{port}/")
     try:
-        AtlasOrchestrator().run_serve(out_dir=out_dir, host=host, port=port)
+        AtlasOrchestrator(repo).run_workspace_serve(
+            data_dir=resolved_data_dir,
+            workspace_dir=resolved_workspace,
+            host=host,
+            port=port,
+            open_browser=False,
+        )
     except (PublishingError, OSError) as exc:
         _fail(str(exc))
 
 
 @app.command("open")
 def cmd_open(
-    out_dir: Path = typer.Option(Path("_site"), "--out-dir", help="Output directory."),  # noqa: B008
+    repo: Path = typer.Option(Path("."), "--repo", help="Default git repository path."),  # noqa: B008
+    workspace: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--workspace",
+        help="Workspace directory scanned for git repositories.",
+    ),
+    data_dir: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--data-dir",
+        help="Cache directory for workspace project payloads.",
+    ),
+    out_dir: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--out-dir",
+        help="Optional static output directory to serve instead of Workspace Server mode.",
+    ),
     host: str = typer.Option("127.0.0.1", "--host", help="Bind host (loopback default)."),
     port: int = typer.Option(8765, "--port", help="Bind TCP port."),
 ) -> None:
-    """Open generated `atlas.html` in the default web browser and serve it."""
-    atlas_html = out_dir / "atlas.html"
-    if not atlas_html.is_file():
-        _fail(f"Missing atlas.html in {out_dir}. Run `atl rebuild --out-dir {out_dir}` first.")
-    url = f"http://{host}:{port}/"
-    webbrowser.open(url)
+    """Open the Cockpit in the default browser and serve Workspace or static mode."""
+    if out_dir is not None:
+        atlas_html = out_dir / "atlas.html"
+        if not atlas_html.is_file():
+            _fail(f"Missing atlas.html in {out_dir}. Run `atl rebuild --out-dir {out_dir}` first.")
+        url = f"http://{host}:{port}/"
+        webbrowser.open(url)
+        try:
+            AtlasOrchestrator().run_serve(out_dir=out_dir, host=host, port=port)
+        except (PublishingError, OSError) as exc:
+            _fail(str(exc))
+        return
+
+    settings = AtlasSettings()
+    resolved_data_dir = data_dir if data_dir is not None else settings.data_dir
+    resolved_workspace = workspace if workspace is not None else settings.workspace_dir
+    console.print(f"Opening ATL Workspace Server at http://{host}:{port}/")
     try:
-        AtlasOrchestrator().run_serve(out_dir=out_dir, host=host, port=port)
+        AtlasOrchestrator(repo).run_workspace_serve(
+            data_dir=resolved_data_dir,
+            workspace_dir=resolved_workspace,
+            host=host,
+            port=port,
+            open_browser=True,
+        )
     except (PublishingError, OSError) as exc:
         _fail(str(exc))
 

@@ -18,7 +18,7 @@ def test_assemble_server_shell_links_shared_assets_and_escapes() -> None:
         title="<script>alert(1)</script>",
         brand_mark="<b>BM</b>",
         initial_payload={"repo_name": "demo", "commits": [], "note": "</script>"},
-        default_repo="/repos/demo\" onclick=\"evil()",
+        default_repo='/repos/demo" onclick="evil()',
     )
 
     assert 'href="/assets/atlas.css"' in html_out

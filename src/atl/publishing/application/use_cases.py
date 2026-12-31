@@ -11,7 +11,10 @@ from atl.contracts.ast_types import RepoSnapshot, SymbolDelta
 from atl.contracts.atlas_types import ZonePolicy
 from atl.contracts.git_types import CommitRecord
 from atl.publishing.application.ports import AssetLoaderPort, OutputWriterPort
-from atl.publishing.domain.html_escaping import assemble_atlas_document
+from atl.publishing.domain.html_escaping import (
+    assemble_atlas_document,
+    assemble_server_shell_document,
+)
 from atl.publishing.domain.markdown_renderer import (
     render_commit_dossier,
     render_history_index,
@@ -119,4 +122,33 @@ class PublishDossiersUseCase:
         return written
 
 
-__all__: list[str] = ["PublishCockpitUseCase", "PublishDossiersUseCase"]
+class RenderServerShellUseCase:
+    """Render the lightweight Workspace Server HTML shell linking `/assets/*`."""
+
+    def __init__(self, asset_loader: AssetLoaderPort) -> None:
+        """Bind asset loader port."""
+        self._asset_loader = asset_loader
+
+    def execute(
+        self,
+        *,
+        title: str,
+        brand_mark: str,
+        initial_payload: dict[str, Any] | None = None,
+        default_repo: str = "",
+    ) -> str:
+        """Assemble and return the Server Shell HTML document."""
+        return assemble_server_shell_document(
+            self._asset_loader.load_template(),
+            title=title,
+            brand_mark=brand_mark,
+            initial_payload=initial_payload,
+            default_repo=default_repo,
+        )
+
+
+__all__: list[str] = [
+    "PublishCockpitUseCase",
+    "PublishDossiersUseCase",
+    "RenderServerShellUseCase",
+]

@@ -54,7 +54,8 @@ def live_workspace(
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    host, port = server.server_address[0], server.server_address[1]
+    raw_host, port = server.server_address[0], server.server_address[1]
+    host = raw_host.decode("ascii") if isinstance(raw_host, bytes) else raw_host
     base_url = f"http://{host}:{port}"
     try:
         yield base_url, repo, data_dir, server

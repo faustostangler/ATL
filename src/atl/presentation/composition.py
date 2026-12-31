@@ -5,8 +5,10 @@ Wires all four independent Hexagonal bounded contexts (`git_history`,
 cross-context imports inside bounded contexts.
 """
 
+import threading
 import time
 import tomllib
+import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -29,7 +31,10 @@ from atl.publishing.application.use_cases import (
 from atl.publishing.infrastructure.assets import PackageAssetLoader
 from atl.publishing.infrastructure.filesystem import FilesystemWriter, JsonStateCache
 from atl.publishing.infrastructure.git_hook import install_post_commit_hook
-from atl.publishing.infrastructure.http_server import serve_atlas_directory
+from atl.publishing.infrastructure.http_server import (
+    create_workspace_server,
+    serve_atlas_directory,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,26 +142,27 @@ class AtlasOrchestrator:
             return "main"
         return git_repo.get_current_branch() or "HEAD"
 
-    def run_sync(
+    def synthesize_payload(
         self,
         *,
-        out_dir: Path,
         target: str = "main",
         all_branches: bool = True,
         base: str | None = None,
         include_worktree: bool = False,
-        markdown: bool = False,
-        clean: bool = False,
-    ) -> AtlasStats:
-        """Collect git history, analyze snapshots, synthesize JSON, and publish Cockpit."""
+        out_path: Path | None = None,
+    ) -> tuple[
+        dict[str, Any],
+        RepoLayout,
+        ZonePolicy,
+        list[CommitRecord],
+        list[RepoSnapshot],
+        list[list[SymbolDelta]],
+    ]:
+        """Collect git history, extract snapshots, and synthesize Atlas JSON payload."""
         layout = detect_repo_layout(self._repo_root)
         git_repo = SubprocessGitAdapter(layout.repo_root)
         resolved_target = self._resolve_target(git_repo, target)
         zone_policy = ZonePolicy.default_hexagonal(layout.root_pkg)
-        writer = FilesystemWriter()
-
-        if clean:
-            writer.clean_dir(out_dir)
 
         # Collect deduplicated multi-branch commit DAG and branch lineage metadata.
         commits_tuple, branches_tuple = CollectBranchGraphUseCase(git_repo).execute(
@@ -217,7 +223,7 @@ class AtlasOrchestrator:
             snapshots.append(wt_snap)
             deltas_list.append(wt_deltas)
 
-        # Synthesize schema v1.1 JSON payload and persist offline Cockpit HTML.
+        # Synthesize schema v1.1 JSON payload (writing to disk only when out_path is given).
         payload = SynthesizeAtlasUseCase(
             source_reader=git_repo,
             store=JsonAtlasWriter(),
@@ -232,6 +238,31 @@ class AtlasOrchestrator:
             repo_root=layout.repo_root.as_posix(),
             root_pkg=layout.root_pkg,
             zone_policy=zone_policy,
+            out_path=out_path,
+        )
+        return payload, layout, zone_policy, commits, snapshots, deltas_list
+
+    def run_sync(
+        self,
+        *,
+        out_dir: Path,
+        target: str = "main",
+        all_branches: bool = True,
+        base: str | None = None,
+        include_worktree: bool = False,
+        markdown: bool = False,
+        clean: bool = False,
+    ) -> AtlasStats:
+        """Collect git history, analyze snapshots, synthesize JSON, and publish Cockpit."""
+        writer = FilesystemWriter()
+        if clean:
+            writer.clean_dir(out_dir)
+
+        payload, layout, zone_policy, commits, snapshots, deltas_list = self.synthesize_payload(
+            target=target,
+            all_branches=all_branches,
+            base=base,
+            include_worktree=include_worktree,
             out_path=out_dir / "atlas_data.json",
         )
 
@@ -253,13 +284,15 @@ class AtlasOrchestrator:
                 zone_policy=zone_policy,
             )
 
+        git_repo = SubprocessGitAdapter(layout.repo_root)
         short_head, _ = git_repo.get_head_info()
         JsonStateCache().save(out_dir, {"head_sha": short_head}, short_head)
 
         latest_snap = snapshots[-1] if snapshots else RepoSnapshot(rev="EMPTY", commit_sha="")
+        branch_count = len(payload.get("branches", []))
         return AtlasStats(
             commit_count=len(commits),
-            branch_count=len(branches_tuple),
+            branch_count=branch_count,
             module_count=len(latest_snap.modules),
             class_count=sum(len(m.classes) for m in latest_snap.modules),
             function_count=sum(len(m.functions) for m in latest_snap.modules),
@@ -319,6 +352,46 @@ class AtlasOrchestrator:
     ) -> None:
         """Serve generated `atlas.html` over loopback HTTP."""
         serve_atlas_directory(out_dir=out_dir, host=host, port=port)
+
+    def run_workspace_serve(
+        self,
+        *,
+        data_dir: Path,
+        workspace_dir: Path | None = None,
+        host: str = "127.0.0.1",
+        port: int = 8765,
+        open_browser: bool = False,
+    ) -> None:
+        """Start the loopback Workspace Server, binding socket before opening browser."""
+        from atl.presentation.workspace_service import WorkspaceProjectService
+
+        default_repo = self._repo_root if (self._repo_root / ".git").exists() else None
+        service = WorkspaceProjectService(
+            data_dir=data_dir,
+            workspace_dir=workspace_dir,
+            default_repo=default_repo,
+        )
+        server = create_workspace_server(
+            workspace_service=service,
+            asset_loader=PackageAssetLoader(),
+            host=host,
+            port=port,
+            default_repo=default_repo.as_posix() if default_repo is not None else "",
+        )
+        bound_host = str(server.server_address[0])
+        bound_port = int(server.server_address[1])
+
+        # Open browser only after the listening socket is bound and ready.
+        if open_browser:
+            url = f"http://{bound_host}:{bound_port}/"
+            threading.Timer(0.1, webbrowser.open, args=(url,)).start()
+
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.server_close()
 
     def install_hook(self, *, command: str = "atl sync") -> Path:
         """Install the idempotent git post-commit hook inside the target repository."""

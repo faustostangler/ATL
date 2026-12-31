@@ -5,7 +5,9 @@ pure publishing orchestration from package resource loading and filesystem I/O.
 """
 
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
+
+from atl.contracts.atlas_types import ProjectMetadata
 
 
 class AssetLoaderPort(Protocol):
@@ -52,4 +54,50 @@ class StateCachePort(Protocol):
         ...
 
 
-__all__: list[str] = ["AssetLoaderPort", "OutputWriterPort", "StateCachePort"]
+class ProjectCacheStorePort(Protocol):
+    """Port interface for per-project Workspace Server cache storage."""
+
+    def list_projects(self) -> list[ProjectMetadata]:
+        """Return metadata for all cached projects."""
+        ...
+
+    def load_metadata(self, slug: str) -> ProjectMetadata | None:
+        """Return metadata for `slug`, or `None` when absent."""
+        ...
+
+    def load_payload(self, slug: str) -> dict[str, Any] | None:
+        """Return cached Atlas JSON payload for `slug`, or `None` when absent."""
+        ...
+
+    def save_project(self, metadata: ProjectMetadata, payload: dict[str, Any]) -> None:
+        """Persist `metadata` and `payload` under the validated project slug."""
+        ...
+
+    def save_offline_html(self, slug: str, html_content: str) -> Path:
+        """Persist self-contained offline `atlas.html` and return its path."""
+        ...
+
+
+class WorkspaceServicePort(Protocol):
+    """Port interface consumed by the Workspace Server HTTP layer."""
+
+    def list_projects(self) -> list[ProjectMetadata]:
+        """Return discovered and cached workspace repositories."""
+        ...
+
+    def load_project(self, repo_path: str, *, force_rebuild: bool = False) -> dict[str, Any]:
+        """Load cached or freshly synthesized Atlas payload for `repo_path`."""
+        ...
+
+    def export_project(self, slug: str) -> dict[str, Any]:
+        """Export self-contained offline `atlas.html` for a cached project slug."""
+        ...
+
+
+__all__: list[str] = [
+    "AssetLoaderPort",
+    "OutputWriterPort",
+    "ProjectCacheStorePort",
+    "StateCachePort",
+    "WorkspaceServicePort",
+]

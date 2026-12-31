@@ -25,6 +25,8 @@ class AtlasSettings(BaseSettings):
         output_dir: Destination directory for generated static Atlas artifacts.
         state_file: Path to the local Atlas incremental state file.
         max_workers: Upper bound on worker concurrency (1 to 64 inclusive).
+        data_dir: Per-user cache directory storing workspace project snapshots.
+        workspace_dir: Optional root directory scanned for git repositories.
     """
 
     model_config: ClassVar[SettingsConfigDict] = SettingsConfigDict(
@@ -38,6 +40,8 @@ class AtlasSettings(BaseSettings):
     output_dir: Path = Path("_site")
     state_file: Path = Path(".atlas_state.json")
     max_workers: int = Field(default=4, ge=1, le=64)
+    data_dir: Path = Field(default_factory=lambda: Path.home() / ".cache" / "atl")
+    workspace_dir: Path | None = None
 
 
 __all__: list[str] = ["AtlasSettings", "LogLevel"]
