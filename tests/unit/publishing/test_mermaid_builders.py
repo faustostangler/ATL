@@ -96,7 +96,11 @@ def test_mermaid_builders_generate_valid_diagrams() -> None:
         refs=(),
         changed_files=(),
     )
-    deltas = (SymbolDelta(module="acme.orders.service", symbol="OrderService", kind="class", change="added"),)
+    deltas = (
+        SymbolDelta(
+            module="acme.orders.service", symbol="OrderService", kind="class", change="added"
+        ),
+    )
 
     assert build_strategic_contexts_diagram(snap, root_pkg="acme").startswith("flowchart")
     assert build_dependency_graph(snap).startswith("flowchart")

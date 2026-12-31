@@ -106,4 +106,6 @@ def test_publish_dossiers_use_case_writes_all_markdown_artifacts(tmp_path: Path)
     assert tmp_path / "STRATEGIC_OVERVIEW.md" in writer.files
     assert tmp_path / "LATEST_ATLAS.md" in writer.files
     assert tmp_path / "history" / "INDEX.md" in writer.files
-    assert any(p.parent == tmp_path / "history" and p.name.endswith("1111111.md") for p in writer.files)
+    assert any(
+        p.parent == tmp_path / "history" and p.name.endswith("1111111.md") for p in writer.files
+    )
