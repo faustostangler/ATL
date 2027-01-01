@@ -8,6 +8,10 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
+from atl.atlas_synthesis.domain.documents import (
+    extract_doc_id_from_path,
+    parse_adr_spec_document,
+)
 from atl.atlas_synthesis.domain.errors import SnapshotMismatchError
 from atl.atlas_synthesis.domain.graph_builder import build_edges, slice_snippet
 from atl.atlas_synthesis.domain.metrics import (
@@ -524,6 +528,7 @@ def build_atlas_payload(
     # Walk timeline unioning all parent states while keeping sibling branches isolated.
     state_by_sha: dict[str, CumulativeState] = {}
     lineage_records: dict[str, dict[str, Any]] = {}
+    doc_latest_path_rev: dict[str, tuple[str, str]] = {}
     commits_payload: list[dict[str, Any]] = []
 
     for index, (commit, snapshot, deltas) in enumerate(
@@ -539,6 +544,12 @@ def build_atlas_payload(
         update_cumulative_metrics(state, commit, snapshot, deltas)
         state_by_sha[commit.sha] = state
         _update_lineage_history(lineage_records, index, commit, deltas)
+
+        # Record latest path and revision per canonical ADR/SPEC ID for single fetch.
+        for doc_path in (*snapshot.adr_files, *snapshot.spec_files):
+            doc_id = extract_doc_id_from_path(doc_path)
+            doc_latest_path_rev[doc_id] = (doc_path, commit.sha)
+
         entry = _build_commit_entry(
             index=index,
             commit=commit,
@@ -551,6 +562,14 @@ def build_atlas_payload(
         )
         entry["branches"] = sorted(branch_names_by_index.get(index, []))
         commits_payload.append(entry)
+
+    # Fetch and parse each recognized ADR/SPEC document once at its latest commit.
+    documents: dict[str, dict[str, str]] = {}
+    if source_lookup is not None:
+        for doc_id, (doc_path, rev) in sorted(doc_latest_path_rev.items()):
+            raw = source_lookup(rev, doc_path)
+            if raw is not None:
+                documents[doc_id] = parse_adr_spec_document(doc_path, raw)
 
     if external_lineage:
         _merge_external_lineage(lineage_records, external_lineage)
@@ -567,6 +586,7 @@ def build_atlas_payload(
         "branches": branches_payload,
         "commits": commits_payload,
         "lineage": dict(sorted(lineage_records.items())),
+        "documents": documents,
     }
 
 
