@@ -220,6 +220,30 @@ _Avoid_: Silently ignored file, auto-frozen module
 The Blueprint Graph visual encoding pairing active Lens **color** with an independent **size metric** selector (`uniform`, `loc`, `complexity_max`, `churn`, `recent_churn`, `symbols`, `fan_in`, `fan_out`, `doc_coverage`, `mapped_tests`), an explicit unit/min/max legend, and a dashed `.metric-unavailable` state when data is absent (never mapped to zero).
 _Avoid_: Single-channel node size, zero-filled missing metric
 
+**Intended Architecture**:
+The explicitly declared set of allowed, forbidden, expected, layered, or independent dependency rules parsed deterministically from versioned `.atl-rules.json` or `pyproject.toml` (`[[tool.importlinter.contracts]]` via stdlib `tomllib`) to compare against actual AST-extracted edges.
+_Avoid_: Inferred architecture, assumed layer rules
+
+**Undeclared Rule State**:
+The explicit architecture edge classification (`undeclared`) applied when an actual dependency matches zero declared rules, always displayed as `"No rule declared"` and never styled or counted as compliant or allowed.
+_Avoid_: Implicitly allowed, green default edge
+
+**Expected Missing Dependency**:
+The explicit architecture rule classification (`expected_missing`) indicating that a dependency declared as `expected` in `.atl-rules.json` has no matching actual AST edge in the evaluated snapshot.
+_Avoid_: Ignored missing edge, silent gap
+
+**Coverage Artifact**:
+A structured, repository-derived test coverage file (`coverage.xml`, `coverage.json`, or `lcov.info`) parsed deterministically with explicit `source` and `measured_at` provenance; absence renders an honest unavailable state rather than `0%`.
+_Avoid_: Guessed coverage, zero-filled missing test metric
+
+**Navigation History**:
+The bounded in-memory Back/Forward stack inside the Cockpit (`Alt+Left` / `Alt+Right` and toolbar controls) that records distinct view, lens, Z-level, scope, and selection transitions for deterministic traversal.
+_Avoid_: Full browser reload stack, unguarded global key jump
+
+**Saved View**:
+A named Cockpit state snapshot persisted in `localStorage` pairing a user-supplied plain-text label with a shareable `#v=1&...` URL hash encoding projection, lens, Z-level, scope, branch, commit SHA, selection, size metric, attention filter, and flags.
+_Avoid_: Hardcoded preset, unshareable bookmark
+
 
 
 
