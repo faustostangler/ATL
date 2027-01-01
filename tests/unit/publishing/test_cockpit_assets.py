@@ -3304,8 +3304,8 @@ def test_wave21a_js_contracts_and_zero_innerhtml() -> None:
         "🖥",
         "🗄",
         "📨",
-        "inv-pane-effects",
-        "inv-pane-config",
+        "inv-pane-${id}",
+        '"effects", "config"',
     )
     for token in required_tokens:
         assert token in js, f"Missing required Wave 21a JS token: {token}"
