@@ -527,3 +527,59 @@ def test_workspace_service_cancel_preserves_cached_payload_and_reports_progress(
     assert cancelled_status["progress"]["stage"] == "cancelled"
     assert cancelled_status["progress"]["active"] is False
     assert service.get_active_progress()["active"] is False
+
+
+def test_workspace_service_rename_metadata_and_non_destructive_remove(tmp_path: Path) -> None:
+    """rename_project persists display_name; remove hides and deletes cache without touching repo."""
+    import pytest
+
+    from atl.publishing.domain.errors import InvalidSlugError
+
+    repo = _init_sample_repo(tmp_path / "repertoire_repo", "repertoire_repo")
+    data_dir = tmp_path / "cache"
+    service = WorkspaceProjectService(data_dir=data_dir, workspace_dir=tmp_path)
+
+    loaded = service.load_project(str(repo))
+    slug = loaded["metadata"]["slug"]
+    assert loaded["metadata"]["last_accessed_at"] != ""
+    assert loaded["metadata"]["payload_size_bytes"] > 0
+
+    renamed = service.rename_project(slug, "  My Atlas Project  ")
+    assert renamed.display_name == "My Atlas Project"
+    assert renamed.slug == slug
+
+    listed = service.list_projects()
+    assert len(listed) == 1
+    assert listed[0].display_name == "My Atlas Project"
+    assert listed[0].payload_size_bytes > 0
+    assert listed[0].last_accessed_at != ""
+
+    # Validation rejects empty, oversized, and control-character names.
+    for bad_name in ("", "   ", "x" * 81, "bad\nname", "bad\tname"):
+        with pytest.raises(ValueError):
+            service.rename_project(slug, bad_name)
+
+    with pytest.raises(InvalidSlugError):
+        service.rename_project("UPPER", "Valid Name")
+
+    with pytest.raises(LookupError):
+        service.rename_project("missing-12345678", "Valid Name")
+
+    # Non-destructive remove deletes cache dir and hides repo, keeping git repo intact.
+    removed = service.remove_project_from_list(slug)
+    assert removed["removed"] is True
+    assert removed["slug"] == slug
+    assert removed["repo_deleted"] is False
+    assert removed["projects"] == []
+    assert not (data_dir / "projects" / slug).exists()
+    assert repo.is_dir()
+    assert (repo / ".git").exists()
+    assert (repo / "src" / "repertoire_repo" / "core.py").is_file()
+
+    # Force scan does not resurrect hidden repo.
+    assert service.list_projects(force_scan=True) == []
+
+    # Explicit load (Add Repo flow) unhides the repo and restores its listing.
+    reloaded = service.load_project(str(repo))
+    assert reloaded["cache_hit"] is False
+    assert any(p.slug == slug for p in service.list_projects())

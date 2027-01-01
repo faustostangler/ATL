@@ -9,6 +9,7 @@ from atl.atlas_synthesis.domain.metrics import (
     classify_commit_category,
     compute_docstring_coverage,
     derive_brand_mark,
+    summarize_touch_window,
     update_cumulative_metrics,
 )
 from atl.contracts.ast_types import (
@@ -383,3 +384,128 @@ def test_merge_from_property_exact_union_without_double_count(
         assert merged.mod_churn[path] <= len(shas_a) + len(shas_b)
     else:
         assert path not in merged.mod_churn
+
+
+def test_touch_meta_copy_merge_and_rename_carry_forward() -> None:
+    """Verify mod_touch_meta and ctx_touch_meta isolate on copy, union on merge, and follow renames."""
+    mod_a = ModuleSnapshot(module="acme.a", path="src/a.py", context="alpha")
+    mod_b = ModuleSnapshot(module="acme.b", path="src/b.py", context="beta")
+
+    c0 = _commit("c000000", paths=("src/a.py",))
+    s0 = update_cumulative_metrics(
+        CumulativeState.empty(),
+        c0,
+        RepoSnapshot(rev="c000000", commit_sha="c000000", modules=(mod_a,)),
+        (),
+        commit_index=0,
+    )
+
+    c1 = _commit("c111111", parent="c000000", parents=("c000000",), paths=("src/a.py",))
+    s1 = update_cumulative_metrics(
+        s0.copy(),
+        c1,
+        RepoSnapshot(rev="c111111", commit_sha="c111111", modules=(mod_a,)),
+        (),
+        commit_index=1,
+    )
+
+    # Copy isolation: parent state must not see child commit metadata.
+    assert "c111111" not in s0.mod_touch_meta["src/a.py"]
+    assert s1.mod_touch_meta["src/a.py"]["c000000"] == (0, "c000000", 1798718400)
+    assert s1.mod_touch_meta["src/a.py"]["c111111"] == (1, "c111111", 1798718400)
+    assert s1.ctx_touch_meta["alpha"]["c111111"] == (1, "c111111", 1798718400)
+
+    c2 = _commit("c222222", parent="c000000", parents=("c000000",), paths=("src/b.py",))
+    s2 = update_cumulative_metrics(
+        s0.copy(),
+        c2,
+        RepoSnapshot(rev="c222222", commit_sha="c222222", modules=(mod_a, mod_b)),
+        (),
+        commit_index=2,
+    )
+
+    merged = CumulativeState.merge_from((s1, s2))
+    assert set(merged.mod_touch_meta["src/a.py"].keys()) == {"c000000", "c111111"}
+    assert set(merged.mod_touch_meta["src/b.py"].keys()) == {"c222222"}
+    assert set(merged.ctx_touch_meta["alpha"].keys()) == {"c000000", "c111111"}
+    assert set(merged.ctx_touch_meta["beta"].keys()) == {"c222222"}
+
+    # Rename carries forward mod_touch_meta from old path to new path.
+    c3 = _commit(
+        "c333333",
+        parent="c222222",
+        parents=("c222222",),
+        changed_files=(
+            FileChange(status="R100", repo_path="src/a_renamed.py", previous_path="src/a.py"),
+        ),
+    )
+    update_cumulative_metrics(
+        merged,
+        c3,
+        RepoSnapshot(rev="c333333", commit_sha="c333333", modules=()),
+        (),
+        commit_index=3,
+    )
+    assert set(merged.mod_touch_meta["src/a_renamed.py"].keys()) == {
+        "c000000",
+        "c111111",
+        "c333333",
+    }
+    assert merged.mod_touch_meta["src/a_renamed.py"]["c333333"] == (3, "c333333", 1798718400)
+
+
+def test_summarize_touch_window_empty_and_populated() -> None:
+    """Verify recency summary fields for empty and populated touch maps."""
+    empty = summarize_touch_window({}, current_index=10, current_ts=1_700_000_000)
+    assert empty["first_seen_sha"] == ""
+    assert empty["first_seen_index"] == -1
+    assert empty["last_touch_sha"] == ""
+    assert empty["last_touch_index"] == -1
+    assert empty["recent_churn_20"] == 0
+    assert empty["recent_churn_30d"] == 0
+    assert empty["touch_indices"] == []
+    assert empty["touch_timestamps"] == []
+
+    day = 86_400
+    base_ts = 1_700_000_000
+    meta = {
+        "sha0": (2, "sha0", base_ts),
+        "sha1": (15, "sha1", base_ts + 40 * day),
+        "sha2": (25, "sha2", base_ts + 55 * day),
+    }
+    summary = summarize_touch_window(
+        meta,
+        current_index=30,
+        current_ts=base_ts + 60 * day,
+        window_commits=20,
+        window_days=30,
+    )
+    assert summary["first_seen_sha"] == "sha0"
+    assert summary["first_seen_index"] == 2
+    assert summary["first_seen_ts"] == base_ts
+    assert summary["last_touch_sha"] == "sha2"
+    assert summary["last_touch_index"] == 25
+    assert summary["last_touch_ts"] == base_ts + 55 * day
+    assert summary["age_commits"] == 28
+    assert summary["age_days"] == 60
+    assert summary["commits_since_last_touch"] == 5
+    assert summary["days_since_last_touch"] == 5
+    assert summary["recent_churn_20"] == 2
+    assert summary["recent_churn_30d"] == 2
+    assert summary["touch_indices"] == [2, 15, 25]
+    assert summary["touch_timestamps"] == [base_ts, base_ts + 40 * day, base_ts + 55 * day]
+
+
+@given(
+    indices=st.lists(st.integers(min_value=0, max_value=100), min_size=1, max_size=30, unique=True),
+)
+def test_summarize_touch_window_property_bounds(indices: list[int]) -> None:
+    """Verify recent_churn_20 and recent_churn_30d never exceed churn or window size."""
+    base_ts = 1_700_000_000
+    meta = {f"sha{i}": (i, f"s{i}", base_ts + i * 86_400) for i in indices}
+    current_index = max(indices) + 3
+    current_ts = base_ts + (max(indices) + 3) * 86_400
+    summary = summarize_touch_window(meta, current_index=current_index, current_ts=current_ts)
+    assert 0 <= summary["recent_churn_20"] <= min(20, len(meta))
+    assert 0 <= summary["recent_churn_30d"] <= len(meta)
+    assert summary["first_seen_index"] <= summary["last_touch_index"]
