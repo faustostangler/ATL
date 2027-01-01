@@ -4473,3 +4473,255 @@ def test_wave23a_css_selectors() -> None:
     )
     for sel in required_selectors:
         assert sel in css, f"Missing required Wave 23a CSS selector: {sel}"
+
+
+def test_wave23b_template_errors_and_concurrency_lenses_and_panes() -> None:
+    """Confirm Wave 23b template hooks for Errors/Concurrency lenses, N10, and N11 panes."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    required_tokens = (
+        '<option value="errors">Errors</option>',
+        '<option value="concurrency">Concurrency</option>',
+        'id="inv-pane-errors"',
+        'id="inv-pane-concurrency"',
+        'id="errors-caveat-banner"',
+        'id="errors-summary-pills"',
+        'id="errors-filter-select"',
+        'id="errors-search-input"',
+        'id="errors-functions-table"',
+        'id="errors-functions-tbody"',
+        'id="errors-hierarchy-table"',
+        'id="errors-hierarchy-tbody"',
+        'id="errors-broad-table"',
+        'id="errors-broad-tbody"',
+        'id="errors-unresolved-table"',
+        'id="errors-unresolved-tbody"',
+        "Broad Catches",
+        "Conversions",
+        "Docstring vs AST",
+        "Exception Hierarchy",
+        'id="concurrency-caveat-banner"',
+        'id="concurrency-summary-pills"',
+        'id="chk-conc-async"',
+        'id="chk-conc-threads"',
+        'id="chk-conc-processes"',
+        'id="chk-conc-locks"',
+        'id="chk-conc-shared"',
+        'id="concurrency-search-input"',
+        'id="concurrency-markers-table"',
+        'id="concurrency-markers-tbody"',
+        'id="concurrency-shared-table"',
+        'id="concurrency-shared-tbody"',
+        "Shared Mutable State",
+        "never proves code is race-free",
+    )
+    for token in required_tokens:
+        assert token.lower() in html.lower(), f"Missing required Wave 23b template hook: {token}"
+
+    # Verify Checkpoint 23b placeholder text was replaced.
+    assert "will be populated in Checkpoint 23b" not in html
+
+
+def test_wave23b_js_contracts_and_zero_innerhtml() -> None:
+    """Verify Wave 23b JS helpers, lens hooks, inspector sections, and safe DOM invariants."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "const ERROR_VISUAL_META =",
+        "const CONCURRENCY_VISUAL_META =",
+        "function classifyEntityErrorVisual(",
+        "function classifyEntityConcurrencyVisual(",
+        "function collectErrorsMapSummary(",
+        "function collectConcurrencyMapSummary(",
+        "function renderErrorsPane(",
+        "function renderConcurrencyPane(",
+        "function renderErrorPropagationInspectorSection(",
+        "function renderConcurrencyInspectorSection(",
+        'lens === "errors"',
+        'lens === "concurrency"',
+        'next === "errors"',
+        'next === "concurrency"',
+        "errors_map",
+        "concurrency_map",
+        "error_summary",
+        "concurrency_summary",
+        "AST Raises",
+        "Docstring Raises",
+        "called_declared_raises",
+        "broad_catches",
+        "exception_hierarchy",
+        "unresolved_external",
+        "shared_states",
+        "nearby_sync",
+        "race-free",
+    )
+    for token in required_tokens:
+        assert token.lower() in js.lower(), f"Missing required Wave 23b JS token: {token}"
+
+    assert "innerHTML" not in js
+    assert "eval(" not in js
+    assert "new Function" not in js
+
+
+def test_wave23b_js_visual_and_summary_helpers_unit() -> None:
+    """Execute Wave 23b pure helpers via Node.js for exact contract and Z0..Z3 rollup checks."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    err_meta = re.search(r"const ERROR_VISUAL_META = \{.*?\n  \};", js, re.DOTALL)
+    conc_meta = re.search(r"const CONCURRENCY_VISUAL_META = \{.*?\n  \};", js, re.DOTALL)
+    err_vis = re.search(
+        r"function classifyEntityErrorVisual\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    conc_vis = re.search(
+        r"function classifyEntityConcurrencyVisual\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    err_sum = re.search(
+        r"function collectErrorsMapSummary\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    conc_sum = re.search(
+        r"function collectConcurrencyMapSummary\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert err_meta is not None, "ERROR_VISUAL_META not found in atlas.js"
+    assert conc_meta is not None, "CONCURRENCY_VISUAL_META not found in atlas.js"
+    assert err_vis is not None, "classifyEntityErrorVisual not found in atlas.js"
+    assert conc_vis is not None, "classifyEntityConcurrencyVisual not found in atlas.js"
+    assert err_sum is not None, "collectErrorsMapSummary not found in atlas.js"
+    assert conc_sum is not None, "collectConcurrencyMapSummary not found in atlas.js"
+
+    script = (
+        err_meta.group(0)
+        + "\n"
+        + conc_meta.group(0)
+        + "\n"
+        + err_vis.group(0)
+        + "\n"
+        + conc_vis.group(0)
+        + "\n"
+        + err_sum.group(0)
+        + "\n"
+        + conc_sum.group(0)
+        + """
+const assert = require("assert");
+
+// Error visual classification across module/context/function.
+const errBroad = classifyEntityErrorVisual(
+  { error_summary: { raise_count: 1, catch_count: 2, broad_catch_count: 1 } },
+  "module",
+  null
+);
+assert.strictEqual(errBroad.category, "broad_catch");
+assert.ok(errBroad.icon && errBroad.icon.length > 0);
+
+const errBoth = classifyEntityErrorVisual(
+  { error_summary: { raise_count: 1, catch_count: 1, broad_catch_count: 0 } },
+  "module",
+  null
+);
+assert.strictEqual(errBoth.category, "raises_and_catches");
+
+const errNone = classifyEntityErrorVisual({ error_summary: {} }, "module", null);
+assert.strictEqual(errNone.category, "none");
+
+const errCtx = classifyEntityErrorVisual(
+  { id: "core" },
+  "context",
+  {
+    modules: [
+      { context: "core", error_summary: { raise_count: 2, catch_count: 0, broad_catch_count: 0 } },
+      { context: "core", error_summary: { raise_count: 0, catch_count: 1, broad_catch_count: 1 } },
+    ],
+  }
+);
+assert.strictEqual(errCtx.category, "broad_catch");
+
+// Concurrency visual classification across module/context.
+const cShared = classifyEntityConcurrencyVisual(
+  { concurrency_summary: { has_shared_mutable_state: true, has_threads: true } },
+  "module",
+  null
+);
+assert.strictEqual(cShared.category, "shared_state");
+assert.ok(cShared.icon && cShared.icon.length > 0);
+
+const cAsync = classifyEntityConcurrencyVisual(
+  { concurrency_summary: { has_async: true } },
+  "module",
+  null
+);
+assert.strictEqual(cAsync.category, "async");
+
+const cNone = classifyEntityConcurrencyVisual({ concurrency_summary: {} }, "module", null);
+assert.strictEqual(cNone.category, "none");
+
+const cCtx = classifyEntityConcurrencyVisual(
+  { id: "worker" },
+  "context",
+  {
+    modules: [
+      { context: "worker", concurrency_summary: { has_locks: true } },
+      { context: "worker", concurrency_summary: { has_processes: true } },
+    ],
+  }
+);
+assert.strictEqual(cCtx.category, "parallel");
+
+// Summary helpers handle null/legacy snapshots honestly.
+const emptyErr = collectErrorsMapSummary(null);
+assert.strictEqual(emptyErr.available, false);
+assert.deepStrictEqual(emptyErr.byFunction, {});
+assert.deepStrictEqual(emptyErr.exceptionHierarchy, {});
+assert.deepStrictEqual(emptyErr.broadCatches, []);
+assert.deepStrictEqual(emptyErr.unresolvedExternal, []);
+assert.strictEqual(emptyErr.summary.broad_catch_count, 0);
+assert.ok(emptyErr.caveat.toLowerCase().includes("static analysis"));
+
+const emptyConc = collectConcurrencyMapSummary(null);
+assert.strictEqual(emptyConc.available, false);
+assert.deepStrictEqual(emptyConc.byModule, {});
+assert.strictEqual(emptyConc.summary.total_shared_states, 0);
+assert.ok(emptyConc.caveat.toLowerCase().includes("race-free"));
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave23b_css_selectors() -> None:
+    """Verify Wave 23b CSS selectors for Errors lens, N10 pane, Concurrency lens, and N11 pane."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".errors-caveat-banner",
+        ".errors-summary-pills",
+        ".errors-filters",
+        ".errors-table-wrap",
+        ".errors-badge-broad",
+        ".errors-badge-ast",
+        ".errors-badge-doc",
+        ".concurrency-caveat-banner",
+        ".concurrency-summary-pills",
+        ".concurrency-filters",
+        ".concurrency-table-wrap",
+        ".concurrency-flag-badge",
+        ".concurrency-shared-badge",
+        ".insp-error-subsection",
+        ".insp-conc-subsection",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 23b CSS selector: {sel}"

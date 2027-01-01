@@ -929,6 +929,16 @@
     persistenceSearchQuery: "",
     eventsFilter: "all",
     eventsSearchQuery: "",
+    errorsFilter: "all",
+    errorsSearchQuery: "",
+    concurrencyKinds: {
+      async: true,
+      thread: true,
+      process: true,
+      lock: true,
+      shared: true,
+    },
+    concurrencySearchQuery: "",
     querySpec: {
       entityKind: "module",
       combinator: "AND",
@@ -1828,6 +1838,294 @@
     };
   }
 
+  const ERROR_VISUAL_META = {
+    broad_catch: {
+      icon: "⚠",
+      label: "Broad Catch",
+      shortLabel: "Broad Catch",
+      fill: "#fee2e2",
+      stroke: "#dc2626",
+      text: "#7f1d1d",
+      borderStyle: "solid",
+      borderWidth: 2.4,
+      priority: 4,
+    },
+    raises_and_catches: {
+      icon: "⇅",
+      label: "Raises & Catches",
+      shortLabel: "Raises+Catches",
+      fill: "#fef3c7",
+      stroke: "#d97706",
+      text: "#78350f",
+      borderStyle: "solid",
+      borderWidth: 2.0,
+      priority: 3,
+    },
+    raises: {
+      icon: "↑",
+      label: "Raises",
+      shortLabel: "Raises",
+      fill: "#e0e7ff",
+      stroke: "#4338ca",
+      text: "#312e81",
+      borderStyle: "solid",
+      borderWidth: 1.8,
+      priority: 2,
+    },
+    catches: {
+      icon: "↓",
+      label: "Catches",
+      shortLabel: "Catches",
+      fill: "#ccfbf1",
+      stroke: "#0d9488",
+      text: "#134e4a",
+      borderStyle: "solid",
+      borderWidth: 1.8,
+      priority: 1,
+    },
+    none: {
+      icon: "·",
+      label: "No Error Markers",
+      shortLabel: "None",
+      fill: "#f8fafc",
+      stroke: "#cbd5e1",
+      text: "#475569",
+      borderStyle: "solid",
+      borderWidth: 1.2,
+      priority: 0,
+    },
+  };
+
+  const CONCURRENCY_VISUAL_META = {
+    shared_state: {
+      icon: "◈",
+      label: "Shared Mutable State",
+      shortLabel: "Shared State",
+      fill: "#fee2e2",
+      stroke: "#dc2626",
+      text: "#7f1d1d",
+      borderStyle: "solid",
+      borderWidth: 2.4,
+      priority: 4,
+    },
+    parallel: {
+      icon: "⇶",
+      label: "Threads / Processes",
+      shortLabel: "Parallel",
+      fill: "#fef3c7",
+      stroke: "#d97706",
+      text: "#78350f",
+      borderStyle: "solid",
+      borderWidth: 2.0,
+      priority: 3,
+    },
+    async: {
+      icon: "⚡",
+      label: "Async",
+      shortLabel: "Async",
+      fill: "#e0e7ff",
+      stroke: "#4338ca",
+      text: "#312e81",
+      borderStyle: "solid",
+      borderWidth: 1.8,
+      priority: 2,
+    },
+    locks: {
+      icon: "🔒",
+      label: "Locks",
+      shortLabel: "Locks",
+      fill: "#ccfbf1",
+      stroke: "#0d9488",
+      text: "#134e4a",
+      borderStyle: "solid",
+      borderWidth: 1.8,
+      priority: 1,
+    },
+    none: {
+      icon: "·",
+      label: "No Concurrency Markers",
+      shortLabel: "None",
+      fill: "#f8fafc",
+      stroke: "#cbd5e1",
+      text: "#475569",
+      borderStyle: "solid",
+      borderWidth: 1.2,
+      priority: 0,
+    },
+  };
+
+  function classifyEntityErrorVisual(entity, kind, commit) {
+    const obj = entity && typeof entity === "object" ? entity : {};
+    let raiseCount = 0;
+    let catchCount = 0;
+    let broadCatchCount = 0;
+
+    // Roll up module error_summary across Z0 contexts, Z1 modules, and Z2/Z3 symbols.
+    if (kind === "context" && commit && Array.isArray(commit.modules)) {
+      const ctxId = String(obj.id || obj.context || "").trim();
+      for (const m of commit.modules) {
+        if (!m || String(m.context || "").trim() !== ctxId) continue;
+        const es = m.error_summary && typeof m.error_summary === "object" ? m.error_summary : {};
+        raiseCount += Number(es.raise_count || 0) + Number(es.docstring_raise_count || 0);
+        catchCount += Number(es.catch_count || 0);
+        broadCatchCount += Number(es.broad_catch_count || 0);
+      }
+    } else if (kind === "module") {
+      const es = obj.error_summary && typeof obj.error_summary === "object" ? obj.error_summary : {};
+      raiseCount = Number(es.raise_count || 0) + Number(es.docstring_raise_count || 0);
+      catchCount = Number(es.catch_count || 0);
+      broadCatchCount = Number(es.broad_catch_count || 0);
+    } else if (commit && commit.errors_map && commit.errors_map.by_function) {
+      const byFn = commit.errors_map.by_function;
+      const qual = String(obj.qualname || obj.id || obj.name || "");
+      const match = byFn[qual] || Object.entries(byFn).find(([k]) => k === qual || k.endsWith(`.${qual}`))?.[1];
+      if (match && typeof match === "object") {
+        const astR = Array.isArray(match.ast_raises) ? match.ast_raises.length : 0;
+        const docR = Array.isArray(match.docstring_raises) ? match.docstring_raises.length : 0;
+        const cats = Array.isArray(match.catches) ? match.catches : [];
+        raiseCount = astR + docR;
+        catchCount = cats.length;
+        broadCatchCount = cats.filter((c) => c && c.is_broad).length;
+      }
+    }
+
+    let category = "none";
+    if (broadCatchCount > 0) category = "broad_catch";
+    else if (raiseCount > 0 && catchCount > 0) category = "raises_and_catches";
+    else if (raiseCount > 0) category = "raises";
+    else if (catchCount > 0) category = "catches";
+
+    const meta = ERROR_VISUAL_META[category] || ERROR_VISUAL_META.none;
+    return {
+      category,
+      icon: meta.icon,
+      label: meta.label,
+      shortLabel: meta.shortLabel,
+      fill: meta.fill,
+      stroke: meta.stroke,
+      text: meta.text,
+      style: meta.borderStyle,
+      borderStyle: meta.borderStyle,
+      borderWidth: meta.borderWidth,
+    };
+  }
+
+  function classifyEntityConcurrencyVisual(entity, kind, commit) {
+    const obj = entity && typeof entity === "object" ? entity : {};
+    let hasAsync = false;
+    let hasThreads = false;
+    let hasProcesses = false;
+    let hasLocks = false;
+    let hasShared = false;
+
+    // Aggregate concurrency flags across Z0 contexts, Z1 modules, and Z2/Z3 symbols.
+    if (kind === "context" && commit && Array.isArray(commit.modules)) {
+      const ctxId = String(obj.id || obj.context || "").trim();
+      for (const m of commit.modules) {
+        if (!m || String(m.context || "").trim() !== ctxId) continue;
+        const cs = m.concurrency_summary && typeof m.concurrency_summary === "object" ? m.concurrency_summary : {};
+        if (cs.has_async) hasAsync = true;
+        if (cs.has_threads) hasThreads = true;
+        if (cs.has_processes) hasProcesses = true;
+        if (cs.has_locks) hasLocks = true;
+        if (cs.has_shared_mutable_state) hasShared = true;
+      }
+    } else {
+      let cs = obj.concurrency_summary && typeof obj.concurrency_summary === "object" ? obj.concurrency_summary : null;
+      if (!cs && commit && Array.isArray(commit.modules) && obj.module) {
+        const ownerMod = commit.modules.find((m) => m && (m.id === obj.module || m.module_name === obj.module));
+        cs = ownerMod && ownerMod.concurrency_summary ? ownerMod.concurrency_summary : {};
+      }
+      cs = cs || {};
+      hasAsync = Boolean(cs.has_async);
+      hasThreads = Boolean(cs.has_threads);
+      hasProcesses = Boolean(cs.has_processes);
+      hasLocks = Boolean(cs.has_locks);
+      hasShared = Boolean(cs.has_shared_mutable_state);
+    }
+
+    let category = "none";
+    if (hasShared) category = "shared_state";
+    else if (hasThreads || hasProcesses) category = "parallel";
+    else if (hasAsync) category = "async";
+    else if (hasLocks) category = "locks";
+
+    const meta = CONCURRENCY_VISUAL_META[category] || CONCURRENCY_VISUAL_META.none;
+    return {
+      category,
+      icon: meta.icon,
+      label: meta.label,
+      shortLabel: meta.shortLabel,
+      fill: meta.fill,
+      stroke: meta.stroke,
+      text: meta.text,
+      style: meta.borderStyle,
+      borderStyle: meta.borderStyle,
+      borderWidth: meta.borderWidth,
+    };
+  }
+
+  function collectErrorsMapSummary(commit) {
+    const em = commit && commit.errors_map && typeof commit.errors_map === "object"
+      ? commit.errors_map
+      : null;
+    const byFunction = em && em.by_function && typeof em.by_function === "object" ? em.by_function : {};
+    const exceptionHierarchy = em && em.exception_hierarchy && typeof em.exception_hierarchy === "object"
+      ? em.exception_hierarchy
+      : {};
+    const broadCatches = em && Array.isArray(em.broad_catches) ? em.broad_catches : [];
+    const unresolvedExternal = em && Array.isArray(em.unresolved_external) ? em.unresolved_external : [];
+    const rawSum = em && em.summary && typeof em.summary === "object" ? em.summary : {};
+
+    return {
+      available: Boolean(em),
+      byFunction,
+      exceptionHierarchy,
+      broadCatches,
+      unresolvedExternal,
+      caveat: em && em.caveat
+        ? String(em.caveat)
+        : "Static analysis observes only explicit raises, structured docstrings, and resolvable internal calls. External libraries and dynamic dispatch may raise additional undeclared exceptions.",
+      summary: {
+        functions_with_raises: Number(rawSum.functions_with_raises ?? 0),
+        functions_with_catches: Number(rawSum.functions_with_catches ?? 0),
+        broad_catch_count: Number(rawSum.broad_catch_count ?? broadCatches.length),
+        exception_classes: Number(rawSum.exception_classes ?? Object.keys(exceptionHierarchy).length),
+        unresolved_external_count: Number(rawSum.unresolved_external_count ?? unresolvedExternal.length),
+      },
+    };
+  }
+
+  function collectConcurrencyMapSummary(commit) {
+    const cm = commit && commit.concurrency_map && typeof commit.concurrency_map === "object"
+      ? commit.concurrency_map
+      : null;
+    const byModule = cm && cm.by_module && typeof cm.by_module === "object" ? cm.by_module : {};
+    const rawSum = cm && cm.summary && typeof cm.summary === "object" ? cm.summary : {};
+    const entries = Object.values(byModule).filter((v) => v && typeof v === "object");
+
+    return {
+      available: Boolean(cm),
+      byModule,
+      caveat: cm && cm.caveat
+        ? String(cm.caveat)
+        : "Static concurrency markers are observational only. The presence of locks does not guarantee race-freedom, and the absence of markers never proves code is race-free.",
+      summary: {
+        total_modules: Number(rawSum.total_modules ?? entries.length),
+        async_modules: Number(rawSum.async_modules ?? entries.filter((e) => e.has_async).length),
+        thread_modules: Number(rawSum.thread_modules ?? entries.filter((e) => e.has_threads).length),
+        process_modules: Number(rawSum.process_modules ?? entries.filter((e) => e.has_processes).length),
+        lock_modules: Number(rawSum.lock_modules ?? entries.filter((e) => e.has_locks).length),
+        shared_mutable_state_modules: Number(
+          rawSum.shared_mutable_state_modules ?? entries.filter((e) => e.has_shared_mutable_state).length
+        ),
+        total_shared_states: Number(
+          rawSum.total_shared_states ?? entries.reduce((acc, e) => acc + (Array.isArray(e.shared_states) ? e.shared_states.length : 0), 0)
+        ),
+      },
+    };
+  }
+
   function lensStyle(entity, kind, commit, diff) {
     const lens = state.lens;
     if (lens === "effects") {
@@ -1838,6 +2136,12 @@
     }
     if (lens === "persistence") {
       return classifyEntityPersistenceVisual(entity, kind, commit);
+    }
+    if (lens === "errors") {
+      return classifyEntityErrorVisual(entity, kind, commit);
+    }
+    if (lens === "concurrency") {
+      return classifyEntityConcurrencyVisual(entity, kind, commit);
     }
     if (lens === "diff") {
       let st = "unchanged";
@@ -3838,6 +4142,20 @@
         add(meta.fill, `${meta.icon} ${meta.label}`, false);
       }
       subtitle = `Stores: ${persInfo.summary.total_stores} · Balanced: ${persInfo.summary.balanced_count} · Write-only: ${persInfo.summary.write_only_count} · Read-only: ${persInfo.summary.read_only_count} · Schema diffs: ${persInfo.summary.schema_diff_count} · Dynamic: ${persInfo.summary.unresolved_dynamic_count}`;
+    } else if (lens === "errors") {
+      title = "Where are exceptions raised, caught, or captured broadly?";
+      const errInfo = collectErrorsMapSummary(commit);
+      for (const meta of Object.values(ERROR_VISUAL_META)) {
+        add(meta.fill, `${meta.icon} ${meta.label}`, false);
+      }
+      subtitle = `Raises: ${errInfo.summary.functions_with_raises} · Catches: ${errInfo.summary.functions_with_catches} · Broad: ${errInfo.summary.broad_catch_count} · Unresolved ext: ${errInfo.summary.unresolved_external_count} · External/dynamic calls may raise additional exceptions.`;
+    } else if (lens === "concurrency") {
+      title = "Which modules contain async, threads, processes, locks, or shared mutable state?";
+      const concInfo = collectConcurrencyMapSummary(commit);
+      for (const meta of Object.values(CONCURRENCY_VISUAL_META)) {
+        add(meta.fill, `${meta.icon} ${meta.label}`, false);
+      }
+      subtitle = `Async: ${concInfo.summary.async_modules} · Threads: ${concInfo.summary.thread_modules} · Processes: ${concInfo.summary.process_modules} · Locks: ${concInfo.summary.lock_modules} · Shared states: ${concInfo.summary.total_shared_states} · Never proves race-freedom.`;
     } else {
       title = "Architecture Lens · How are responsibilities grouped by architectural layer?";
       add("#fef3c7", "Core / Kernel", false);
@@ -3865,6 +4183,8 @@
         effects: `Effects & Purity (Table v${getEffectsTableVersion(commit)})`,
         config: "Configuration & Secret References",
         persistence: "Persistence Role (Writer / Reader / Read+Write)",
+        errors: "Error & Exception Propagation",
+        concurrency: "Concurrency & Shared Mutable State",
       };
       title = `Treemap · Area = ${metricNames[state.treemapMetric] || state.treemapMetric} · Color = ${lensNames[lens] || lens}`;
     } else if (viewKind === "panel-graph") {
@@ -4248,6 +4568,20 @@
     if (!banner) return;
     clear(banner);
     banner.classList.remove("is-warning", "is-info");
+    if (state.lens === "errors") {
+      const errInfo = collectErrorsMapSummary(getActiveCommit());
+      banner.classList.add("is-warning");
+      banner.appendChild(el("span", { text: `⚠ ${errInfo.caveat}` }));
+      banner.hidden = false;
+      return;
+    }
+    if (state.lens === "concurrency") {
+      const concInfo = collectConcurrencyMapSummary(getActiveCommit());
+      banner.classList.add("is-warning");
+      banner.appendChild(el("span", { text: `⚠ ${concInfo.caveat}` }));
+      banner.hidden = false;
+      return;
+    }
     if (state.lens !== "hotspots") {
       banner.hidden = true;
       return;
@@ -4786,7 +5120,7 @@
       let nodeBorderStyle = style.style || style.borderStyle || "solid";
       let nodeBorderWidth = style.borderWidth || 1.6;
       let nodeStroke = style.stroke;
-      if ((state.lens === "effects" || state.lens === "config" || state.lens === "persistence") && style && style.icon) {
+      if ((state.lens === "effects" || state.lens === "config" || state.lens === "persistence" || state.lens === "errors" || state.lens === "concurrency") && style && style.icon) {
         const catPart = state.lens === "effects" && style.categoryIconsText ? ` ${style.categoryIconsText}` : "";
         finalLabel = `${style.icon}${catPart} ${finalLabel}`;
       }
@@ -6387,7 +6721,7 @@
         .attr("font-weight", 700)
         .attr("fill", d.data.style.text)
         .text(trunc(
-          (state.lens === "effects" || state.lens === "config" || state.lens === "persistence") && d.data.style && d.data.style.icon
+          (state.lens === "effects" || state.lens === "config" || state.lens === "persistence" || state.lens === "errors" || state.lens === "concurrency") && d.data.style && d.data.style.icon
             ? `${d.data.style.icon} ${d.data.label}`
             : d.data.label,
           maxChars
@@ -9311,6 +9645,11 @@
 
     if (sel.kind === "module" && commit) {
       renderConfigInspectorSection(body, sel, commit, repoRoot);
+      renderConcurrencyInspectorSection(body, sel, commit, repoRoot);
+    }
+
+    if ((sel.kind === "module" || sel.kind === "function" || sel.kind === "method") && commit) {
+      renderErrorPropagationInspectorSection(body, sel, commit, repoRoot);
     }
 
     if (sel.kind === "module" && commit) {
@@ -13709,6 +14048,417 @@
     }
   }
 
+  function renderErrorLocationLink(filePath, lineNum, label, repoRoot, modByPath) {
+    const safePath = String(filePath || "");
+    const safeLine = Number(lineNum || 0);
+    const text = label || (safePath ? (safeLine > 0 ? `${safePath}:${safeLine}` : safePath) : "—");
+    const href = repoRoot && safePath && safeLine > 0 ? buildSafeEditorHref(repoRoot, safePath, safeLine) : "";
+    if (href) {
+      return el("a", { className: "mono link-btn", href, text });
+    }
+    const mod = modByPath ? modByPath.get(safePath) : null;
+    const btn = el("button", { type: "button", className: "btn btn-sm mono", text });
+    if (mod) {
+      btn.addEventListener("click", () => selectEntity(mod.id, "module", { switchToInspector: true }));
+    } else {
+      btn.disabled = true;
+    }
+    return btn;
+  }
+
+  function renderErrorPropagationInspectorSection(body, sel, commit, repoRoot) {
+    const info = collectErrorsMapSummary(commit);
+    if (!info.available) return;
+    const modByPath = new Map(((commit && commit.modules) || []).map((m) => [m.repo_path || m.path || "", m]));
+    const section = el("div", { className: "insp-section" },
+      el("h4", { className: "insp-section-title", text: "Error Propagation (N10)" })
+    );
+
+    if (sel.kind === "module") {
+      const mod = (commit.modules || []).find((m) => m.id === sel.id || m.module_name === sel.id);
+      const es = mod && mod.error_summary && typeof mod.error_summary === "object" ? mod.error_summary : {};
+      section.appendChild(el("div", { className: "pill-list" },
+        el("span", { className: "errors-badge-ast", text: `AST Raises: ${Number(es.raise_count || 0)}` }),
+        el("span", { className: "errors-badge-doc", text: `Docstring Raises: ${Number(es.docstring_raise_count || 0)}` }),
+        el("span", { className: "pill pill-teal", text: `Catches: ${Number(es.catch_count || 0)}` }),
+        Number(es.broad_catch_count || 0) > 0
+          ? el("span", { className: "errors-badge-broad", text: `Broad: ${Number(es.broad_catch_count || 0)}` })
+          : el("span", { className: "pill pill-slate", text: "Broad: 0" })
+      ));
+      const modName = mod ? String(mod.module_name || "") : "";
+      const modFns = Object.entries(info.byFunction).filter(([, rec]) => rec && rec.module === modName);
+      const astList = [];
+      const docList = [];
+      for (const [, rec] of modFns) {
+        for (const r of (rec.ast_raises || [])) astList.push(`${r.type || "raise"} (${rec.file}:${r.line})`);
+        for (const d of (rec.docstring_raises || [])) docList.push(String(d));
+      }
+      section.appendChild(el("div", { className: "insp-error-subsection" },
+        el("div", { className: "insp-subsection-label", text: "AST Raises" }),
+        el("div", { className: "mono events-caveat-note", text: astList.length ? astList.join(", ") : "None observed in AST" })
+      ));
+      section.appendChild(el("div", { className: "insp-error-subsection" },
+        el("div", { className: "insp-subsection-label", text: "Docstring Raises" }),
+        el("div", { className: "mono events-caveat-note", text: docList.length ? Array.from(new Set(docList)).join(", ") : "None declared in docstrings" })
+      ));
+      body.appendChild(section);
+      return;
+    }
+
+    const sym = sel.data || {};
+    const qual = String(sym.qualname || sym.id || sym.name || "");
+    const rec = info.byFunction[qual] || Object.entries(info.byFunction).find(([k]) => k === qual || k.endsWith(`.${qual}`))?.[1];
+    if (!rec) {
+      section.appendChild(el("div", { className: "empty-copy", text: "No static error propagation records collected for this symbol." }));
+      body.appendChild(section);
+      return;
+    }
+
+    const astRaises = Array.isArray(rec.ast_raises) ? rec.ast_raises : [];
+    const docRaises = Array.isArray(rec.docstring_raises) ? rec.docstring_raises : [];
+    const catches = Array.isArray(rec.catches) ? rec.catches : [];
+    const calledRaises = Array.isArray(rec.called_declared_raises) ? rec.called_declared_raises : [];
+
+    section.appendChild(el("div", { className: "insp-error-subsection" },
+      el("div", { className: "insp-subsection-label", text: `AST Raises (${astRaises.length})` }),
+      astRaises.length
+        ? el("div", { className: "pill-list" }, astRaises.map((r) => renderErrorLocationLink(rec.file, r.line, `${r.type || "bare raise"}:${r.line}`, repoRoot, modByPath)))
+        : el("span", { className: "empty-copy", text: "None observed in AST" })
+    ));
+
+    section.appendChild(el("div", { className: "insp-error-subsection" },
+      el("div", { className: "insp-subsection-label", text: `Docstring Raises (${docRaises.length})` }),
+      docRaises.length
+        ? el("div", { className: "pill-list" }, docRaises.map((d) => el("span", { className: "errors-badge-doc", text: String(d) })))
+        : el("span", { className: "empty-copy", text: "None declared in docstrings" })
+    ));
+
+    if (catches.length) {
+      section.appendChild(el("div", { className: "insp-error-subsection" },
+        el("div", { className: "insp-subsection-label", text: `Catches (${catches.length})` }),
+        el("div", { className: "errors-catch-list" }, catches.map((c) => el("div", { className: "errors-catch-item" },
+          el("span", {
+            className: c.is_broad ? "errors-badge-broad" : "pill pill-teal",
+            text: `${(c.types || ["bare"]).join(", ")} · ${c.behavior || "other"}`,
+          }),
+          c.factual_summary ? el("span", { className: "events-caveat-note", text: String(c.factual_summary) }) : null
+        )))
+      ));
+    }
+
+    if (calledRaises.length) {
+      section.appendChild(el("div", { className: "insp-error-subsection" },
+        el("div", { className: "insp-subsection-label", text: `Called Declared Raises (${calledRaises.length})` }),
+        el("div", { className: "errors-catch-list" }, calledRaises.map((cr) => el("div", { className: "mono events-caveat-note", text: `${cr.callee}: ${(cr.types || []).join(", ")} (line ${cr.line})` })))
+      ));
+    }
+
+    body.appendChild(section);
+  }
+
+  function renderConcurrencyInspectorSection(body, sel, commit, repoRoot) {
+    const info = collectConcurrencyMapSummary(commit);
+    if (!info.available) return;
+    const mod = (commit.modules || []).find((m) => m.id === sel.id || m.module_name === sel.id);
+    if (!mod) return;
+    const modName = String(mod.module_name || "");
+    const rec = info.byModule[modName] || {};
+    const cs = mod.concurrency_summary && typeof mod.concurrency_summary === "object" ? mod.concurrency_summary : rec;
+    const modByPath = new Map(((commit && commit.modules) || []).map((m) => [m.repo_path || m.path || "", m]));
+
+    const section = el("div", { className: "insp-section" },
+      el("h4", { className: "insp-section-title", text: "Concurrency (N11)" }),
+      el("div", { className: "events-caveat-note", text: info.caveat })
+    );
+
+    const flags = [];
+    if (cs.has_async) flags.push(el("span", { className: "concurrency-flag-badge", text: "⚡ async" }));
+    if (cs.has_threads) flags.push(el("span", { className: "concurrency-flag-badge", text: "⇶ threads" }));
+    if (cs.has_processes) flags.push(el("span", { className: "concurrency-flag-badge", text: "⇶ processes" }));
+    if (cs.has_locks) flags.push(el("span", { className: "concurrency-flag-badge", text: "🔒 locks" }));
+    if (cs.has_shared_mutable_state) flags.push(el("span", { className: "concurrency-shared-badge", text: "◈ shared mutable state" }));
+    section.appendChild(el("div", { className: "pill-list" }, flags.length ? flags : [el("span", { className: "pill pill-slate", text: "No static markers" })]));
+
+    const markers = Array.isArray(rec.markers) ? rec.markers : [];
+    if (markers.length) {
+      section.appendChild(el("div", { className: "insp-conc-subsection" },
+        el("div", { className: "insp-subsection-label", text: `Markers (${markers.length})` }),
+        el("div", { className: "persistence-loc-list" }, markers.map((mk) => renderErrorLocationLink(
+          mod.repo_path || mod.path || "",
+          mk.line,
+          `[${mk.kind}] ${mk.symbol} (:${mk.line})`,
+          repoRoot,
+          modByPath
+        )))
+      ));
+    }
+
+    const shared = Array.isArray(rec.shared_states) ? rec.shared_states : [];
+    if (shared.length) {
+      section.appendChild(el("div", { className: "insp-conc-subsection" },
+        el("div", { className: "insp-subsection-label", text: `Shared Mutable State (${shared.length})` }),
+        el("div", { className: "errors-catch-list" }, shared.map((st) => el("div", { className: "errors-catch-item" },
+          el("span", { className: "concurrency-shared-badge", text: `${st.name} (${st.scope})` }),
+          el("span", {
+            className: "events-caveat-note",
+            text: `Readers: ${(st.readers || []).length} · Writers: ${(st.writers || []).length} · Nearby sync: ${(st.nearby_sync || []).join(", ") || "none"}`,
+          })
+        )))
+      ));
+    }
+
+    body.appendChild(section);
+  }
+
+  function renderErrorsPane() {
+    const commit = getActiveCommit();
+    const bannerEl = document.getElementById("errors-caveat-banner");
+    const pillsEl = document.getElementById("errors-summary-pills");
+    const fnTbody = document.getElementById("errors-functions-tbody");
+    const broadTbody = document.getElementById("errors-broad-tbody");
+    const hierTbody = document.getElementById("errors-hierarchy-tbody");
+    const unresTbody = document.getElementById("errors-unresolved-tbody");
+    if (!fnTbody || !broadTbody || !hierTbody || !unresTbody) return;
+
+    const info = collectErrorsMapSummary(commit);
+    const repoRoot = (payload && payload.repo_root) ? String(payload.repo_root) : "";
+    const modByPath = new Map(((commit && commit.modules) || []).map((m) => [m.repo_path || m.path || "", m]));
+
+    if (bannerEl) bannerEl.textContent = info.caveat;
+    if (pillsEl) {
+      clear(pillsEl);
+      const s = info.summary;
+      pillsEl.appendChild(el("span", { className: "pill pill-indigo", text: `Functions w/ Raises: ${s.functions_with_raises}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-teal", text: `Functions w/ Catches: ${s.functions_with_catches}` }));
+      pillsEl.appendChild(el("span", { className: s.broad_catch_count > 0 ? "pill pill-rose" : "pill pill-slate", text: `Broad Catches: ${s.broad_catch_count}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-purple", text: `Exception Classes: ${s.exception_classes}` }));
+      pillsEl.appendChild(el("span", { className: s.unresolved_external_count > 0 ? "pill pill-amber" : "pill pill-slate", text: `Unresolved External: ${s.unresolved_external_count}` }));
+    }
+
+    // Filter function propagation entries by mode and search text.
+    const filterKey = state.errorsFilter || "all";
+    const q = String(state.errorsSearchQuery || "").trim().toLowerCase();
+    const fnEntries = Object.entries(info.byFunction).filter(([qual, rec]) => {
+      if (!rec || typeof rec !== "object") return false;
+      const astR = Array.isArray(rec.ast_raises) ? rec.ast_raises : [];
+      const docR = Array.isArray(rec.docstring_raises) ? rec.docstring_raises : [];
+      const cats = Array.isArray(rec.catches) ? rec.catches : [];
+      if (filterKey === "broad_catches" && !cats.some((c) => c && c.is_broad)) return false;
+      if (filterKey === "conversions" && !cats.some((c) => c && (c.behavior === "wrap" || c.behavior === "translate"))) return false;
+      if (filterKey === "docstring_vs_ast") {
+        const astSet = new Set(astR.map((r) => String(r.type || "")).filter(Boolean));
+        const docSet = new Set(docR.map((d) => String(d || "")).filter(Boolean));
+        const same = astSet.size === docSet.size && [...astSet].every((x) => docSet.has(x));
+        if (same) return false;
+      }
+      if (q) {
+        const hay = [
+          qual,
+          rec.module || "",
+          rec.file || "",
+          astR.map((r) => r.type || "").join(" "),
+          docR.join(" "),
+          cats.map((c) => `${(c.types || []).join(" ")} ${c.behavior || ""} ${c.factual_summary || ""}`).join(" "),
+        ].join(" ").toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    clear(fnTbody);
+    if (!fnEntries.length) {
+      fnTbody.appendChild(el("tr", {}, el("td", {
+        colspan: "5",
+        className: "empty-copy",
+        text: info.available ? "No function error propagation records match the current filters." : "Errors map unavailable for this snapshot.",
+      })));
+    } else {
+      for (const [qual, rec] of fnEntries) {
+        const astR = Array.isArray(rec.ast_raises) ? rec.ast_raises : [];
+        const docR = Array.isArray(rec.docstring_raises) ? rec.docstring_raises : [];
+        const cats = Array.isArray(rec.catches) ? rec.catches : [];
+        const called = Array.isArray(rec.called_declared_raises) ? rec.called_declared_raises : [];
+
+        const catchCell = el("td", {});
+        if (!cats.length) {
+          catchCell.appendChild(el("span", { className: "empty-copy", text: "None" }));
+        } else {
+          const list = el("div", { className: "errors-catch-list" });
+          for (const c of cats) {
+            list.appendChild(el("div", { className: "errors-catch-item" },
+              el("span", {
+                className: c.is_broad ? "errors-badge-broad" : "pill pill-teal",
+                text: `${(c.types || ["bare"]).join(", ")} · ${c.behavior || "other"} (:${c.line || "?"})`,
+              }),
+              c.factual_summary ? el("span", { className: "events-caveat-note", text: String(c.factual_summary) }) : null
+            ));
+          }
+          catchCell.appendChild(list);
+        }
+
+        fnTbody.appendChild(el("tr", {},
+          el("td", {}, renderErrorLocationLink(rec.file, rec.line, `${qual} (${rec.file}:${rec.line})`, repoRoot, modByPath)),
+          el("td", {}, astR.length ? el("div", { className: "pill-list" }, astR.map((r) => el("span", { className: "errors-badge-ast", text: `${r.type || "bare"}:${r.line}` }))) : el("span", { className: "empty-copy", text: "—" })),
+          el("td", {}, docR.length ? el("div", { className: "pill-list" }, docR.map((d) => el("span", { className: "errors-badge-doc", text: String(d) }))) : el("span", { className: "empty-copy", text: "—" })),
+          catchCell,
+          el("td", { className: "mono", text: called.length ? called.map((cr) => `${cr.callee}: ${(cr.types || []).join("/")}`).join("; ") : "—" })
+        ));
+      }
+    }
+
+    // Populate broad catches factual table with clickable file:line links.
+    clear(broadTbody);
+    if (!info.broadCatches.length) {
+      broadTbody.appendChild(el("tr", {}, el("td", { colspan: "4", className: "empty-copy", text: "No broad catches detected." })));
+    } else {
+      for (const bc of info.broadCatches) {
+        if (!bc || typeof bc !== "object") continue;
+        broadTbody.appendChild(el("tr", {},
+          el("td", {}, renderErrorLocationLink(bc.file, bc.line, `${bc.file}:${bc.line}`, repoRoot, modByPath)),
+          el("td", { className: "mono", text: [bc.module || "", bc.function || ""].filter(Boolean).join(".") || "—" }),
+          el("td", {}, el("span", { className: "errors-badge-broad", text: (bc.types || ["bare"]).join(", ") })),
+          el("td", { className: "mono", text: String(bc.behavior || "other") })
+        ));
+      }
+    }
+
+    // Populate exception hierarchy table.
+    clear(hierTbody);
+    const hierEntries = Object.entries(info.exceptionHierarchy);
+    if (!hierEntries.length) {
+      hierTbody.appendChild(el("tr", {}, el("td", { colspan: "2", className: "empty-copy", text: "No custom exception hierarchy detected." })));
+    } else {
+      for (const [base, subs] of hierEntries) {
+        hierTbody.appendChild(el("tr", {},
+          el("td", { className: "mono", text: String(base) }),
+          el("td", { className: "mono", text: Array.isArray(subs) && subs.length ? subs.join(", ") : "—" })
+        ));
+      }
+    }
+
+    // Populate unresolved external callees table.
+    clear(unresTbody);
+    if (!info.unresolvedExternal.length) {
+      unresTbody.appendChild(el("tr", {}, el("td", { colspan: "3", className: "empty-copy", text: "No unresolved external callees recorded." })));
+    } else {
+      for (const item of info.unresolvedExternal) {
+        if (!item || typeof item !== "object") continue;
+        unresTbody.appendChild(el("tr", {},
+          el("td", {}, renderErrorLocationLink(item.file, item.line, `${item.file}:${item.line}`, repoRoot, modByPath)),
+          el("td", { className: "mono", text: [item.module || "", item.function || ""].filter(Boolean).join(".") || "—" }),
+          el("td", { className: "mono", text: String(item.callee || "—") })
+        ));
+      }
+    }
+  }
+
+  function renderConcurrencyPane() {
+    const commit = getActiveCommit();
+    const bannerEl = document.getElementById("concurrency-caveat-banner");
+    const pillsEl = document.getElementById("concurrency-summary-pills");
+    const markersTbody = document.getElementById("concurrency-markers-tbody");
+    const sharedTbody = document.getElementById("concurrency-shared-tbody");
+    if (!markersTbody || !sharedTbody) return;
+
+    const info = collectConcurrencyMapSummary(commit);
+    const repoRoot = (payload && payload.repo_root) ? String(payload.repo_root) : "";
+    const modByName = new Map(((commit && commit.modules) || []).map((m) => [m.module_name || "", m]));
+    const modByPath = new Map(((commit && commit.modules) || []).map((m) => [m.repo_path || m.path || "", m]));
+
+    if (bannerEl) bannerEl.textContent = info.caveat;
+    if (pillsEl) {
+      clear(pillsEl);
+      const s = info.summary;
+      pillsEl.appendChild(el("span", { className: "pill pill-slate", text: `Modules: ${s.total_modules}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-indigo", text: `Async: ${s.async_modules}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-amber", text: `Threads: ${s.thread_modules}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-amber", text: `Processes: ${s.process_modules}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-teal", text: `Locks: ${s.lock_modules}` }));
+      pillsEl.appendChild(el("span", { className: s.total_shared_states > 0 ? "pill pill-rose" : "pill pill-slate", text: `Shared States: ${s.total_shared_states}` }));
+    }
+
+    const kinds = state.concurrencyKinds || { async: true, thread: true, process: true, lock: true, shared: true };
+    const q = String(state.concurrencySearchQuery || "").trim().toLowerCase();
+
+    // Populate concurrency markers table filtered by checkboxes and search.
+    const markerRows = [];
+    for (const [modName, rec] of Object.entries(info.byModule)) {
+      if (!rec || typeof rec !== "object") continue;
+      const mod = modByName.get(modName);
+      const filePath = mod ? (mod.repo_path || mod.path || "") : "";
+      for (const mk of (rec.markers || [])) {
+        if (!mk || typeof mk !== "object") continue;
+        const k = String(mk.kind || "");
+        if (k === "async" && !kinds.async) continue;
+        if (k === "thread" && !kinds.thread) continue;
+        if (k === "process" && !kinds.process) continue;
+        if (k === "lock" && !kinds.lock) continue;
+        if (q) {
+          const hay = `${modName} ${k} ${mk.symbol || ""} ${filePath}`.toLowerCase();
+          if (!hay.includes(q)) continue;
+        }
+        markerRows.push({ modName, filePath, kind: k, symbol: mk.symbol || "", line: mk.line || 0 });
+      }
+    }
+
+    clear(markersTbody);
+    if (!markerRows.length) {
+      markersTbody.appendChild(el("tr", {}, el("td", {
+        colspan: "4",
+        className: "empty-copy",
+        text: info.available ? "No concurrency markers match the current filters." : "Concurrency map unavailable for this snapshot.",
+      })));
+    } else {
+      for (const row of markerRows) {
+        markersTbody.appendChild(el("tr", {},
+          el("td", { className: "mono", text: row.modName }),
+          el("td", {}, el("span", { className: "concurrency-flag-badge", text: row.kind })),
+          el("td", { className: "mono", text: String(row.symbol) }),
+          el("td", {}, renderErrorLocationLink(row.filePath, row.line, `${row.filePath || row.modName}:${row.line}`, repoRoot, modByPath))
+        ));
+      }
+    }
+
+    // Populate shared mutable state table with readers, writers, and nearby sync primitives.
+    const sharedRows = [];
+    if (kinds.shared) {
+      for (const [modName, rec] of Object.entries(info.byModule)) {
+        if (!rec || typeof rec !== "object") continue;
+        for (const st of (rec.shared_states || [])) {
+          if (!st || typeof st !== "object") continue;
+          if (q) {
+            const hay = `${modName} ${st.name || ""} ${st.scope || ""} ${st.file || ""} ${(st.nearby_sync || []).join(" ")}`.toLowerCase();
+            if (!hay.includes(q)) continue;
+          }
+          sharedRows.push({ modName, st });
+        }
+      }
+    }
+
+    clear(sharedTbody);
+    if (!sharedRows.length) {
+      sharedTbody.appendChild(el("tr", {}, el("td", {
+        colspan: "6",
+        className: "empty-copy",
+        text: info.available ? "No shared mutable states match the current filters." : "Concurrency map unavailable for this snapshot.",
+      })));
+    } else {
+      for (const { modName, st } of sharedRows) {
+        const readersText = (st.readers || []).map((r) => `${r.function || "?"}:${r.line || "?"}`).join(", ");
+        const writersText = (st.writers || []).map((w) => `${w.function || "?"}:${w.line || "?"}`).join(", ");
+        const syncText = (st.nearby_sync || []).join(", ");
+        sharedTbody.appendChild(el("tr", {},
+          el("td", {}, el("span", { className: "concurrency-shared-badge", text: String(st.name || "") })),
+          el("td", { text: String(st.scope || "module") }),
+          el("td", {}, renderErrorLocationLink(st.file, st.line, `${st.file || modName}:${st.line}`, repoRoot, modByPath)),
+          el("td", { className: "mono", text: readersText || "—" }),
+          el("td", { className: "mono", text: writersText || "—" }),
+          el("td", { className: "mono", text: syncText || "none observed" })
+        ));
+      }
+    }
+  }
+
   function setInvestigateMode(mode) {
     const valid = ["query", "compare", "paths", "simulate", "notebook", "effects", "config", "surface", "deps", "persistence", "events", "errors", "concurrency"];
     const next = valid.includes(mode) ? mode : "query";
@@ -13732,6 +14482,8 @@
       else if (next === "deps") renderDepsPane();
       else if (next === "persistence") renderPersistencePane();
       else if (next === "events") renderEventsPane();
+      else if (next === "errors") renderErrorsPane();
+      else if (next === "concurrency") renderConcurrencyPane();
     }
   }
 
@@ -15435,6 +16187,45 @@
       evSearch.addEventListener("input", () => {
         state.eventsSearchQuery = evSearch.value || "";
         renderEventsPane();
+      });
+    }
+
+    const errFilterSel = document.getElementById("errors-filter-select");
+    if (errFilterSel) {
+      errFilterSel.addEventListener("change", () => {
+        state.errorsFilter = errFilterSel.value || "all";
+        renderErrorsPane();
+      });
+    }
+    const errSearch = document.getElementById("errors-search-input");
+    if (errSearch) {
+      errSearch.addEventListener("input", () => {
+        state.errorsSearchQuery = errSearch.value || "";
+        renderErrorsPane();
+      });
+    }
+
+    const concMap = [
+      ["chk-conc-async", "async"],
+      ["chk-conc-threads", "thread"],
+      ["chk-conc-processes", "process"],
+      ["chk-conc-locks", "lock"],
+      ["chk-conc-shared", "shared"],
+    ];
+    for (const [elId, key] of concMap) {
+      const chk = document.getElementById(elId);
+      if (chk) {
+        chk.addEventListener("change", () => {
+          state.concurrencyKinds[key] = Boolean(chk.checked);
+          renderConcurrencyPane();
+        });
+      }
+    }
+    const concSearch = document.getElementById("concurrency-search-input");
+    if (concSearch) {
+      concSearch.addEventListener("input", () => {
+        state.concurrencySearchQuery = concSearch.value || "";
+        renderConcurrencyPane();
       });
     }
   }

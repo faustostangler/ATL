@@ -137,6 +137,8 @@
           <option value="effects">Effects &amp; Purity</option>
           <option value="config">Configuration</option>
           <option value="persistence">Persistence</option>
+          <option value="errors">Errors</option>
+          <option value="concurrency">Concurrency</option>
         </select>
 
         <label for="adr-select" class="inline-label" id="adr-select-label" hidden>Ref</label>
@@ -1244,25 +1246,174 @@
               </div>
             </div>
 
-            <!-- Sub-mode 12: N10 Error Propagation Placeholder (Checkpoint 23b) -->
-            <div id="inv-pane-errors" class="inv-pane" role="region" aria-label="Error propagation map placeholder" hidden>
-              <div class="card inv-card inv-placeholder-card">
+            <!-- Sub-mode 12: N10 Error Propagation Map -->
+            <div id="inv-pane-errors" class="inv-pane" role="region" aria-label="Error and exception propagation map explorer" hidden>
+              <div class="card inv-card">
                 <div class="card-header inv-card-header">
-                  <h2 class="card-title">Error Propagation Map</h2>
-                  <span class="pill pill-slate">Checkpoint 23b</span>
+                  <h2 class="card-title">Error &amp; Exception Propagation</h2>
+                  <span class="pill pill-rose">Static AST &amp; Docstrings</span>
                 </div>
-                <p class="empty-copy">Error propagation view (N10) will be populated in Checkpoint 23b with AST raises, docstring raises, catch behaviors, broad catches, and exception hierarchies.</p>
+                <div id="errors-caveat-banner" class="errors-caveat-banner" role="note">
+                  Static analysis observes only explicit raises, structured docstrings, and resolvable internal calls. External libraries and dynamic dispatch may raise additional undeclared exceptions.
+                </div>
+                <div id="errors-summary-pills" class="errors-summary-pills pill-list" aria-live="polite"></div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Function Error Propagation</h3>
+                </div>
+                <div class="errors-filters">
+                  <label for="errors-filter-select" class="inline-label">Filter</label>
+                  <select id="errors-filter-select" class="select-input" aria-label="Filter error propagation entries">
+                    <option value="all">All</option>
+                    <option value="broad_catches">Broad Catches</option>
+                    <option value="conversions">Conversions</option>
+                    <option value="docstring_vs_ast">Docstring vs AST</option>
+                  </select>
+                  <label for="errors-search-input" class="visually-hidden">Search error propagation entries</label>
+                  <input type="search" id="errors-search-input" class="text-input" placeholder="Filter function, module, exception, behavior...">
+                </div>
+                <div class="table-wrap errors-table-wrap">
+                  <table id="errors-functions-table" class="data-table">
+                    <caption class="visually-hidden">Per-function AST raises, docstring raises, catches, and called declared raises</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Function</th>
+                        <th scope="col">AST Raises</th>
+                        <th scope="col">Docstring Raises</th>
+                        <th scope="col">Catches (Behavior &amp; Facts)</th>
+                        <th scope="col">Called Declared Raises</th>
+                      </tr>
+                    </thead>
+                    <tbody id="errors-functions-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Broad Catches (Factual Inventory)</h3>
+                </div>
+                <div class="table-wrap errors-table-wrap">
+                  <table id="errors-broad-table" class="data-table">
+                    <caption class="visually-hidden">Bare except, except Exception, and except BaseException handlers</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Location</th>
+                        <th scope="col">Module / Function</th>
+                        <th scope="col">Caught Types</th>
+                        <th scope="col">Behavior</th>
+                      </tr>
+                    </thead>
+                    <tbody id="errors-broad-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Exception Hierarchy</h3>
+                </div>
+                <div class="table-wrap errors-table-wrap">
+                  <table id="errors-hierarchy-table" class="data-table">
+                    <caption class="visually-hidden">Base exception classes and their discovered subclasses</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Base Exception</th>
+                        <th scope="col">Subclasses</th>
+                      </tr>
+                    </thead>
+                    <tbody id="errors-hierarchy-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Unresolved External Callees</h3>
+                </div>
+                <div class="table-wrap errors-table-wrap">
+                  <table id="errors-unresolved-table" class="data-table">
+                    <caption class="visually-hidden">External calls whose raised exceptions cannot be determined statically</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Location</th>
+                        <th scope="col">Module / Function</th>
+                        <th scope="col">Callee</th>
+                      </tr>
+                    </thead>
+                    <tbody id="errors-unresolved-tbody"></tbody>
+                  </table>
+                </div>
               </div>
             </div>
 
-            <!-- Sub-mode 13: N11 Concurrency & Shared Mutable State Placeholder (Checkpoint 23b) -->
-            <div id="inv-pane-concurrency" class="inv-pane" role="region" aria-label="Concurrency and shared mutable state placeholder" hidden>
-              <div class="card inv-card inv-placeholder-card">
+            <!-- Sub-mode 13: N11 Concurrency & Shared Mutable State Map -->
+            <div id="inv-pane-concurrency" class="inv-pane" role="region" aria-label="Concurrency and shared mutable state explorer" hidden>
+              <div class="card inv-card">
                 <div class="card-header inv-card-header">
                   <h2 class="card-title">Concurrency &amp; Shared Mutable State</h2>
-                  <span class="pill pill-slate">Checkpoint 23b</span>
+                  <span class="pill pill-amber">Observational AST markers</span>
                 </div>
-                <p class="empty-copy">Concurrency map view (N11) will be populated in Checkpoint 23b with async, thread, process, lock, and shared mutable state markers plus the race-freedom caveat.</p>
+                <div id="concurrency-caveat-banner" class="concurrency-caveat-banner" role="note">
+                  Static concurrency markers are observational only. The presence of locks does not guarantee race-freedom, and the absence of markers never proves code is race-free.
+                </div>
+                <div id="concurrency-summary-pills" class="concurrency-summary-pills pill-list" aria-live="polite"></div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="concurrency-filters">
+                  <label class="checkbox-label"><input type="checkbox" id="chk-conc-async" checked> <span>async</span></label>
+                  <label class="checkbox-label"><input type="checkbox" id="chk-conc-threads" checked> <span>threads</span></label>
+                  <label class="checkbox-label"><input type="checkbox" id="chk-conc-processes" checked> <span>processes</span></label>
+                  <label class="checkbox-label"><input type="checkbox" id="chk-conc-locks" checked> <span>locks</span></label>
+                  <label class="checkbox-label"><input type="checkbox" id="chk-conc-shared" checked> <span>shared mutable state</span></label>
+                  <label for="concurrency-search-input" class="visually-hidden">Search concurrency markers and shared state</label>
+                  <input type="search" id="concurrency-search-input" class="text-input" placeholder="Filter module, symbol, lock, state...">
+                </div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Concurrency Markers</h3>
+                </div>
+                <div class="table-wrap concurrency-table-wrap">
+                  <table id="concurrency-markers-table" class="data-table">
+                    <caption class="visually-hidden">Static async, thread, process, and lock markers per module</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Module</th>
+                        <th scope="col">Kind</th>
+                        <th scope="col">Symbol</th>
+                        <th scope="col">Location</th>
+                      </tr>
+                    </thead>
+                    <tbody id="concurrency-markers-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Shared Mutable State</h3>
+                </div>
+                <div class="table-wrap concurrency-table-wrap">
+                  <table id="concurrency-shared-table" class="data-table">
+                    <caption class="visually-hidden">Module-level and class-level shared mutable states with readers, writers, and nearby synchronization primitives</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">State</th>
+                        <th scope="col">Scope</th>
+                        <th scope="col">Location</th>
+                        <th scope="col">Readers</th>
+                        <th scope="col">Writers</th>
+                        <th scope="col">Nearby Sync Primitives</th>
+                      </tr>
+                    </thead>
+                    <tbody id="concurrency-shared-tbody"></tbody>
+                  </table>
+                </div>
               </div>
             </div>
           </div>
