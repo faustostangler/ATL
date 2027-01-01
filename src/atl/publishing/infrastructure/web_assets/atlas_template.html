@@ -242,6 +242,11 @@
                 <span id="show-stubs-label">Show Stubs</span>
               </label>
 
+              <label class="checkbox-label" id="external-boundary-wrap" title="Overlay summarized direct production external packages on Blueprint (Z0/Z1)">
+                <input type="checkbox" id="chk-show-external-boundary">
+                <span id="show-external-boundary-label">External Boundary</span>
+              </label>
+
               <div class="breadcrumb scope-breadcrumb" id="graph-breadcrumb" aria-label="Semantic zoom scope breadcrumb">
                 <select id="scope-context-select" class="select-input scope-select" aria-label="Graph scope context"></select>
                 <span class="crumb-sep" id="scope-mod-sep" hidden>›</span>
@@ -984,14 +989,99 @@
               </div>
             </div>
 
-            <!-- Sub-mode 9: N6 External Dependencies, Lockfiles, Licenses & SBOM (placeholder for 22b) -->
+            <!-- Sub-mode 9: N6 External Dependencies, Lockfiles, Licenses & SBOM -->
             <div id="inv-pane-deps" class="inv-pane" role="region" aria-label="External dependencies and SBOM explorer" hidden>
-              <div class="card inv-card deps-placeholder-card">
+              <div class="card inv-card">
                 <div class="card-header inv-card-header">
                   <h2 class="card-title">External Dependencies, Lockfiles, Licenses &amp; SBOM</h2>
-                  <span class="pill pill-slate">No vulnerability assessment</span>
+                  <span class="pill pill-amber" id="deps-vulnerability-badge">No vulnerability assessment</span>
                 </div>
-                <p class="empty-copy">External dependency analysis, transitive paths, license statuses, SBOM inspection, and snapshot version diffs will appear here.</p>
+                <div id="deps-vulnerability-banner" class="deps-vuln-banner" role="note">
+                  No vulnerability assessment: no structured vulnerability artifact was supplied; absence of warnings does not prove safety.
+                </div>
+                <div class="deps-controls">
+                  <label for="deps-base-select" class="inline-label">Base Snapshot</label>
+                  <select id="deps-base-select" class="select-input" aria-label="External dependencies base snapshot for version diff"></select>
+                </div>
+                <div id="deps-summary-pills" class="deps-summary-pills pill-list" aria-live="polite"></div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Packages &amp; Dependency Paths</h3>
+                </div>
+                <div class="deps-filters">
+                  <label for="deps-filter-select" class="inline-label">Filter</label>
+                  <select id="deps-filter-select" class="select-input" aria-label="Filter external dependencies">
+                    <option value="all">All</option>
+                    <option value="direct">Direct</option>
+                    <option value="transitive">Transitive</option>
+                    <option value="production">Production</option>
+                    <option value="dev">Dev</option>
+                    <option value="vendored">Vendored</option>
+                    <option value="missing_license">Missing License</option>
+                    <option value="changed">Changed vs Base</option>
+                  </select>
+                  <label for="deps-search-input" class="visually-hidden">Search external dependencies</label>
+                  <input type="search" id="deps-search-input" class="text-input" placeholder="Filter package, license, consumer, manifest...">
+                </div>
+                <div class="table-wrap deps-table-wrap">
+                  <table id="deps-table" class="data-table">
+                    <caption class="visually-hidden">External packages with declared specs, resolved versions, shortest dependency paths, licenses, consumers, and manifest sources</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col"><button type="button" class="lineage-sort-btn deps-sort-btn" data-sort="name">Package</button></th>
+                        <th scope="col"><button type="button" class="lineage-sort-btn deps-sort-btn" data-sort="spec">Declared Spec</button></th>
+                        <th scope="col"><button type="button" class="lineage-sort-btn deps-sort-btn" data-sort="version">Resolved Version</button></th>
+                        <th scope="col"><button type="button" class="lineage-sort-btn deps-sort-btn" data-sort="relation">Direct / Transitive</button></th>
+                        <th scope="col"><button type="button" class="lineage-sort-btn deps-sort-btn" data-sort="scope">Scope</button></th>
+                        <th scope="col"><button type="button" class="lineage-sort-btn deps-sort-btn" data-sort="license">License</button></th>
+                        <th scope="col"><button type="button" class="lineage-sort-btn deps-sort-btn" data-sort="consumers">Consumers</button></th>
+                        <th scope="col"><button type="button" class="lineage-sort-btn deps-sort-btn" data-sort="source">Manifest Source</button></th>
+                      </tr>
+                    </thead>
+                    <tbody id="deps-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card inv-card" id="deps-diff-section">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Version Diff vs Base Snapshot</h3>
+                </div>
+                <div class="table-wrap deps-table-wrap">
+                  <table id="deps-diff-table" class="data-table">
+                    <caption class="visually-hidden">External dependency version changes between selected base snapshot and active commit</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Package</th>
+                        <th scope="col">Ecosystem</th>
+                        <th scope="col">Change</th>
+                        <th scope="col">Before → After</th>
+                        <th scope="col">Scope</th>
+                      </tr>
+                    </thead>
+                    <tbody id="deps-diff-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card inv-card" id="deps-unresolved-section">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Unresolved External Imports</h3>
+                </div>
+                <div class="table-wrap deps-unresolved-wrap">
+                  <table id="deps-unresolved-table" class="data-table">
+                    <caption class="visually-hidden">External imports not matched to stdlib, internal packages, or IMPORT_TO_PACKAGE_TABLE</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Import Name</th>
+                        <th scope="col">Modules</th>
+                      </tr>
+                    </thead>
+                    <tbody id="deps-unresolved-tbody"></tbody>
+                  </table>
+                </div>
               </div>
             </div>
           </div>

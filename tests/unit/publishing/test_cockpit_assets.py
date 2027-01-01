@@ -3708,9 +3708,9 @@ def test_wave22a_js_contracts_and_zero_innerhtml() -> None:
         'const COMPAT_RULES_VERSION = "1.0.0";',
         "function diffPublicSurfacesJs(",
         "function renderSurfacePane(",
-        "function renderDepsPlaceholderPane(",
+        "function renderDepsPane(",
         'else if (next === "surface") renderSurfacePane();',
-        'else if (next === "deps") renderDepsPlaceholderPane();',
+        'else if (next === "deps") renderDepsPane();',
         "Exported Symbols",
         "Potentially Incompatible",
         "Structural Changes",
@@ -3989,7 +3989,222 @@ def test_wave22a_css_selectors_and_inv_pane_card_flex_shrink() -> None:
         ".surface-badge-structural",
         ".surface-badge-additive",
         ".surface-rule-pill",
-        ".deps-placeholder-card",
+        ".deps-vuln-banner",
     )
     for sel in required_selectors:
         assert sel in css, f"Missing required Wave 22a CSS selector: {sel}"
+
+
+def test_wave22b_template_deps_pane_and_external_boundary_toggle() -> None:
+    """Confirm Wave 22b template hooks for #inv-pane-deps and #chk-show-external-boundary."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    required_ids = (
+        'id="chk-show-external-boundary"',
+        'id="external-boundary-wrap"',
+        'id="inv-pane-deps"',
+        'id="deps-vulnerability-badge"',
+        'id="deps-vulnerability-banner"',
+        'id="deps-base-select"',
+        'id="deps-summary-pills"',
+        'id="deps-filter-select"',
+        'id="deps-search-input"',
+        'id="deps-table"',
+        'id="deps-tbody"',
+        'id="deps-unresolved-section"',
+        'id="deps-unresolved-table"',
+        'id="deps-unresolved-tbody"',
+        'id="deps-diff-section"',
+        'id="deps-diff-table"',
+        'id="deps-diff-tbody"',
+    )
+    for token in required_ids:
+        assert token in html, f"Missing required Wave 22b template hook: {token}"
+
+    assert "No vulnerability assessment" in html
+    assert "External Boundary" in html
+
+    filter_values = (
+        'value="all"',
+        'value="direct"',
+        'value="transitive"',
+        'value="production"',
+        'value="dev"',
+        'value="vendored"',
+        'value="missing_license"',
+        'value="changed"',
+    )
+    for fv in filter_values:
+        assert fv in html, f"Missing required Wave 22b filter option: {fv}"
+
+    # Verify #inv-pane-deps starts hidden and no longer carries placeholder card class.
+    deps_match = re.search(r'<div[^>]*id="inv-pane-deps"[^>]*>', html)
+    assert deps_match is not None
+    assert "hidden" in deps_match.group(0)
+    assert "deps-placeholder-card" not in html
+
+
+def test_wave22b_js_contracts_and_zero_innerhtml() -> None:
+    """Verify Wave 22b JS tokens, honesty states, external boundary logic, and zero innerHTML."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "function diffExternalDepsJs(",
+        "function renderDepsPane(",
+        'else if (next === "deps") renderDepsPane();',
+        "showExternalBoundary",
+        "chk-show-external-boundary",
+        "ext:",
+        "No vulnerability assessment",
+        "License missing",
+        "Total Packages",
+        "Direct",
+        "Transitive",
+        "Missing License",
+        "Unresolved Imports",
+        "Version Changes",
+        "isExternalBoundary",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 22b JS token: {token}"
+
+    assert "innerHTML" not in js
+    assert "eval(" not in js
+    assert "new Function(" not in js
+    assert "SCX" not in js
+
+
+def test_wave22b_js_diff_external_deps_unit() -> None:
+    """Execute pure `diffExternalDepsJs` via Node.js verifying added, removed, changed deltas."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    fn_match = re.search(
+        r"function diffExternalDepsJs\(baseDeps, targetDeps\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert fn_match is not None, "diffExternalDepsJs not found in atlas.js"
+
+    script = (
+        fn_match.group(0)
+        + """
+const assert = require("assert");
+
+const baseDeps = {
+  packages: [
+    {
+      name: "httpx",
+      ecosystem: "pypi",
+      resolved_version: "0.26.0",
+      scope: "production",
+      direct: true,
+      license: "BSD-3-Clause",
+    },
+    {
+      name: "oldpkg",
+      ecosystem: "pypi",
+      resolved_version: "1.0.0",
+      scope: "dev",
+      direct: true,
+      license: "",
+    },
+    {
+      name: "click",
+      ecosystem: "pypi",
+      resolved_version: "8.1.7",
+      scope: "production",
+      direct: true,
+      license: "BSD-3-Clause",
+    },
+  ],
+};
+const targetDeps = {
+  packages: [
+    {
+      name: "httpx",
+      ecosystem: "pypi",
+      resolved_version: "0.27.0",
+      scope: "production",
+      direct: true,
+      license: "BSD-3-Clause",
+    },
+    {
+      name: "newpkg",
+      ecosystem: "pypi",
+      resolved_version: "0.1.0",
+      scope: "transitive",
+      direct: false,
+      license: "",
+    },
+    {
+      name: "click",
+      ecosystem: "pypi",
+      resolved_version: "8.1.7",
+      scope: "production",
+      direct: true,
+      license: "BSD-3-Clause",
+    },
+  ],
+};
+
+const changes = diffExternalDepsJs(baseDeps, targetDeps);
+assert.strictEqual(changes.length, 3);
+
+const byName = new Map(changes.map((c) => [c.name, c]));
+assert.strictEqual(byName.get("httpx").change_type, "changed");
+assert.strictEqual(byName.get("httpx").before_version, "0.26.0");
+assert.strictEqual(byName.get("httpx").after_version, "0.27.0");
+
+assert.strictEqual(byName.get("oldpkg").change_type, "removed");
+assert.strictEqual(byName.get("oldpkg").before_version, "1.0.0");
+assert.strictEqual(byName.get("oldpkg").after_version, "");
+
+assert.strictEqual(byName.get("newpkg").change_type, "added");
+assert.strictEqual(byName.get("newpkg").before_version, "");
+assert.strictEqual(byName.get("newpkg").after_version, "0.1.0");
+
+// Determinism check
+assert.strictEqual(
+  JSON.stringify(changes),
+  JSON.stringify(diffExternalDepsJs(baseDeps, targetDeps))
+);
+
+// Null/empty resilience
+assert.deepStrictEqual(diffExternalDepsJs(null, null), []);
+assert.strictEqual(diffExternalDepsJs(null, targetDeps).length, 3);
+assert.strictEqual(diffExternalDepsJs(baseDeps, null).length, 3);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave22b_css_selectors() -> None:
+    """Verify Wave 22b CSS selectors for External Dependencies, licenses, paths, and diffs."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".deps-vuln-banner",
+        ".deps-vuln-banner-assessed",
+        ".deps-controls",
+        ".deps-summary-pills",
+        ".deps-filters",
+        ".deps-table-wrap",
+        ".deps-license-missing",
+        ".deps-path-badge",
+        ".deps-consumer-links",
+        ".deps-diff-added",
+        ".deps-diff-removed",
+        ".deps-diff-changed",
+        ".deps-unresolved-wrap",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 22b CSS selector: {sel}"
