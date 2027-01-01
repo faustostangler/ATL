@@ -58,6 +58,7 @@ class InMemoryGitRepositoryAdapter:
         target: str,
         base: str | None = None,
         commit_cache: dict[str, CommitRecord] | None = None,
+        max_commits: int | None = None,
     ) -> tuple[CommitRecord, ...]:
         """Return commits reachable from `target` (excluding `base` if provided)."""
         self.calls.append((target, base))
@@ -80,6 +81,9 @@ class InMemoryGitRepositoryAdapter:
                             excluded.add(parent_sha)
                             stack.append(parent_sha)
             commits = tuple(c for c in commits if c.sha not in excluded)
+
+        if max_commits is not None and max_commits > 0:
+            commits = commits[-max_commits:]
 
         if commit_cache is None:
             return commits

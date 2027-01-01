@@ -100,3 +100,15 @@ _Avoid_: Cache timestamp, dirty flag
 The lightweight HTML document assembled by `assemble_server_shell_document` that references `/assets/atlas.css`, `/assets/vendor/*.js`, and `/assets/atlas.js` instead of inlining all bundles.
 _Avoid_: Partial HTML, template page
 
+**Ephemeral Bare Clone**:
+A transient bare git repository created inside a `tempfile.TemporaryDirectory` context manager (`--filter=blob:limit=256k` with plain `--bare` fallback) and deleted unconditionally in `finally` after read-only synthesis.
+_Avoid_: Persistent clone, temp checkout
+
+**Remote Branch Probe**:
+A zero-clone `git ls-remote --heads -- <url>` check that resolves remote branch tip SHAs to compute cache freshness without downloading repository objects.
+_Avoid_: Pre-fetch, remote pull
+
+**GitHub API Fallback**:
+A stdlib `urllib.request` implementation of `GitRepositoryPort` (`GitHubApiRepositoryAdapter`) invoked automatically for GitHub URLs when an Ephemeral Bare Clone fails, using memoized `blob_sha` caching and rate-limit error mapping.
+_Avoid_: REST scraper, GitHub sync
+

@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from atl.contracts.git_types import CommitRecord
+from atl.git_history.domain.errors import GitCommandError
 from atl.presentation.composition import AtlasOrchestrator, detect_repo_layout
 from atl.presentation.workspace_service import (
     WorkspaceProjectService,
     discover_git_repositories,
 )
+from tests.unit.git_history.in_memory_adapter import InMemoryGitRepositoryAdapter
 
 
 def _init_sample_repo(repo_dir: Path, name: str) -> Path:
@@ -123,38 +128,132 @@ def test_run_workspace_serve_defaults_workspace_to_repo_parent(tmp_path: Path) -
     assert names == ["repo_a", "repo_b"]
 
 
-def test_workspace_project_service_clones_remote_url_into_cache(tmp_path: Path) -> None:
-    """Remote Git URLs clone into data_dir/clones/<slug>/ without touching ATL or workspace."""
+def test_workspace_project_service_remote_ephemeral_clone_and_cache_hit(tmp_path: Path) -> None:
+    """Remote URLs use ls-remote cache hit and delete ephemeral bare clone after synthesis."""
     upstream = _init_sample_repo(tmp_path / "upstream_repo", "upstream_repo")
+    upstream_sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=upstream,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
     data_dir = tmp_path / "cache"
     service = WorkspaceProjectService(data_dir=data_dir)
     remote_url = "https://github.com/example/upstream_repo.git"
+    bare_dirs: list[Path] = []
+    clone_calls = 0
 
-    real_run = subprocess.run
+    @contextmanager
+    def _fake_ephemeral_clone(url: str, *, timeout_seconds: float = 120.0) -> Generator[Path]:
+        nonlocal clone_calls
+        clone_calls += 1
+        assert url == remote_url
+        bare_dir = tmp_path / f"ephemeral-{clone_calls}.git"
+        subprocess.run(
+            ["git", "clone", "--bare", str(upstream), str(bare_dir)],
+            check=True,
+            capture_output=True,
+        )
+        bare_dirs.append(bare_dir)
+        try:
+            yield bare_dir
+        finally:
+            import shutil
 
-    def _clone_local_upstream(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
-        rewritten = [str(upstream) if arg == remote_url else arg for arg in cmd]
-        return real_run(rewritten, **kwargs)
+            shutil.rmtree(bare_dir, ignore_errors=True)
 
     with (
         patch(
-            "atl.presentation.workspace_service.is_remote_git_url",
-            return_value=True,
-        ),
+            "atl.presentation.workspace_service.probe_remote_branch_tips",
+            return_value={"main": upstream_sha},
+        ) as mock_probe,
         patch(
-            "atl.presentation.workspace_service.subprocess.run",
-            side_effect=_clone_local_upstream,
+            "atl.presentation.workspace_service.ephemeral_bare_clone",
+            side_effect=_fake_ephemeral_clone,
         ),
     ):
-        loaded = service.load_project(remote_url)
+        first = service.load_project(remote_url)
+        second = service.load_project(remote_url)
+
+    assert first["cache_hit"] is False
+    assert first["payload"]["repo_name"] == "upstream_repo"
+    assert first["metadata"]["repo_path"] == remote_url
+    assert first["metadata"]["source_kind"] == "remote"
+    assert first["metadata"]["source_url"] == remote_url
+
+    assert second["cache_hit"] is True
+    assert second["metadata"]["source_kind"] == "remote"
+    assert second["metadata"]["source_url"] == remote_url
+    assert mock_probe.call_count == 2
+    assert clone_calls == 1
+    assert bare_dirs
+    assert not bare_dirs[0].exists()
+    assert not (data_dir.resolve() / "clones").exists()
+
+
+def test_workspace_project_service_falls_back_to_github_api_on_clone_failure(
+    tmp_path: Path,
+) -> None:
+    """When ephemeral_bare_clone fails on GitHub URL, fall back to GitHubApiRepositoryAdapter."""
+    data_dir = tmp_path / "cache"
+    service = WorkspaceProjectService(data_dir=data_dir)
+    remote_url = "https://github.com/octo/demo.git"
+    sha = "a" * 40
+    commit = CommitRecord(
+        sha=sha,
+        short_sha=sha[:7],
+        parent=None,
+        parents=(),
+        iso_date="2026-01-01T00:00:00Z",
+        file_ts=1767225600,
+        author="Octo",
+        subject="feat: initial",
+        body="",
+        refs=(),
+        changed_files=(),
+    )
+
+    class _StubGitHubAdapter(InMemoryGitRepositoryAdapter):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(
+                commits_by_ref={"main": (commit,)},
+                current_branch="main",
+                files_by_rev={
+                    sha: {
+                        "src/demo/__init__.py": '"""Demo."""\n',
+                        "src/demo/app.py": "def run() -> int:\n    return 1\n",
+                    }
+                },
+                head_sha=sha,
+                is_dirty=False,
+            )
+
+        def list_branch_tips(self) -> dict[str, str]:
+            return {"main": sha}
+
+    with (
+        patch(
+            "atl.presentation.workspace_service.probe_remote_branch_tips",
+            side_effect=GitCommandError("ls-remote failed"),
+        ),
+        patch(
+            "atl.presentation.workspace_service.ephemeral_bare_clone",
+            side_effect=GitCommandError("clone blocked"),
+        ),
+        patch(
+            "atl.presentation.workspace_service.GitHubApiRepositoryAdapter",
+            _StubGitHubAdapter,
+        ),
+    ):
+        loaded = service.load_project(remote_url, force_rebuild=True)
 
     assert loaded["cache_hit"] is False
-    assert loaded["payload"]["repo_name"] == "upstream_repo"
+    assert loaded["metadata"]["repo_path"] == remote_url
     assert loaded["metadata"]["source_kind"] == "remote"
     assert loaded["metadata"]["source_url"] == remote_url
-    clones_dir = data_dir.resolve() / "clones"
-    assert clones_dir.is_dir()
-    assert any((p / "upstream_repo" / ".git").exists() for p in clones_dir.iterdir() if p.is_dir())
+    assert loaded["payload"]["repo_name"] == "demo"
+    assert not (data_dir.resolve() / "clones").exists()
 
 
 def test_workspace_project_service_persists_multiple_workspace_roots(tmp_path: Path) -> None:

@@ -29,6 +29,7 @@ class GitRepositoryPort(Protocol):
         target: str,
         base: str | None = None,
         commit_cache: dict[str, CommitRecord] | None = None,
+        max_commits: int | None = None,
     ) -> tuple[CommitRecord, ...]:
         """Return commits reachable from `target` (excluding `base` if provided)."""
         ...
