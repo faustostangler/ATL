@@ -7,7 +7,7 @@
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![Mypy Strict](https://img.shields.io/badge/mypy-strict-blue.svg)](https://mypy-lang.org/)
 
-Self-contained static intelligence cockpit for Python repositories. ATL reads Git history, parses Python source structure via the standard library `ast`, synthesizes an evolutionary Atlas schema (`schema_version = "1.1"`), and emits an offline interactive HTML cockpit plus Markdown dossiers with zero external CDN dependencies.
+Self-contained static intelligence cockpit for polyglot repositories (Python, TypeScript, JavaScript, Go, and Rust). ATL reads Git history, parses Python via standard library `ast` and TS/JS/Go/Rust via targeted `tree-sitter` binary wheels, synthesizes an evolutionary Atlas schema (`schema_version = "1.1"`), and emits an offline interactive HTML cockpit plus Markdown dossiers with zero external CDN dependencies.
 
 **Live Demo:** [https://faustostangler.github.io/ATL/](https://faustostangler.github.io/ATL/) (built by ATL analyzing itself across `main` and every wave branch).
 
@@ -111,9 +111,17 @@ flowchart TB
 
 See [CONTEXT-MAP.md](CONTEXT-MAP.md) and [docs/adr/](docs/adr/) for governing architectural decisions and specifications.
 
+## Supported Languages
+
+| Language | Extensions | Engine | Manifest Detection |
+| :--- | :--- | :--- | :--- |
+| Python | `.py` | stdlib `ast` + `tokenize` | `pyproject.toml` |
+| TypeScript / JavaScript | `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs` | `tree-sitter-typescript` / `tree-sitter-javascript` | `package.json` |
+| Go | `.go` | `tree-sitter-go` | `go.mod` |
+| Rust | `.rs` | `tree-sitter-rust` | `Cargo.toml` |
+
 ## Roadmap (V2)
 
-- Pluggable `LanguageExtractorPort` backed by `tree-sitter` for multi-language symbol and dependency extraction beyond Python.
 - Incremental cross-revision AST caching for large monorepos.
 - Optional SARIF / CI quality-gate exporters for architectural drift thresholds.
 

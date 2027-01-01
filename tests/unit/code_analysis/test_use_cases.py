@@ -160,3 +160,42 @@ def test_build_repo_snapshot_defaults_to_hexagonal_zone_policy() -> None:
     assert inspect.signature(BuildRepoSnapshotUseCase.execute).parameters["docs_root"].default == (
         "docs"
     )
+
+
+def test_build_repo_snapshot_skips_ignored_vendor_and_build_directories() -> None:
+    """Verify ignored vendor/build segments are skipped before reading files."""
+    rev = "c" * 40
+    ignored_dirs = (
+        "node_modules",
+        "dist",
+        "build",
+        ".next",
+        "target",
+        "vendor",
+        ".venv",
+        "__pycache__",
+        "coverage",
+    )
+    files: dict[str, str | None] = {
+        "src/app/ok.py": "VALUE = 1\n",
+        "tests/test_ok.py": "def test_ok(): pass\n",
+    }
+    for ignored in ignored_dirs:
+        files[f"src/{ignored}/generated.py"] = "VALUE = 0\n"
+        files[f"tests/{ignored}/test_gen.py"] = "def test_gen(): pass\n"
+
+    file_source = _InMemoryFileSource(files)
+    extractor = _StubExtractor()
+    use_case = BuildRepoSnapshotUseCase(file_source=file_source, extractors=(extractor,))
+
+    snapshot = use_case.execute(
+        rev=rev,
+        src_root="src",
+        tests_root="tests",
+        root_pkg="app",
+    )
+
+    assert [m.path for m in snapshot.modules] == ["src/app/ok.py"]
+    assert [t.path for t in snapshot.test_modules] == ["tests/test_ok.py"]
+    read_paths = {path for _, path in file_source.read_calls}
+    assert read_paths == {"src/app/ok.py", "tests/test_ok.py"}

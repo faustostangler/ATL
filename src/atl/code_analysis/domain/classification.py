@@ -30,10 +30,10 @@ def classify_context_and_layer(
         Tuple `(context, layer)` identifying architectural context and layer.
     """
 
-    # Strip root package prefix when present so classification stays repo-agnostic.
-    prefix = f"{root_pkg}."
-    relative = module_name[len(prefix) :] if module_name.startswith(prefix) else module_name
-    parts = [part for part in relative.split(".") if part]
+    # Split module identifier into non-empty segments and drop matching root package.
+    parts = [part for part in module_name.split(".") if part]
+    if parts and parts[0] == root_pkg:
+        parts = parts[1:]
     if not parts:
         return root_pkg, "module"
 
@@ -48,8 +48,9 @@ def classify_context_and_layer(
         return context, context
 
     # Recognize standard Hexagonal sublayers inside a bounded context.
-    if len(parts) >= 2 and parts[1] in _HEXAGONAL_LAYERS:
-        return context, parts[1]
+    for segment in parts[1:]:
+        if segment in _HEXAGONAL_LAYERS:
+            return context, segment
 
     return context, "module"
 

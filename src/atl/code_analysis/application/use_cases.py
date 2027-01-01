@@ -13,6 +13,26 @@ from atl.code_analysis.domain.diff_engine import attach_compositions
 from atl.contracts.ast_types import ModuleSnapshot, RepoSnapshot, TestModuleInfo
 from atl.contracts.atlas_types import ZonePolicy
 
+_IGNORED_PATH_SEGMENTS: frozenset[str] = frozenset(
+    {
+        "node_modules",
+        "dist",
+        "build",
+        ".next",
+        "target",
+        "vendor",
+        ".venv",
+        "__pycache__",
+        "coverage",
+    }
+)
+
+
+def _is_ignored_path(repo_path: str) -> bool:
+    """Return True when any path segment matches the ignored vendor/build set."""
+    parts = PurePosixPath(repo_path.replace("\\", "/")).parts
+    return any(part in _IGNORED_PATH_SEGMENTS for part in parts)
+
 
 class BuildRepoSnapshotUseCase:
     """Build an immutable `RepoSnapshot` for a revision using registered extractors.
@@ -73,6 +93,8 @@ class BuildRepoSnapshotUseCase:
         # Extract source modules routed by file extension while skipping unparseable files.
         raw_modules: dict[str, ModuleSnapshot] = {}
         for repo_path in self._file_source.list_tree_files(rev, src_root):
+            if _is_ignored_path(repo_path):
+                continue
             extractor = self._find_extractor(repo_path)
             if extractor is None:
                 continue
@@ -89,6 +111,8 @@ class BuildRepoSnapshotUseCase:
         # Extract test modules routed by file extension while skipping unparseable files.
         test_modules: list[TestModuleInfo] = []
         for repo_path in self._file_source.list_tree_files(rev, tests_root):
+            if _is_ignored_path(repo_path):
+                continue
             extractor = self._find_extractor(repo_path)
             if extractor is None:
                 continue

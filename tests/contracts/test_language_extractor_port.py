@@ -20,6 +20,11 @@ from atl.code_analysis.infrastructure.python_ast_extractor import (
     _extract_imports,
     _resolve_relative_module,
 )
+from atl.code_analysis.infrastructure.tree_sitter_extractor import (
+    GoExtractor,
+    RustExtractor,
+    TypeScriptJsExtractor,
+)
 from atl.contracts.ast_types import (
     ClassInfo,
     ConstantInfo,
@@ -481,3 +486,78 @@ class TestPythonAstExtractorDeep:
         assert info is not None
         assert info.test_names == ("TestAsyncSuite.test_async_method", "test_async_fn")
         assert info.imported_modules == ("acme.worker",)
+
+
+@pytest.mark.parametrize(
+    (
+        "adapter",
+        "expected_lang",
+        "expected_ext",
+        "repo_path",
+        "sample_src",
+        "test_path",
+        "test_src",
+    ),
+    [
+        (
+            PythonAstExtractor(),
+            "python",
+            ".py",
+            "src/acme/app.py",
+            "def greet() -> str:\n    return 'hi'\n",
+            "tests/test_app.py",
+            "def test_greet() -> None:\n    assert True\n",
+        ),
+        (
+            TypeScriptJsExtractor(),
+            "typescript",
+            ".ts",
+            "services/api/app.ts",
+            "export function greet(): string { return 'hi'; }\n",
+            "services/api/app.test.ts",
+            "test('greets', () => { expect(true).toBe(true); });\n",
+        ),
+        (
+            GoExtractor(),
+            "go",
+            ".go",
+            "cmd/api/app.go",
+            'package api\n\nfunc Greet() string { return "hi" }\n',
+            "cmd/api/app_test.go",
+            'package api\n\nimport "testing"\n\nfunc TestGreet(t *testing.T) {}\n',
+        ),
+        (
+            RustExtractor(),
+            "rust",
+            ".rs",
+            "crates/api/lib.rs",
+            'pub fn greet() -> &\'static str { "hi" }\n',
+            "crates/api/lib.rs",
+            "#[test]\nfn greets_user() { assert!(true); }\n",
+        ),
+    ],
+)
+def test_all_language_extractors_satisfy_port_contract(
+    adapter: LanguageExtractorPort,
+    expected_lang: str,
+    expected_ext: str,
+    repo_path: str,
+    sample_src: str,
+    test_path: str,
+    test_src: str,
+) -> None:
+    """Verify Python, TS/JS, Go, and Rust adapters satisfy `LanguageExtractorPort`."""
+    assert adapter.language_name == expected_lang
+    assert expected_ext in adapter.supported_extensions
+
+    policy = ZonePolicy.default_hexagonal(".")
+    snapshot = adapter.extract_module(repo_path, sample_src, ".", ".", policy)
+    assert snapshot is not None
+    assert snapshot.is_populated
+    assert snapshot.path == repo_path
+    assert snapshot.loc == len(sample_src.splitlines())
+
+    test_info = adapter.extract_test_module(test_path, test_src, ".")
+    assert test_info is not None
+    assert test_info.path == test_path
+    assert test_info.test_names

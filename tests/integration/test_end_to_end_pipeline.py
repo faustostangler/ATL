@@ -6,8 +6,13 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
+from atl.git_history.infrastructure.subprocess_git import SubprocessGitAdapter
 from atl.presentation.cli.app import app
-from atl.presentation.composition import AtlasOrchestrator
+from atl.presentation.composition import (
+    AtlasOrchestrator,
+    detect_repo_layout,
+    detect_repo_layout_from_git,
+)
 
 runner = CliRunner()
 
@@ -128,3 +133,98 @@ def test_orchestrator_falls_back_when_main_branch_missing(tmp_path: Path) -> Non
     assert stats.commit_count == 3
     assert (out_dir / "atlas.html").is_file()
     assert (out_dir / "atlas_data.json").is_file()
+
+
+def test_polyglot_layout_detection_and_end_to_end_pipeline(tmp_path: Path) -> None:
+    """Verify polyglot repo with .py, .ts, .js, .go, .rs unifies into schema v1.1 payload."""
+    repo = tmp_path / "polyglot_repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.name", "Test User")
+    _git(repo, "config", "user.email", "test@example.com")
+
+    (repo / "package.json").write_text('{"name": "poly-app"}\n', encoding="utf-8")
+    (repo / "services" / "billing").mkdir(parents=True)
+    (repo / "services" / "billing" / "invoice.ts").write_text(
+        "export class Invoice { total(): number { return 42; } }\n",
+        encoding="utf-8",
+    )
+    (repo / "services" / "billing" / "helper.js").write_text(
+        "export function formatTotal(v) { return String(v); }\n",
+        encoding="utf-8",
+    )
+    (repo / "cmd" / "server").mkdir(parents=True)
+    (repo / "cmd" / "server" / "main.go").write_text(
+        'package server\n\nfunc Start() string { return "ok" }\n',
+        encoding="utf-8",
+    )
+    (repo / "crates" / "core").mkdir(parents=True)
+    (repo / "crates" / "core" / "lib.rs").write_text(
+        "pub struct Core;\npub fn boot() -> bool { true }\n",
+        encoding="utf-8",
+    )
+    (repo / "pytools").mkdir(parents=True)
+    (repo / "pytools" / "cli.py").write_text(
+        "def run() -> int:\n    return 0\n",
+        encoding="utf-8",
+    )
+    (repo / "node_modules" / "left-pad").mkdir(parents=True)
+    (repo / "node_modules" / "left-pad" / "index.js").write_text(
+        "module.exports = function leftPad() {};\n",
+        encoding="utf-8",
+    )
+
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "feat: initial polyglot workspace")
+
+    layout = detect_repo_layout(repo)
+    assert layout.repo_name == "poly-app"
+    assert layout.src_root == "."
+    assert layout.root_pkg == "."
+
+    git_layout = detect_repo_layout_from_git(
+        SubprocessGitAdapter(repo),
+        "HEAD",
+        "polyglot_repo",
+        repo,
+    )
+    assert git_layout.repo_name == "poly-app"
+    assert git_layout.src_root == "."
+    assert git_layout.root_pkg == "."
+
+    payload, _, _, _, snapshots, _ = AtlasOrchestrator(repo).synthesize_payload(target="main")
+    assert payload["schema_version"] == "1.1"
+    paths = {mod.path for mod in snapshots[-1].modules}
+    assert "services/billing/invoice.ts" in paths
+    assert "services/billing/helper.js" in paths
+    assert "cmd/server/main.go" in paths
+    assert "crates/core/lib.rs" in paths
+    assert "pytools/cli.py" in paths
+    assert not any("node_modules" in p for p in paths)
+
+
+def test_detect_repo_layout_manifests_cargo_go_and_fallback(tmp_path: Path) -> None:
+    """Verify `detect_repo_layout` handles `Cargo.toml`, `go.mod`, and no manifest."""
+    cargo_repo = tmp_path / "rust_svc"
+    cargo_repo.mkdir()
+    (cargo_repo / "Cargo.toml").write_text('[package]\nname = "rust-svc"\n', encoding="utf-8")
+    (cargo_repo / "crates").mkdir()
+    cargo_layout = detect_repo_layout(cargo_repo)
+    assert cargo_layout.repo_name == "rust-svc"
+    assert cargo_layout.root_pkg == "."
+    assert cargo_layout.src_root == "crates"
+
+    go_repo = tmp_path / "go_svc"
+    go_repo.mkdir()
+    (go_repo / "go.mod").write_text("module github.com/acme/go-svc\n", encoding="utf-8")
+    go_layout = detect_repo_layout(go_repo)
+    assert go_layout.repo_name == "go-svc"
+    assert go_layout.root_pkg == "."
+    assert go_layout.src_root == "."
+
+    bare_repo = tmp_path / "bare_repo"
+    bare_repo.mkdir()
+    bare_layout = detect_repo_layout(bare_repo)
+    assert bare_layout.repo_name == "bare_repo"
+    assert bare_layout.root_pkg == "."
+    assert bare_layout.src_root == "."
