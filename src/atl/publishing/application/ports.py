@@ -85,12 +85,24 @@ class ProjectCacheStorePort(Protocol):
         """Persist and return updated sorted tracked local workspace roots."""
         ...
 
+    def load_discovered_index(self) -> list[ProjectMetadata]:
+        """Return cached discovered workspace repository metadata."""
+        ...
+
+    def save_discovered_index(self, projects: list[ProjectMetadata]) -> None:
+        """Persist discovered workspace repository metadata snapshot."""
+        ...
+
 
 class WorkspaceServicePort(Protocol):
     """Port interface consumed by the Workspace Server HTTP layer."""
 
-    def list_projects(self) -> list[ProjectMetadata]:
+    def list_projects(self, *, force_scan: bool = False) -> list[ProjectMetadata]:
         """Return discovered and cached workspace repositories."""
+        ...
+
+    def is_workspace_refreshing(self) -> bool:
+        """Return `True` while a background workspace rescan is running."""
         ...
 
     def list_workspace_roots(self) -> list[str]:
@@ -101,8 +113,18 @@ class WorkspaceServicePort(Protocol):
         """Register a local workspace root directory and return updated projects."""
         ...
 
-    def load_project(self, repo_path: str, *, force_rebuild: bool = False) -> dict[str, Any]:
+    def load_project(
+        self,
+        repo_path: str,
+        *,
+        force_rebuild: bool = False,
+        background_refresh: bool = True,
+    ) -> dict[str, Any]:
         """Load cached or freshly synthesized Atlas payload for `repo_path`."""
+        ...
+
+    def get_project_status(self, slug: str) -> dict[str, Any]:
+        """Return background refresh status metadata for a validated project slug."""
         ...
 
     def export_project(self, slug: str) -> dict[str, Any]:

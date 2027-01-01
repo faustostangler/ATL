@@ -116,6 +116,8 @@
     activeRepoPath: "",
     defaultRepo: "",
     loading: false,
+    projectPollTimer: null,
+    workspacePollTimer: null,
   };
 
   function normalizeBranchesForPayload(rawPayload, commitList) {
@@ -2725,15 +2727,108 @@
     }
   }
 
-  async function refreshWorkspaceProjects() {
+  function clearProjectPollTimer() {
+    if (workspaceState.projectPollTimer !== null) {
+      window.clearTimeout(workspaceState.projectPollTimer);
+      workspaceState.projectPollTimer = null;
+    }
+  }
+
+  function clearWorkspacePollTimer() {
+    if (workspaceState.workspacePollTimer !== null) {
+      window.clearTimeout(workspaceState.workspacePollTimer);
+      workspaceState.workspacePollTimer = null;
+    }
+  }
+
+  function pollWorkspaceRefresh(attempt) {
+    clearWorkspacePollTimer();
+    const tries = typeof attempt === "number" ? attempt : 0;
+    if (tries >= 20) return;
+
+    workspaceState.workspacePollTimer = window.setTimeout(async () => {
+      workspaceState.workspacePollTimer = null;
+      try {
+        const resp = await fetch("/api/projects", { headers: { Accept: "application/json" } });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (!data || !Array.isArray(data.projects)) return;
+        workspaceState.projects = data.projects.slice();
+        workspaceState.workspaceRoots = Array.isArray(data.workspace_roots)
+          ? data.workspace_roots.slice()
+          : [];
+        renderProjectSelect();
+        if (data.refreshing === true) {
+          pollWorkspaceRefresh(tries + 1);
+        } else if (!workspaceState.loading && workspaceState.activeRepoPath) {
+          const pill = document.getElementById("project-status-pill");
+          if (pill && pill.textContent === "Scanning for new repos...") {
+            setProjectStatus("Repertoire updated", "ok");
+          }
+        }
+      } catch (_err) {
+        return;
+      }
+    }, 1500);
+  }
+
+  function pollProjectRefreshStatus(slug, targetPath, label, initialFp, initialUpdatedAt, attempt) {
+    clearProjectPollTimer();
+    const tries = typeof attempt === "number" ? attempt : 0;
+    if (!slug || tries >= 40) return;
+
+    workspaceState.projectPollTimer = window.setTimeout(async () => {
+      workspaceState.projectPollTimer = null;
+      if (workspaceState.activeSlug !== slug) return;
+      try {
+        const resp = await fetch(`/api/projects/${encodeURIComponent(slug)}/status`, {
+          headers: { Accept: "application/json" },
+        });
+        if (!resp.ok) return;
+        const status = await resp.json();
+        if (!status || workspaceState.activeSlug !== slug) return;
+        if (status.refreshing === true) {
+          pollProjectRefreshStatus(slug, targetPath, label, initialFp, initialUpdatedAt, tries + 1);
+          return;
+        }
+        if (status.error) {
+          setProjectStatus(`${label} (cached)`, "ok");
+          return;
+        }
+        const changed =
+          String(status.branch_tips_fingerprint || "") !== String(initialFp || "") ||
+          String(status.updated_at || "") !== String(initialUpdatedAt || "");
+        if (changed) {
+          const updated = await loadWorkspaceProject(targetPath, false, {
+            silent: true,
+            backgroundRefresh: false,
+          });
+          if (updated && workspaceState.activeSlug === slug) {
+            setProjectStatus(`${label} updated`, "ok");
+            announce(`Background refresh updated ${label}`);
+          }
+        } else {
+          setProjectStatus(`${label} ready`, "ok");
+        }
+      } catch (_err) {
+        setProjectStatus(`${label} (cached)`, "ok");
+      }
+    }, 1500);
+  }
+
+  async function refreshWorkspaceProjects(forceScan) {
     try {
-      const resp = await fetch("/api/projects", { headers: { Accept: "application/json" } });
+      const endpoint = forceScan ? "/api/projects?refresh=1" : "/api/projects";
+      const resp = await fetch(endpoint, { headers: { Accept: "application/json" } });
       if (!resp.ok) return false;
       const data = await resp.json();
       if (!data || !Array.isArray(data.projects)) return false;
       workspaceState.projects = data.projects.slice();
       workspaceState.workspaceRoots = Array.isArray(data.workspace_roots) ? data.workspace_roots.slice() : [];
       renderProjectSelect();
+      if (data.refreshing === true) {
+        pollWorkspaceRefresh(0);
+      }
       return true;
     } catch (_err) {
       return false;
@@ -2788,25 +2883,38 @@
     }
   }
 
-  async function loadWorkspaceProject(repoPath, forceRebuild) {
+  async function loadWorkspaceProject(repoPath, forceRebuild, options) {
     const targetPath = String(repoPath || "").trim();
     if (!targetPath) return false;
+    const opts = options && typeof options === "object" ? options : {};
+    const silent = Boolean(opts.silent);
+    const backgroundRefresh = opts.backgroundRefresh !== false;
+
     const matchedProj = workspaceState.projects.find((p) => p.repo_path === targetPath);
+    const isCachedFastPath = !forceRebuild && Boolean(matchedProj && matchedProj.status === "cached");
     const displayLabel = matchedProj && matchedProj.repo_name
       ? String(matchedProj.repo_name)
       : targetPath.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || targetPath;
     const isRemote = /^(?:https?|ssh):\/\//i.test(targetPath) || /^[^\s@]+@[^\s:]+:/.test(targetPath);
-    setProjectControlsBusy(true);
-    setProjectStatus(forceRebuild ? "Rebuilding..." : (isRemote ? "Cloning..." : "Loading..."), "loading");
-    showLoadingOverlay(
-      forceRebuild
-        ? `Rebuilding ${displayLabel}...`
-        : (isRemote ? `Cloning & analyzing ${displayLabel}...` : `Analyzing ${displayLabel}...`),
-      isRemote
-        ? "Checking remote refs via ls-remote, using a self-cleaning ephemeral bare clone (or GitHub API fallback), and building the 5-axis Atlas."
-        : "Walking Git branches, parsing AST snapshots, and computing 5-axis metrics. First load caches automatically."
-    );
-    announce(forceRebuild ? `Rebuilding ${targetPath}` : `Loading ${targetPath}`);
+
+    if (!silent) {
+      clearProjectPollTimer();
+      setProjectControlsBusy(true);
+      if (isCachedFastPath) {
+        setProjectStatus("Loading cached...", "loading");
+      } else {
+        setProjectStatus(forceRebuild ? "Rebuilding..." : (isRemote ? "Cloning..." : "Loading..."), "loading");
+        showLoadingOverlay(
+          forceRebuild
+            ? `Rebuilding ${displayLabel}...`
+            : (isRemote ? `Cloning & analyzing ${displayLabel}...` : `Analyzing ${displayLabel}...`),
+          isRemote
+            ? "Checking remote refs via ls-remote, using a self-cleaning ephemeral bare clone (or GitHub API fallback), and building the 5-axis Atlas."
+            : "Walking Git branches, parsing AST snapshots, and computing 5-axis metrics. First load caches automatically."
+        );
+      }
+      announce(forceRebuild ? `Rebuilding ${targetPath}` : `Loading ${targetPath}`);
+    }
 
     try {
       const resp = await fetch("/api/projects/load", {
@@ -2818,6 +2926,7 @@
         body: JSON.stringify({
           repo_path: targetPath,
           force_rebuild: Boolean(forceRebuild),
+          background_refresh: backgroundRefresh,
         }),
       });
       let body = null;
@@ -2828,8 +2937,10 @@
       }
       if (!resp.ok || !body) {
         const errMsg = (body && body.error) ? String(body.error) : `Load failed (HTTP ${resp.status})`;
-        setProjectStatus(errMsg, "error");
-        announce(errMsg);
+        if (!silent) {
+          setProjectStatus(errMsg, "error");
+          announce(errMsg);
+        }
         return false;
       }
 
@@ -2851,17 +2962,33 @@
       renderProjectSelect();
       hydratePayload(nextPayload);
       const label = String(nextPayload.repo_name || workspaceState.activeSlug || targetPath);
-      setProjectStatus(`${label} ready`, "ok");
-      announce(`Loaded project ${label}`);
+      if (body.refreshing === true && workspaceState.activeSlug) {
+        setProjectStatus("Updating in background...", "loading");
+        pollProjectRefreshStatus(
+          workspaceState.activeSlug,
+          targetPath,
+          label,
+          meta ? meta.branch_tips_fingerprint : "",
+          meta ? meta.updated_at : "",
+          0
+        );
+      } else if (!silent) {
+        setProjectStatus(`${label} ready`, "ok");
+      }
+      if (!silent) announce(`Loaded project ${label}`);
       return true;
     } catch (err) {
       const msg = err && err.message ? String(err.message) : "Network error loading repository";
-      setProjectStatus(msg, "error");
-      announce(msg);
+      if (!silent) {
+        setProjectStatus(msg, "error");
+        announce(msg);
+      }
       return false;
     } finally {
-      hideLoadingOverlay();
-      setProjectControlsBusy(false);
+      if (!silent) {
+        hideLoadingOverlay();
+        setProjectControlsBusy(false);
+      }
     }
   }
 
@@ -2943,7 +3070,7 @@
     }
     if (rescanBtn) {
       rescanBtn.addEventListener("click", () => {
-        void refreshWorkspaceProjects();
+        void refreshWorkspaceProjects(true);
       });
     }
     if (repSearch) {
@@ -3110,9 +3237,19 @@
 
     // Auto-load default repository when the server shell starts with an empty payload.
     if (commits.length === 0 && matchingInitial && matchingInitial.repo_path) {
+      if (matchingInitial.status === "cached") {
+        hideLoadingOverlay();
+      }
       await loadWorkspaceProject(matchingInitial.repo_path, false);
     } else {
       hideLoadingOverlay();
+    }
+
+    if (data.refreshing === true) {
+      if (!workspaceState.loading && !workspaceState.projectPollTimer) {
+        setProjectStatus("Scanning for new repos...", "loading");
+      }
+      pollWorkspaceRefresh(0);
     }
   }
 

@@ -110,12 +110,20 @@ def test_workspace_server_routes_headers_and_clean_repo(
             urllib.request.urlopen(f"{base_url}{bad_path}")
         assert exc_info.value.code in (400, 404)
 
-    # Initial project listing includes discovered repo and tracked workspace roots.
+    # Initial project listing includes discovered repo, tracked roots, and refreshing flag.
     with urllib.request.urlopen(f"{base_url}/api/projects") as resp:
         listing = json.loads(resp.read().decode("utf-8"))
         assert resp.status == 200
         assert len(listing["projects"]) == 1
         assert isinstance(listing["workspace_roots"], list)
+        assert isinstance(listing["refreshing"], bool)
+
+    # Explicit ?refresh=1 forces synchronous rescan.
+    with urllib.request.urlopen(f"{base_url}/api/projects?refresh=1") as resp:
+        forced_listing = json.loads(resp.read().decode("utf-8"))
+        assert resp.status == 200
+        assert len(forced_listing["projects"]) == 1
+        assert forced_listing["refreshing"] is False
 
     # Adding a second local workspace folder discovers its repos and returns 400 on invalid path.
     extra_ws = repo.parent.parent / f"{repo.parent.name}_extra"
@@ -150,18 +158,34 @@ def test_workspace_server_routes_headers_and_clean_repo(
 
     _, _, hit = _post_json(
         f"{base_url}/api/projects/load",
-        {"repo_path": str(repo)},
+        {"repo_path": str(repo), "background_refresh": False},
     )
     assert hit["cache_hit"] is True
+    assert hit["refreshing"] is False
 
     _, _, rebuilt = _post_json(
         f"{base_url}/api/projects/load",
         {"repo_path": str(repo), "force_rebuild": True},
     )
     assert rebuilt["cache_hit"] is False
+    assert rebuilt["refreshing"] is False
+
+    # Status endpoint returns background refresh state and validates slug grammar.
+    slug = miss["metadata"]["slug"]
+    with urllib.request.urlopen(f"{base_url}/api/projects/{slug}/status") as resp:
+        status_data = json.loads(resp.read().decode("utf-8"))
+        assert resp.status == 200
+        assert status_data["slug"] == slug
+        assert isinstance(status_data["refreshing"], bool)
+        assert "updated_at" in status_data
+        assert "branch_tips_fingerprint" in status_data
+        assert "error" in status_data
+
+    with pytest.raises(urllib.error.HTTPError) as exc_bad_slug:
+        urllib.request.urlopen(f"{base_url}/api/projects/UPPER/status")
+    assert exc_bad_slug.value.code == 400
 
     # Export writes offline HTML inside data_dir while keeping repo clean.
-    slug = miss["metadata"]["slug"]
     status_exp, _, exported = _post_json(f"{base_url}/api/projects/{slug}/export", {})
     assert status_exp == 200
     assert Path(exported["path"]).is_file()
