@@ -4208,3 +4208,248 @@ def test_wave22b_css_selectors() -> None:
     )
     for sel in required_selectors:
         assert sel in css, f"Missing required Wave 22b CSS selector: {sel}"
+
+
+def test_wave23a_template_persistence_lens_and_investigate_panes() -> None:
+    """Confirm Wave 23a template hooks for Persistence lens, N3, N4, and 23b placeholders."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    required_tokens = (
+        '<option value="persistence">Persistence</option>',
+        'data-mode="persistence"',
+        'data-mode="events"',
+        'data-mode="errors"',
+        'data-mode="concurrency"',
+        'id="inv-pane-persistence"',
+        'id="inv-pane-events"',
+        'id="inv-pane-errors"',
+        'id="inv-pane-concurrency"',
+        'id="persistence-security-banner"',
+        'id="persistence-summary-pills"',
+        'id="persistence-stores-table"',
+        'id="persistence-stores-tbody"',
+        'id="persistence-schema-diffs-table"',
+        'id="persistence-schema-diffs-tbody"',
+        'id="persistence-dynamic-table"',
+        'id="persistence-dynamic-tbody"',
+        'id="events-delivery-banner"',
+        'id="events-summary-pills"',
+        'id="events-flows-table"',
+        'id="events-flows-tbody"',
+        'id="events-dynamic-table"',
+        'id="events-dynamic-tbody"',
+        "zero persisted user data",
+        "Schema Diffs",
+        "Unresolved Dynamic Paths",
+        "Unresolved Dynamic Topics",
+        "Producers",
+        "Channel / Event (DTO)",
+        "Handlers",
+        "Cache Invalidation",
+        "Asymmetry",
+    )
+    for token in required_tokens:
+        assert token in html, f"Missing required Wave 23a template hook: {token}"
+
+
+def test_wave23a_js_contracts_and_zero_innerhtml() -> None:
+    """Verify Wave 23a JS helpers, lens hooks, banners, and strict safe DOM invariants."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "const PERSISTENCE_ROLE_META =",
+        "function classifyEntityPersistenceVisual(",
+        "function collectPersistenceMapSummary(",
+        "function collectEventsMapSummary(",
+        "function renderPersistencePane(",
+        "function renderEventsPane(",
+        'lens === "persistence"',
+        'next === "persistence"',
+        'next === "events"',
+        "persistence_map",
+        "events_map",
+        "persistence_role",
+        "undeclared",
+        "external repositor",
+        "zero persisted user data",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 23a JS token: {token}"
+
+    assert "innerHTML" not in js
+    assert "eval(" not in js
+    assert "new Function" not in js
+
+
+def test_wave23a_js_persistence_visual_and_summaries_unit() -> None:
+    """Execute Wave 23a pure helpers via Node.js for exact contract and role rollup checks."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    meta_match = re.search(
+        r"const PERSISTENCE_ROLE_META = \{.*?\n  \};",
+        js,
+        re.DOTALL,
+    )
+    vis_match = re.search(
+        r"function classifyEntityPersistenceVisual\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    pers_match = re.search(
+        r"function collectPersistenceMapSummary\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    ev_match = re.search(
+        r"function collectEventsMapSummary\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert meta_match is not None, "PERSISTENCE_ROLE_META not found in atlas.js"
+    assert vis_match is not None, "classifyEntityPersistenceVisual not found in atlas.js"
+    assert pers_match is not None, "collectPersistenceMapSummary not found in atlas.js"
+    assert ev_match is not None, "collectEventsMapSummary not found in atlas.js"
+
+    script = (
+        meta_match.group(0)
+        + "\n"
+        + vis_match.group(0)
+        + "\n"
+        + pers_match.group(0)
+        + "\n"
+        + ev_match.group(0)
+        + """
+const assert = require("assert");
+
+const rw = classifyEntityPersistenceVisual({ persistence_role: "read_write" }, "module", null);
+assert.strictEqual(rw.role, "read_write");
+assert.strictEqual(rw.shortLabel, "Read+Write");
+assert.ok(rw.icon && rw.icon.length > 0);
+
+const writer = classifyEntityPersistenceVisual({ persistence_role: "writer" }, "module", null);
+assert.strictEqual(writer.role, "writer");
+assert.strictEqual(writer.shortLabel, "Writer");
+
+const reader = classifyEntityPersistenceVisual({ persistence_role: "reader" }, "module", null);
+assert.strictEqual(reader.role, "reader");
+assert.strictEqual(reader.shortLabel, "Reader");
+
+const none = classifyEntityPersistenceVisual({ persistence_role: "none" }, "module", null);
+assert.strictEqual(none.role, "none");
+assert.strictEqual(none.shortLabel, "None");
+
+const ctxRollup = classifyEntityPersistenceVisual(
+  { id: "billing" },
+  "context",
+  {
+    modules: [
+      { context: "billing", persistence_role: "reader" },
+      { context: "billing", persistence_role: "writer" },
+    ],
+  }
+);
+assert.strictEqual(ctxRollup.role, "read_write");
+
+const emptyPers = collectPersistenceMapSummary(null);
+assert.strictEqual(emptyPers.available, false);
+assert.deepStrictEqual(emptyPers.stores, []);
+assert.deepStrictEqual(emptyPers.unresolvedDynamic, []);
+assert.deepStrictEqual(emptyPers.schemaDiffs, []);
+assert.strictEqual(emptyPers.summary.total_stores, 0);
+assert.ok(emptyPers.securityNotice.toLowerCase().includes("zero persisted user data"));
+
+const fullPers = collectPersistenceMapSummary({
+  persistence_map: {
+    stores: [
+      { id: "s1", name: "sessions", kind: "cache", asymmetry: "write_only", cache_invalidation_declared: false },
+      { id: "s2", name: "users", kind: "table", asymmetry: "balanced", cache_invalidation_declared: true },
+    ],
+    unresolved_dynamic: [{ file: "a.py", line: 10, expression: "tbl_name" }],
+    schema_diffs: [{ store_id: "s2", store_name: "users", added_fields: ["email"], removed_fields: [], changed_fields: [] }],
+    summary: {
+      total_stores: 2,
+      balanced_count: 1,
+      write_only_count: 1,
+      read_only_count: 0,
+      schema_mismatch_count: 0,
+      caches_without_invalidation: 1,
+      unresolved_dynamic_count: 1,
+      schema_diff_count: 1,
+    },
+    security_notice: "Static AST only. Zero persisted user data read.",
+  },
+});
+assert.strictEqual(fullPers.available, true);
+assert.strictEqual(fullPers.stores.length, 2);
+assert.strictEqual(fullPers.summary.write_only_count, 1);
+assert.strictEqual(fullPers.summary.caches_without_invalidation, 1);
+assert.strictEqual(fullPers.summary.schema_diff_count, 1);
+
+const emptyEv = collectEventsMapSummary(null);
+assert.strictEqual(emptyEv.available, false);
+assert.deepStrictEqual(emptyEv.events, []);
+assert.deepStrictEqual(emptyEv.unresolvedDynamic, []);
+assert.strictEqual(emptyEv.summary.total_events, 0);
+assert.ok(emptyEv.deliveryNotice.toLowerCase().includes("undeclared"));
+
+const fullEv = collectEventsMapSummary({
+  events_map: {
+    events: [
+      { channel: "order.created", orphan_state: "producer_only", delivery_guarantee: "undeclared" },
+      { channel: "user.updated", orphan_state: "paired", delivery_guarantee: "undeclared" },
+    ],
+    unresolved_dynamic: [{ file: "bus.py", line: 9, expression: "topic" }],
+    summary: {
+      total_events: 2,
+      paired_count: 1,
+      producer_only_count: 1,
+      handler_only_count: 0,
+      undeclared_delivery_count: 2,
+      unresolved_dynamic_count: 1,
+    },
+    delivery_notice: "Delivery guarantees are undeclared unless specified.",
+  },
+});
+assert.strictEqual(fullEv.available, true);
+assert.strictEqual(fullEv.events.length, 2);
+assert.strictEqual(fullEv.summary.producer_only_count, 1);
+assert.strictEqual(fullEv.summary.undeclared_delivery_count, 2);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave23a_css_selectors() -> None:
+    """Verify Wave 23a CSS selectors for Persistence lens, N3 pane, N4 pane, and placeholders."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".persistence-security-banner",
+        ".persistence-summary-pills",
+        ".persistence-table-wrap",
+        ".persistence-role-badge",
+        ".persistence-role-read-write",
+        ".persistence-role-writer",
+        ".persistence-role-reader",
+        ".persistence-role-none",
+        ".persistence-asymmetry-badge",
+        ".persistence-cache-badge",
+        ".events-delivery-banner",
+        ".events-summary-pills",
+        ".events-table-wrap",
+        ".events-orphan-badge",
+        ".events-delivery-badge",
+        ".events-flow-cell",
+        ".inv-placeholder-card",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 23a CSS selector: {sel}"
