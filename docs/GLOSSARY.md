@@ -168,4 +168,25 @@ _Avoid_: Hardcoded per-view key, unlabeled color ramp
 The explicit file-count denominator convention (`populated / total files`) disclosing how many files contain parsed symbols or executable content versus empty or stub placeholders, surfaced wherever coverage or context completeness counts appear.
 _Avoid_: Unqualified file count, hidden stub exclusion
 
+**Deterministic Collection**:
+The Atlas invariant requiring every displayed description, entry point, import evidence, cycle, and metric to originate strictly from repository ASTs, structured docstrings, Git history, or explicit configuration, with zero free inference and explicit absence markers (`doc_status: "undeclared"`, `"broken"`) when expected declarations are missing or invalid.
+_Avoid_: Name-based guessing, inferred summary, LLM fallback description
+
+**Import Evidence**:
+An immutable `atl.contracts.ast_types.ImportEvidence` record `(target_module, symbols, lineno, kind, resolution)` emitted by Language Extractors and attached to synthesized `context_deps` and `module_deps` edges with exact 1-based line numbers and imported symbol names.
+_Avoid_: Unweighted edge, anonymous import string
+
+**Vertical Traceability**:
+The recursive drill-down property allowing any high-level Z0 context dependency, Z1 module dependency, or DSM cell to decompose deterministically into weighted concrete `ImportEvidence` records pointing to exact `file:line` locations and imported symbols.
+_Avoid_: Opaque aggregate arrow, line-less edge
+
+**Union Blast Radius**:
+The multi-select impact computation activated via `Ctrl+click` / `Cmd+click` that computes exact set union across selected nodes' upstream dependents and downstream dependencies, explicitly reporting shared node counts, bidirectional `"both"` memberships, and cycles involving selected nodes.
+_Avoid_: Additive node count, single-focus-only highlight
+
+**Dependency Cycle (SCC)**:
+A strongly connected component of two or more contexts or modules (computed deterministically via Tarjan's algorithm in `atl.atlas_synthesis.domain.graph_builder`) emitted under `edges["cycles"]` so Blueprint Graph and DSM Matrix can highlight circular coupling via redundant non-color visual channels and `"Cycles only"` filtering.
+_Avoid_: Unclassified loop, color-only cycle warning
+
+
 
