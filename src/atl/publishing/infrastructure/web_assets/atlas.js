@@ -12837,11 +12837,13 @@
     }
 
     // Filter, sort, and render Declared Public Surface Inventory Table.
-    const rawEntries = targetSurface && Array.isArray(targetSurface.entries) ? targetSurface.entries : [];
+    const rawEntries = targetSurface && Array.isArray(targetSurface.symbols)
+      ? targetSurface.symbols
+      : (targetSurface && Array.isArray(targetSurface.entries) ? targetSurface.entries : []);
     const filteredEntries = rawEntries.filter((item) => {
       if (!item || typeof item !== "object") return false;
       const kind = String(item.kind || "export");
-      if (filterKey === "cli" && !isCliEntry(kind)) return false;
+      if (filterKey === "cli" && !isCliEntry(kind, item.export_source)) return false;
       if (filterKey === "dto_enum" && !isDtoEnumEntry(kind)) return false;
       if (filterKey === "potentially_incompatible" || filterKey === "additive") return false;
       if (q) {
@@ -12881,10 +12883,13 @@
         const file = String(item.file || item.path || "");
         const line = Number(item.line || item.lineno || 0);
         const loc = file ? (line > 0 ? `${file}:${line}` : file) : "";
+        const enumList = Array.isArray(item.enum_members)
+          ? item.enum_members
+          : (Array.isArray(item.members) ? item.members : []);
         const fieldsSummary = Array.isArray(item.fields) && item.fields.length
           ? item.fields.map((f) => `${f.name}: ${f.annotation || "Any"}`).join(", ")
-          : (Array.isArray(item.members) && item.members.length
-            ? item.members.map((m) => `${m.name}=${String(m.value)}`).join(", ")
+          : (enumList.length
+            ? enumList.map((m) => `${m.name}=${String(m.value)}`).join(", ")
             : "");
         const sigText = String(item.signature || fieldsSummary || "—");
         invTbody.appendChild(el("tr", {},
