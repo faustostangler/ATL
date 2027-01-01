@@ -90,6 +90,56 @@
     return s.length > max ? s.slice(0, max - 1) + "…" : s;
   }
 
+  function formatHumanDate(isoDate, fileTs) {
+    const iso = typeof isoDate === "string" ? isoDate.trim() : "";
+    if (iso) {
+      const match = iso.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]00:?00)?/i);
+      if (match) {
+        return match[3] ? `${match[1]} ${match[2]} UTC` : `${match[1]} ${match[2]}`;
+      }
+      const parsed = Date.parse(iso);
+      if (Number.isFinite(parsed)) {
+        const dt = new Date(parsed);
+        const pad = (n) => String(n).padStart(2, "0");
+        return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())} ${pad(dt.getUTCHours())}:${pad(dt.getUTCMinutes())} UTC`;
+      }
+    }
+    const rawNum = typeof fileTs === "number" ? fileTs : (typeof fileTs === "string" && /^\d+(?:\.\d+)?$/.test(fileTs.trim()) ? Number(fileTs.trim()) : NaN);
+    if (Number.isFinite(rawNum) && rawNum > 0) {
+      const ms = rawNum < 1e12 ? rawNum * 1000 : rawNum;
+      const dt = new Date(ms);
+      if (Number.isFinite(dt.getTime())) {
+        const pad = (n) => String(n).padStart(2, "0");
+        return `${dt.getUTCFullYear()}-${pad(dt.getUTCMonth() + 1)}-${pad(dt.getUTCDate())} ${pad(dt.getUTCHours())}:${pad(dt.getUTCMinutes())} UTC`;
+      }
+    }
+    return "";
+  }
+
+  function getCommitChurnState(commit) {
+    let maxModChurn = 0;
+    let maxCtxChurn = 0;
+    for (const mod of (commit && commit.modules) || []) {
+      const val = Number(mod.churn || 0);
+      if (val > maxModChurn) maxModChurn = val;
+    }
+    for (const ctx of (commit && commit.contexts) || []) {
+      const val = Number(ctx.churn || 0);
+      if (val > maxCtxChurn) maxCtxChurn = val;
+    }
+    const maxChurn = Math.max(maxModChurn, maxCtxChurn);
+    const available = maxChurn > 0;
+    let reason = "";
+    if (!available) {
+      if ((commits || []).length <= 1) {
+        reason = "Churn unavailable: repository snapshot has only 1 commit (no multi-commit modification history yet).";
+      } else {
+        reason = "Churn unavailable: commit file-change history was not indexed for this snapshot (e.g. shallow/API fallback or pre-Wave-15 cache). Click Rebuild to recompute churn.";
+      }
+    }
+    return { available, maxChurn, reason };
+  }
+
   // ── Load embedded payload (mutable for live workspace switching) ────────────
   const dataNode = document.getElementById("atlas-data");
   let initialPayload = { repo_name: "ATL", brand_mark: "ATL", root_pkg: "", repo_root: "", commits: [], lineage: {} };
@@ -118,6 +168,7 @@
     loading: false,
     projectPollTimer: null,
     workspacePollTimer: null,
+    lastLoadMeta: null,
   };
 
   function normalizeBranchesForPayload(rawPayload, commitList) {
@@ -404,6 +455,8 @@
       return PALETTE.slate;
     }
     if (lens === "hotspots") {
+      const churnState = getCommitChurnState(commit);
+      if (!churnState.available) return PALETTE.slate;
       const mods = (commit && commit.modules) || [];
       let maxHeat = 1;
       for (const m of mods) maxHeat = Math.max(maxHeat, (m.churn || 0) * (m.complexity_max || 1));
@@ -703,6 +756,7 @@
     populateBranchSelect();
     syncSliderBounds();
     populateDiffPickers();
+    renderSnapshotAgeBadge(workspaceState.lastLoadMeta, payload);
     renderAll();
   }
 
@@ -1062,8 +1116,58 @@
   }
 
   // ── Master Render Dispatcher ────────────────────────────────────────────────
+  function renderSnapshotAgeBadge(meta, currentPayload) {
+    const pill = document.getElementById("snapshot-age-pill");
+    if (!pill) return;
+    const ts = (meta && meta.updated_at) || (currentPayload && currentPayload.generated_at) || "";
+    const shortSha = String((currentPayload && currentPayload.head_sha) || "").slice(0, 7);
+    if (!ts) {
+      pill.textContent = "";
+      pill.title = "";
+      pill.hidden = true;
+      return;
+    }
+    const formatted = formatHumanDate(ts, 0) || String(ts);
+    const prefix = meta && meta.cache_hit === false ? "Built" : "Cached";
+    pill.textContent = shortSha ? `${prefix} ${formatted} · ${shortSha}` : `${prefix} ${formatted}`;
+    pill.title = `${ts} — Click Rebuild to re-analyze from Git`;
+    pill.hidden = false;
+  }
+
+  function renderLensNoticeBanner() {
+    const banner = document.getElementById("lens-notice-banner");
+    if (!banner) return;
+    clear(banner);
+    banner.classList.remove("is-warning", "is-info");
+    if (state.lens !== "hotspots") {
+      banner.hidden = true;
+      return;
+    }
+    const churnState = getCommitChurnState(getActiveCommit());
+    if (!churnState.available) {
+      banner.classList.add("is-warning");
+      banner.appendChild(el("span", { text: `⚠ ${churnState.reason}` }));
+      if (workspaceState.serverMode && workspaceState.activeRepoPath) {
+        banner.appendChild(el("button", {
+          type: "button",
+          className: "btn btn-sm",
+          text: "Rebuild",
+          onClick: () => { void loadWorkspaceProject(workspaceState.activeRepoPath, true); },
+        }));
+      }
+      banner.hidden = false;
+      return;
+    }
+    banner.classList.add("is-info");
+    banner.appendChild(el("span", {
+      text: "Hotspots: Churn (distinct reachable commits touching module up to selected commit) × Max CC",
+    }));
+    banner.hidden = false;
+  }
+
   function renderAll() {
     renderTimeBar();
+    renderLensNoticeBanner();
     if (state.lens === "adr") populateAdrSelect();
     renderActivePanel();
     renderInspector();
@@ -1093,7 +1197,9 @@
       return;
     }
     document.getElementById("commit-index-badge").textContent = `${state.branchPos + 1} / ${indices.length}`;
-    document.getElementById("commit-ts").textContent = c.file_ts || c.iso_date || "";
+    const tsEl = document.getElementById("commit-ts");
+    tsEl.textContent = formatHumanDate(c.iso_date, c.file_ts);
+    tsEl.title = c.iso_date || "";
     document.getElementById("commit-sha").textContent = c.short_sha || (c.sha || "").slice(0, 7);
     document.getElementById("commit-subject").textContent = c.subject || "";
 
@@ -1953,31 +2059,52 @@
 
   function renderHotspotScatter() {
     const svg = document.getElementById("hotspot-svg");
+    const emptyEl = document.getElementById("hotspot-empty");
     clear(svg);
+    if (emptyEl) clear(emptyEl);
     const commit = getActiveCommit();
     if (!commit || !d3Lib) return;
+    const churnState = getCommitChurnState(commit);
+    if (!churnState.available) {
+      svg.hidden = true;
+      if (emptyEl) {
+        emptyEl.appendChild(el("p", { className: "hotspot-empty-msg", text: churnState.reason }));
+        if (workspaceState.serverMode && workspaceState.activeRepoPath) {
+          emptyEl.appendChild(el("button", {
+            type: "button",
+            className: "btn btn-sm",
+            text: "Rebuild Index",
+            onClick: () => { void loadWorkspaceProject(workspaceState.activeRepoPath, true); },
+          }));
+        }
+        emptyEl.hidden = false;
+      }
+      return;
+    }
+    svg.hidden = false;
+    if (emptyEl) emptyEl.hidden = true;
+
     const mods = (commit.modules || []).filter((mod) => mod.is_populated);
     const W = 560;
     const H = 250;
-    const m = { top: 28, right: 32, bottom: 36, left: 46 };
+    const m = { top: 28, right: 32, bottom: 38, left: 54 };
     const pw = W - m.left - m.right;
     const ph = H - m.top - m.bottom;
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
 
-    const maxChurn = Math.max(1, d3Lib.max(mods, (d) => d.churn || 1) || 1);
+    const maxChurn = Math.max(1, d3Lib.max(mods, (d) => d.churn || 0) || 1);
     const maxCC = Math.max(1, d3Lib.max(mods, (d) => d.complexity_max || 1) || 1);
     const maxLoc = Math.max(1, d3Lib.max(mods, (d) => d.loc || 1) || 1);
-    const padX = Math.max(0.5, maxChurn * 0.18);
     const padY = Math.max(0.5, maxCC * 0.18);
-    const x = d3Lib.scaleLinear().domain([0, maxChurn + padX]).range([0, pw]);
+    const x = d3Lib.scaleLinear().domain([0, Math.max(2, Math.ceil(maxChurn * 1.15))]).range([0, pw]);
     const y = d3Lib.scaleLinear().domain([0, maxCC + padY]).range([ph, 0]);
     const rScale = d3Lib.scaleSqrt().domain([0, maxLoc]).range([5, 20]);
 
     const g = d3Lib.select(svg).append("g").attr("transform", `translate(${m.left},${m.top})`);
-    g.append("g").attr("transform", `translate(0,${ph})`).call(d3Lib.axisBottom(x).ticks(5)).selectAll("text").attr("font-size", 10);
+    g.append("g").attr("transform", `translate(0,${ph})`).call(d3Lib.axisBottom(x).ticks(Math.min(maxChurn, 6)).tickFormat(d3Lib.format("d"))).selectAll("text").attr("font-size", 10);
     g.append("g").call(d3Lib.axisLeft(y).ticks(5)).selectAll("text").attr("font-size", 10);
-    g.append("text").attr("x", pw / 2).attr("y", ph + 28).attr("text-anchor", "middle").attr("font-size", 10.5).attr("fill", "#475569").text("Churn (commits)");
-    g.append("text").attr("transform", `translate(-32,${ph / 2}) rotate(-90)`).attr("text-anchor", "middle").attr("font-size", 10.5).attr("fill", "#475569").text("Max CC");
+    g.append("text").attr("x", pw / 2).attr("y", ph + 30).attr("text-anchor", "middle").attr("font-size", 10.5).attr("fill", "#475569").text("Churn (distinct reachable commits)");
+    g.append("text").attr("transform", `translate(-40,${ph / 2}) rotate(-90)`).attr("text-anchor", "middle").attr("font-size", 10.5).attr("fill", "#475569").text("Max CC");
 
     g.selectAll("circle").data(mods).join("circle")
       .attr("cx", (d) => x(d.churn || 0))
@@ -1989,7 +2116,7 @@
       .attr("opacity", 0.88)
       .style("cursor", "pointer")
       .on("click", (_ev, d) => selectEntity({ kind: "module", id: d.id, name: d.short_name || d.module_name, module: d.id, context: d.context, data: d }))
-      .append("title").text((d) => `${d.module_name}: churn ${d.churn || 0}, max CC ${d.complexity_max || 0}, ${d.loc || 0} LOC`);
+      .append("title").text((d) => `${d.module_name}: churn ${d.churn || 0} commits, max CC ${d.complexity_max || 0}, ${d.loc || 0} LOC`);
   }
 
   function renderLineageTable() {
@@ -2016,14 +2143,16 @@
       if (q && !`${item.module} ${item.kind} ${item.symbol} ${summaryText}`.toLowerCase().includes(q)) continue;
 
       const badgeCls = st === "removed" ? "pill-rose" : "pill-green";
+      const firstDate = formatHumanDate(firstEv.iso_date, firstEv.ts);
+      const lastDate = formatHumanDate(lastEv.iso_date, lastEv.ts);
       shown += 1;
       tbody.appendChild(el("tr", { onClick: () => jumpToLineageItem(item, lastEv.index) },
         el("td", { className: "mono", text: item.module || "" }),
         el("td", {}, el("span", { className: "pill pill-slate", text: item.kind || "" })),
         el("td", { className: "mono", text: item.symbol || "" }),
         el("td", {}, el("span", { className: `pill ${badgeCls}`, text: st })),
-        el("td", { className: "mono", text: firstEv.sha ? String(firstEv.sha).slice(0, 7) : "" }),
-        el("td", { className: "mono", text: lastEv.sha ? String(lastEv.sha).slice(0, 7) : "" }),
+        el("td", { className: "mono", title: firstDate || null, text: firstEv.sha ? String(firstEv.sha).slice(0, 7) : "" }),
+        el("td", { className: "mono", title: lastDate || null, text: lastEv.sha ? String(lastEv.sha).slice(0, 7) : "" }),
         el("td", { text: trunc(summaryText, 60) })
       ));
     }
@@ -2099,9 +2228,12 @@
     const actions = el("div", { className: "insp-actions" },
       el("button", {
         type: "button",
-        className: `btn btn-sm${state.blastRadius ? " btn-active" : ""}`,
+        className: `btn btn-sm${state.blastRadius ? " btn-active btn-blast-active" : ""}`,
+        "data-blast-toggle": "true",
         "aria-pressed": String(state.blastRadius),
-        text: `Blast Radius (↑${blast.up} / ↓${blast.down})`,
+        text: state.blastRadius
+          ? `● Blast Radius ON (↑${blast.up} / ↓${blast.down})`
+          : `Blast Radius (↑${blast.up} / ↓${blast.down})`,
         onClick: () => {
           state.blastRadius = !state.blastRadius;
           renderInspector();
@@ -2131,7 +2263,22 @@
     if (data.loc !== undefined) metricPills.push(el("span", { className: "pill pill-slate", text: `LOC ${data.loc}` }));
     if (data.complexity !== undefined) metricPills.push(el("span", { className: "pill pill-blue", text: `CC ${data.complexity}` }));
     if (data.complexity_max !== undefined) metricPills.push(el("span", { className: "pill pill-blue", text: `Max CC ${data.complexity_max}` }));
-    if (data.churn !== undefined) metricPills.push(el("span", { className: "pill pill-amber", text: `Churn ${data.churn}` }));
+    const churnState = getCommitChurnState(commit);
+    if (data.churn !== undefined) {
+      if (!churnState.available) {
+        metricPills.push(el("span", {
+          className: "pill pill-slate",
+          title: churnState.reason,
+          text: "Churn N/A",
+        }));
+      } else {
+        metricPills.push(el("span", {
+          className: "pill pill-amber",
+          title: "Distinct reachable commits touching this entity up to the selected snapshot",
+          text: `Churn ${data.churn}`,
+        }));
+      }
+    }
     if (data.docstring_coverage !== undefined) metricPills.push(el("span", { className: "pill pill-purple", text: `Doc ${Math.round(data.docstring_coverage * 100)}%` }));
     if (Array.isArray(data.mapped_tests)) metricPills.push(el("span", { className: "pill pill-green", text: `Tests ${data.mapped_tests.length}` }));
     if (metricPills.length) body.appendChild(el("div", { className: "insp-section" }, el("h4", { className: "insp-section-title", text: "Metrics" }), el("div", { className: "pill-list" }, metricPills)));
@@ -2446,7 +2593,7 @@
       svgEl("rect", { width: w, height: headerH, fill: "#ffffff" }),
       svgEl("line", { x1: 0, y1: headerH, x2: w, y2: headerH, stroke: "#cbd5e1", "stroke-width": 1 }),
       svgEl("text", { x: 20, y: 26, "font-family": "sans-serif", "font-size": 16, "font-weight": 700, fill: "#0f172a" }, `${payload.repo_name || "ATL"} Code Atlas`),
-      svgEl("text", { x: 20, y: 44, "font-family": "monospace", "font-size": 11, fill: "#475569" }, trunc(c ? `${c.file_ts || c.iso_date} · ${c.short_sha} · ${c.subject}` : "", 120)),
+      svgEl("text", { x: 20, y: 44, "font-family": "monospace", "font-size": 11, fill: "#475569" }, trunc(c ? `${formatHumanDate(c.iso_date, c.file_ts)} · ${c.short_sha} · ${c.subject}` : "", 120)),
       clone
     );
     return { svg: new XMLSerializer().serializeToString(wrapper), w, h: totalH };
@@ -2461,7 +2608,7 @@
         svgEl("rect", { width: 1400, height: 900, fill: "#f8fafc" }),
         svgEl("rect", { width: 1400, height: 56, fill: "#ffffff" }),
         svgEl("text", { x: 20, y: 26, "font-family": "sans-serif", "font-size": 16, "font-weight": 700, fill: "#0f172a" }, `${payload.repo_name || "ATL"} Code Atlas`),
-        svgEl("text", { x: 20, y: 44, "font-family": "monospace", "font-size": 11, fill: "#475569" }, trunc(c ? `${c.file_ts || c.iso_date} · ${c.short_sha} · ${c.subject}` : "", 120)),
+        svgEl("text", { x: 20, y: 44, "font-family": "monospace", "font-size": 11, fill: "#475569" }, trunc(c ? `${formatHumanDate(c.iso_date, c.file_ts)} · ${c.short_sha} · ${c.subject}` : "", 120)),
         svgEl("image", { href: dataUrl, x: 0, y: 56, width: 1400, height: 844, preserveAspectRatio: "xMidYMid meet" })
       );
       downloadBlob(new Blob([new XMLSerializer().serializeToString(wrapper)], { type: "image/svg+xml;charset=utf-8" }), `${String(payload.repo_name || "atl").toLowerCase().replace(/[^a-z0-9_-]+/g, "-")}-code-atlas.svg`);
@@ -2495,7 +2642,7 @@
         const c = getActiveCommit();
         ctx.fillStyle = "#475569";
         ctx.font = "20px monospace";
-        ctx.fillText(trunc(c ? `${c.file_ts || c.iso_date} · ${c.short_sha} · ${c.subject}` : "", 110), 36, 76);
+        ctx.fillText(trunc(c ? `${formatHumanDate(c.iso_date, c.file_ts)} · ${c.short_sha} · ${c.subject}` : "", 110), 36, 76);
         ctx.drawImage(img, 0, headerH);
         canvas.toBlob((blob) => { if (blob) downloadBlob(blob, `${String(payload.repo_name || "atl").toLowerCase().replace(/[^a-z0-9_-]+/g, "-")}-code-atlas-2x.png`); }, "image/png");
         announce("Exported 2x PNG diagram.");
@@ -2959,8 +3106,14 @@
         }
       }
 
+      const metaForBadge = meta && typeof meta === "object"
+        ? Object.assign({}, meta, typeof body.cache_hit === "boolean" ? { cache_hit: body.cache_hit } : {})
+        : (typeof body.cache_hit === "boolean" ? { cache_hit: body.cache_hit } : null);
+      workspaceState.lastLoadMeta = metaForBadge;
+
       renderProjectSelect();
       hydratePayload(nextPayload);
+      renderSnapshotAgeBadge(metaForBadge, nextPayload);
       const label = String(nextPayload.repo_name || workspaceState.activeSlug || targetPath);
       if (body.refreshing === true && workspaceState.activeSlug) {
         setProjectStatus("Updating in background...", "loading");
