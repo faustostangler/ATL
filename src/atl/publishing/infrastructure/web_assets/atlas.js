@@ -939,6 +939,16 @@
       shared: true,
     },
     concurrencySearchQuery: "",
+    ownershipPeriod: "all",
+    ownershipFilter: "all",
+    ownershipSearchQuery: "",
+    duplicationKindFilter: "all",
+    duplicationHideGenerated: false,
+    duplicationHideTest: false,
+    duplicationHideAdapter: false,
+    duplicationSelectedGroupId: "",
+    duplicationOccIdxA: 0,
+    duplicationOccIdxB: 1,
     querySpec: {
       entityKind: "module",
       combinator: "AND",
@@ -1966,6 +1976,29 @@
     },
   };
 
+  const OWNERSHIP_VISUAL_META = {
+    declared: {
+      icon: "[OWNED]",
+      label: "Declared Owner",
+      shortLabel: "Owned",
+      fill: "#ccfbf1",
+      stroke: "#0d9488",
+      text: "#134e4a",
+      borderStyle: "solid",
+      borderWidth: 2.0,
+    },
+    undeclared: {
+      icon: "[UNDECLARED]",
+      label: "Undeclared Owner",
+      shortLabel: "Undeclared",
+      fill: "#fef3c7",
+      stroke: "#d97706",
+      text: "#78350f",
+      borderStyle: "dashed",
+      borderWidth: 1.8,
+    },
+  };
+
   function classifyEntityErrorVisual(entity, kind, commit) {
     const obj = entity && typeof entity === "object" ? entity : {};
     let raiseCount = 0;
@@ -2155,6 +2188,157 @@
     };
   }
 
+  function classifyEntityOwnershipVisual(entity, kind, commit) {
+    const obj = entity && typeof entity === "object" ? entity : {};
+    let own = obj.ownership && typeof obj.ownership === "object" ? obj.ownership : null;
+
+    // Fallback to commit.ownership_map lookup when entity lacks inline ownership metadata.
+    if (!own && commit && commit.ownership_map && typeof commit.ownership_map === "object") {
+      const omap = commit.ownership_map;
+      if (kind === "context" && omap.by_context && typeof omap.by_context === "object") {
+        const key = String(obj.id || obj.context || "");
+        own = omap.by_context[key] || null;
+      } else if (omap.by_module && typeof omap.by_module === "object") {
+        const key = String(obj.module_name || obj.id || obj.module || "");
+        own = omap.by_module[key] || null;
+      }
+    }
+
+    const declaredOwners = own && Array.isArray(own.declared_owners) ? own.declared_owners : [];
+    const hasDeclared = Boolean((own && own.has_declared_owner) || declaredOwners.length > 0);
+    const meta = hasDeclared ? OWNERSHIP_VISUAL_META.declared : OWNERSHIP_VISUAL_META.undeclared;
+    return {
+      category: hasDeclared ? "declared" : "undeclared",
+      icon: meta.icon,
+      label: meta.label,
+      shortLabel: meta.shortLabel,
+      fill: meta.fill,
+      stroke: meta.stroke,
+      text: meta.text,
+      style: meta.borderStyle,
+      borderStyle: meta.borderStyle,
+      borderWidth: meta.borderWidth,
+    };
+  }
+
+  function formatAuthorshipWindowSummary(win) {
+    if (!win || typeof win !== "object") {
+      return {
+        label: "unknown period",
+        denominator: 0,
+        text: "No authorship data",
+        topText: "—",
+        authors: [],
+      };
+    }
+    const label = String(win.period_label || "all");
+    const denom = Number(win.denominator || 0);
+    const authors = Array.isArray(win.authors) ? win.authors : [];
+    if (denom <= 0 || !authors.length) {
+      return {
+        label,
+        denominator: denom,
+        text: `0 / ${denom} commits (${label})`,
+        topText: "—",
+        authors,
+      };
+    }
+    const top = authors[0];
+    const topAuthor = String(win.top_author || (top && top.author) || "unknown");
+    const topCommits = Number((top && top.commits) || 0);
+    const topPct = typeof win.top_share_pct === "number"
+      ? win.top_share_pct
+      : (top && typeof top.share_pct === "number" ? top.share_pct : Math.round((topCommits / denom) * 100));
+    return {
+      label,
+      denominator: denom,
+      text: `${topAuthor}: ${topCommits}/${denom} (${topPct}%) · ${label}`,
+      topText: `${topAuthor}: ${topCommits}/${denom} (${topPct}%)`,
+      authors,
+    };
+  }
+
+  function collectOwnershipMapSummary(commit) {
+    const om = commit && commit.ownership_map && typeof commit.ownership_map === "object"
+      ? commit.ownership_map
+      : null;
+    const byContext = om && om.by_context && typeof om.by_context === "object" ? om.by_context : {};
+    const byModule = om && om.by_module && typeof om.by_module === "object" ? om.by_module : {};
+    const packageMaintainers = om && Array.isArray(om.package_maintainers) ? om.package_maintainers : [];
+    const rawSum = om && om.summary && typeof om.summary === "object" ? om.summary : {};
+    const caveats = om && Array.isArray(om.caveats) ? om.caveats.map((c) => String(c)) : [];
+    const defaultCaveat = "Commit authorship is NOT declared ownership. Zero inference is made regarding competence, availability, or intent.";
+
+    return {
+      available: Boolean(om),
+      rulesVersion: om && om.rules_version ? String(om.rules_version) : "1.0.0",
+      codeownersFile: om && om.codeowners_file ? String(om.codeowners_file) : null,
+      codeownersRuleCount: Number((om && om.codeowners_rule_count) || 0),
+      packageMaintainers,
+      byContext,
+      byModule,
+      caveats: caveats.length ? caveats : [defaultCaveat],
+      caveat: caveats.length ? caveats[0] : defaultCaveat,
+      summary: {
+        total_contexts: Number(rawSum.total_contexts ?? Object.keys(byContext).length),
+        declared_contexts: Number(rawSum.declared_contexts ?? Object.values(byContext).filter((e) => e && e.has_declared_owner).length),
+        undeclared_contexts: Number(rawSum.undeclared_contexts ?? Object.values(byContext).filter((e) => !e || !e.has_declared_owner).length),
+        total_modules: Number(rawSum.total_modules ?? Object.keys(byModule).length),
+        declared_modules: Number(rawSum.declared_modules ?? Object.values(byModule).filter((e) => e && e.has_declared_owner).length),
+        undeclared_modules: Number(rawSum.undeclared_modules ?? Object.values(byModule).filter((e) => !e || !e.has_declared_owner).length),
+        distinct_commit_authors: Number(rawSum.distinct_commit_authors ?? 0),
+        bot_commit_count: Number(rawSum.bot_commit_count ?? 0),
+        squash_or_import_commit_count: Number(rawSum.squash_or_import_commit_count ?? 0),
+      },
+    };
+  }
+
+  function collectDuplicationMapSummary(commit) {
+    const dm = commit && commit.duplication_map && typeof commit.duplication_map === "object"
+      ? commit.duplication_map
+      : null;
+    const rawThresholds = dm && dm.thresholds && typeof dm.thresholds === "object" ? dm.thresholds : {};
+    const groups = dm && Array.isArray(dm.groups) ? dm.groups : [];
+    const normalizationRules = dm && Array.isArray(dm.normalization_rules) ? dm.normalization_rules : [];
+    const rawSum = dm && dm.summary && typeof dm.summary === "object" ? dm.summary : {};
+    const rawExcl = rawSum.excluded_tag_counts && typeof rawSum.excluded_tag_counts === "object"
+      ? rawSum.excluded_tag_counts
+      : {};
+    const caveats = dm && Array.isArray(dm.caveats) ? dm.caveats.map((c) => String(c)) : [];
+    const defaultCaveat = "Structural duplication is an AST fact, NOT an automatic defect. Intentional adapters, generated code, and test fixtures may share structure deliberately.";
+
+    return {
+      available: Boolean(dm),
+      rulesVersion: dm && dm.rules_version ? String(dm.rules_version) : "1.0.0",
+      thresholds: {
+        min_lines: Number(rawThresholds.min_lines ?? 6),
+        min_ast_nodes: Number(rawThresholds.min_ast_nodes ?? 25),
+        approx_similarity_threshold: Number(rawThresholds.approx_similarity_threshold ?? 0.85),
+      },
+      normalizationRules,
+      groups,
+      caveats: caveats.length ? caveats : [defaultCaveat],
+      caveat: caveats.length ? caveats[0] : defaultCaveat,
+      summary: {
+        analyzed_modules: Number(rawSum.analyzed_modules ?? 0),
+        unsupported_language_modules: Number(rawSum.unsupported_language_modules ?? 0),
+        candidate_units: Number(rawSum.candidate_units ?? 0),
+        total_groups: Number(rawSum.total_groups ?? groups.length),
+        exact_groups: Number(rawSum.exact_groups ?? groups.filter((g) => g && g.clone_kind === "exact").length),
+        renamed_groups: Number(rawSum.renamed_groups ?? groups.filter((g) => g && g.clone_kind === "renamed_identifiers").length),
+        approx_groups: Number(rawSum.approx_groups ?? groups.filter((g) => g && g.clone_kind === "structural_approx").length),
+        excluded_tag_counts: {
+          generated: Number(rawExcl.generated ?? 0),
+          test: Number(rawExcl.test ?? 0),
+          adapter: Number(rawExcl.adapter ?? 0),
+        },
+        total_occurrences: Number(
+          rawSum.total_occurrences ?? groups.reduce((acc, g) => acc + (Array.isArray(g && g.occurrences) ? g.occurrences.length : 0), 0)
+        ),
+      },
+    };
+  }
+
   function lensStyle(entity, kind, commit, diff) {
     const lens = state.lens;
     if (lens === "effects") {
@@ -2171,6 +2355,9 @@
     }
     if (lens === "concurrency") {
       return classifyEntityConcurrencyVisual(entity, kind, commit);
+    }
+    if (lens === "ownership") {
+      return classifyEntityOwnershipVisual(entity, kind, commit);
     }
     if (lens === "diff") {
       let st = "unchanged";
@@ -3547,6 +3734,7 @@
       ["attn", s.attentionFilter || "all"],
       ["gen", s.includeGenerated ? "1" : "0"],
       ["stubs", s.showStubs === false ? "0" : "1"],
+      ["inv", s.investigateMode || "query"],
     ];
     return "#" + params.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`).join("&");
   }
@@ -3577,7 +3765,7 @@
       } else if (
         k === "v" || k === "tab" || k === "lens" || k === "ctx" ||
         k === "mod" || k === "cls" || k === "branch" || k === "sha" ||
-        k === "sel" || k === "size" || k === "attn"
+        k === "sel" || k === "size" || k === "attn" || k === "inv"
       ) {
         out[k] = v;
       }
@@ -3660,10 +3848,15 @@
     }
 
     const validLenses = new Set(["architecture", "diff", "hotspots", "quality", "adr", "effects", "config"]);
-    if (parsed.lens && validLenses.has(parsed.lens)) {
+    const extendedLenses = new Set(["persistence", "errors", "concurrency", "ownership"]);
+    if (parsed.lens && (validLenses.has(parsed.lens) || extendedLenses.has(parsed.lens))) {
       state.lens = parsed.lens;
       const lensSel = document.getElementById("lens-select");
       if (lensSel) lensSel.value = parsed.lens;
+    }
+
+    if (parsed.inv) {
+      setInvestigateMode(parsed.inv);
     }
 
     if (typeof parsed.z === "number" && Number.isFinite(parsed.z)) {
@@ -4185,6 +4378,12 @@
         add(meta.fill, `${meta.icon} ${meta.label}`, false);
       }
       subtitle = `Async: ${concInfo.summary.async_modules} · Threads: ${concInfo.summary.thread_modules} · Processes: ${concInfo.summary.process_modules} · Locks: ${concInfo.summary.lock_modules} · Shared states: ${concInfo.summary.total_shared_states} · Never proves race-freedom.`;
+    } else if (lens === "ownership") {
+      title = "Which contexts and modules have declared owners vs undeclared ownership?";
+      const ownInfo = collectOwnershipMapSummary(commit);
+      add(OWNERSHIP_VISUAL_META.declared.fill, `${OWNERSHIP_VISUAL_META.declared.icon} Declared Owner`, false);
+      add(OWNERSHIP_VISUAL_META.undeclared.fill, `${OWNERSHIP_VISUAL_META.undeclared.icon} Undeclared Owner`, true);
+      subtitle = `Contexts: ${ownInfo.summary.declared_contexts}/${ownInfo.summary.total_contexts} declared · Modules: ${ownInfo.summary.declared_modules}/${ownInfo.summary.total_modules} declared · Commit authorship != declared ownership.`;
     } else {
       title = "Architecture Lens · How are responsibilities grouped by architectural layer?";
       add("#fef3c7", "Core / Kernel", false);
@@ -4214,6 +4413,7 @@
         persistence: "Persistence Role (Writer / Reader / Read+Write)",
         errors: "Error & Exception Propagation",
         concurrency: "Concurrency & Shared Mutable State",
+        ownership: "Declared Ownership & Authorship",
       };
       title = `Treemap · Area = ${metricNames[state.treemapMetric] || state.treemapMetric} · Color = ${lensNames[lens] || lens}`;
     } else if (viewKind === "panel-graph") {
@@ -4608,6 +4808,15 @@
       const concInfo = collectConcurrencyMapSummary(getActiveCommit());
       banner.classList.add("is-warning");
       banner.appendChild(el("span", { text: `⚠ ${concInfo.caveat}` }));
+      banner.hidden = false;
+      return;
+    }
+    if (state.lens === "ownership") {
+      const ownInfo = collectOwnershipMapSummary(getActiveCommit());
+      banner.classList.add("is-info");
+      banner.appendChild(el("span", {
+        text: `Declared ownership: ${ownInfo.summary.declared_contexts}/${ownInfo.summary.total_contexts} contexts · ${ownInfo.summary.declared_modules}/${ownInfo.summary.total_modules} modules (${ownInfo.summary.undeclared_modules} undeclared). Commit authorship is NOT declared ownership.`,
+      }));
       banner.hidden = false;
       return;
     }
@@ -5149,7 +5358,7 @@
       let nodeBorderStyle = style.style || style.borderStyle || "solid";
       let nodeBorderWidth = style.borderWidth || 1.6;
       let nodeStroke = style.stroke;
-      if ((state.lens === "effects" || state.lens === "config" || state.lens === "persistence" || state.lens === "errors" || state.lens === "concurrency") && style && style.icon) {
+      if ((state.lens === "effects" || state.lens === "config" || state.lens === "persistence" || state.lens === "errors" || state.lens === "concurrency" || state.lens === "ownership") && style && style.icon) {
         const catPart = state.lens === "effects" && style.categoryIconsText ? ` ${style.categoryIconsText}` : "";
         finalLabel = `${style.icon}${catPart} ${finalLabel}`;
       }
@@ -6750,7 +6959,7 @@
         .attr("font-weight", 700)
         .attr("fill", d.data.style.text)
         .text(trunc(
-          (state.lens === "effects" || state.lens === "config" || state.lens === "persistence" || state.lens === "errors" || state.lens === "concurrency") && d.data.style && d.data.style.icon
+          (state.lens === "effects" || state.lens === "config" || state.lens === "persistence" || state.lens === "errors" || state.lens === "concurrency" || state.lens === "ownership") && d.data.style && d.data.style.icon
             ? `${d.data.style.icon} ${d.data.label}`
             : d.data.label,
           maxChars
@@ -9606,6 +9815,7 @@
       ));
 
       renderEffectsInspectorSection(body, sel, commit, repoRoot);
+      renderOwnershipInspectorSection(body, sel, commit, repoRoot);
 
       if (Array.isArray(data.refs) && data.refs.length) {
         body.appendChild(el("div", { className: "insp-section" },
@@ -9670,11 +9880,13 @@
 
     if ((sel.kind === "module" || sel.kind === "function" || sel.kind === "method") && commit) {
       renderEffectsInspectorSection(body, sel, commit, repoRoot);
+      renderOwnershipInspectorSection(body, sel, commit, repoRoot);
     }
 
     if (sel.kind === "module" && commit) {
       renderConfigInspectorSection(body, sel, commit, repoRoot);
       renderConcurrencyInspectorSection(body, sel, commit, repoRoot);
+      renderOwnershipInspectorSection(body, sel, commit, repoRoot);
     }
 
     if ((sel.kind === "module" || sel.kind === "function" || sel.kind === "method") && commit) {
@@ -14518,8 +14730,353 @@
     }
   }
 
+  function renderOwnershipInspectorSection(body, sel, commit, repoRoot) {
+    const info = collectOwnershipMapSummary(commit);
+    if (!info.available && !(sel && sel.data && sel.data.ownership)) return;
+    const modByPath = new Map(((commit && commit.modules) || []).map((m) => [m.repo_path || m.path || "", m]));
+
+    let own = null;
+    if (sel.kind === "context") {
+      const ctx = (commit.contexts || []).find((c) => c.id === sel.id || c.name === sel.id);
+      own = (ctx && ctx.ownership) || info.byContext[sel.id] || null;
+    } else if (sel.kind === "module") {
+      const mod = (commit.modules || []).find((m) => m.id === sel.id || m.module_name === sel.id);
+      own = (mod && mod.ownership) || (mod && info.byModule[mod.module_name]) || info.byModule[sel.id] || null;
+    }
+    if (!own || typeof own !== "object") return;
+
+    const declaredOwners = Array.isArray(own.declared_owners) ? own.declared_owners : [];
+    const sources = Array.isArray(own.declaration_sources) ? own.declaration_sources : [];
+    const hasDeclared = Boolean(own.has_declared_owner || declaredOwners.length > 0);
+    const periodKey = state.ownershipPeriod || "all";
+    const winKey = periodKey === "recent_20" ? "authorship_recent_20" : (periodKey === "recent_90d" ? "authorship_recent_90d" : "authorship_all");
+    const winSummary = formatAuthorshipWindowSummary(own[winKey]);
+
+    const section = el("div", { className: "insp-section" },
+      el("h4", { className: "insp-section-title", text: "Ownership (N9)" }),
+      el("div", { className: "events-caveat-note", text: "Commit authorship != declared ownership. Zero competence, availability, or intent inference." })
+    );
+
+    // 1. Declared Owner (strictly separated from git authorship).
+    const declChildren = [
+      hasDeclared
+        ? el("span", { className: "ownership-badge-declared", text: `[OWNED] ${declaredOwners.join(", ")}` })
+        : el("span", { className: "ownership-badge-undeclared", text: "[UNDECLARED] No declared owner" }),
+    ];
+    for (const src of sources) {
+      if (!src) continue;
+      const srcLine = Number(src.line || 0);
+      const srcLabel = `${src.source_kind || "source"}: ${src.file || ""}${srcLine > 0 ? ":" + srcLine : ""}`;
+      declChildren.push(renderErrorLocationLink(src.file || "", srcLine, srcLabel, repoRoot, modByPath));
+    }
+    section.appendChild(el("div", { className: "insp-ownership-subsection" },
+      el("div", { className: "insp-subsection-label", text: "Declared Owner" }),
+      el("div", { className: "insp-ownership-row" }, declChildren)
+    ));
+
+    // 2. Recent Historical Authors (period + denominator).
+    const authorNodes = [
+      el("div", { className: "mono", text: winSummary.text }),
+    ];
+    for (const a of winSummary.authors.slice(0, 5)) {
+      if (!a) continue;
+      const botTag = a.is_bot ? " [bot]" : "";
+      authorNodes.push(el("div", {
+        className: "events-caveat-note",
+        text: `${a.author}${botTag}: ${a.commits}/${winSummary.denominator} (${a.share_pct}%)`,
+      }));
+    }
+    section.appendChild(el("div", { className: "insp-ownership-subsection" },
+      el("div", { className: "insp-subsection-label", text: `Recent Historical Authors (${winSummary.label}, n=${winSummary.denominator})` }),
+      el("div", { className: "insp-ownership-row" }, authorNodes)
+    ));
+
+    // 3. Last Author.
+    const lastAuthor = own.last_author ? String(own.last_author) : "—";
+    const lastSha = own.last_touch_sha ? String(own.last_touch_sha).slice(0, 7) : "";
+    section.appendChild(el("div", { className: "insp-ownership-subsection" },
+      el("div", { className: "insp-subsection-label", text: "Last Author" }),
+      el("div", { className: "mono", text: lastSha ? `${lastAuthor} · ${lastSha}` : lastAuthor })
+    ));
+
+    body.appendChild(section);
+  }
+
+  function renderOwnershipPane() {
+    const commit = getActiveCommit();
+    const bannerEl = document.getElementById("ownership-caveat-banner");
+    const pillsEl = document.getElementById("ownership-summary-pills");
+    const maintListEl = document.getElementById("ownership-maintainers-list");
+    const tbody = document.getElementById("ownership-tbody");
+    if (!tbody) return;
+
+    const info = collectOwnershipMapSummary(commit);
+    if (bannerEl) {
+      bannerEl.textContent = info.caveats.join(" ");
+    }
+
+    if (pillsEl) {
+      clear(pillsEl);
+      pillsEl.appendChild(el("span", { className: "pill pill-teal", text: `Declared Contexts: ${info.summary.declared_contexts}/${info.summary.total_contexts}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-amber", text: `Undeclared Contexts: ${info.summary.undeclared_contexts}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-teal", text: `Declared Modules: ${info.summary.declared_modules}/${info.summary.total_modules}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-amber", text: `Undeclared Modules: ${info.summary.undeclared_modules}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-slate", text: `Authors: ${info.summary.distinct_commit_authors}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-slate", text: `Bot commits: ${info.summary.bot_commit_count}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-slate", text: `Squash/Import: ${info.summary.squash_or_import_commit_count}` }));
+      if (info.codeownersFile) {
+        pillsEl.appendChild(el("span", { className: "pill pill-blue", text: `${info.codeownersFile} (${info.codeownersRuleCount} rules)` }));
+      }
+    }
+
+    if (maintListEl) {
+      clear(maintListEl);
+      if (!info.packageMaintainers.length) {
+        maintListEl.appendChild(el("span", { className: "pill pill-slate", text: "No package manifest maintainers declared." }));
+      } else {
+        for (const m of info.packageMaintainers) {
+          if (!m) continue;
+          const label = `${m.role || "maintainer"}: ${m.name || "unknown"} (${m.file || m.source_kind || ""})`;
+          maintListEl.appendChild(el("span", { className: "pill pill-blue", text: label }));
+        }
+      }
+    }
+
+    const periodKey = state.ownershipPeriod || "all";
+    const winKey = periodKey === "recent_20" ? "authorship_recent_20" : (periodKey === "recent_90d" ? "authorship_recent_90d" : "authorship_all");
+    const filter = state.ownershipFilter || "all";
+    const q = String(state.ownershipSearchQuery || "").trim().toLowerCase();
+    const repoRoot = getRepoRootPath();
+    const modByPath = new Map(((commit && commit.modules) || []).map((m) => [m.repo_path || m.path || "", m]));
+
+    const rows = [];
+    for (const [ctxId, own] of Object.entries(info.byContext)) {
+      if (!own || typeof own !== "object") continue;
+      rows.push({ kind: "context", id: ctxId, label: ctxId, own });
+    }
+    for (const [modName, own] of Object.entries(info.byModule)) {
+      if (!own || typeof own !== "object") continue;
+      rows.push({ kind: "module", id: modName, label: modName, own });
+    }
+
+    const filtered = rows.filter((row) => {
+      const hasDecl = Boolean(row.own.has_declared_owner || (Array.isArray(row.own.declared_owners) && row.own.declared_owners.length > 0));
+      if (filter === "declared" && !hasDecl) return false;
+      if (filter === "undeclared" && hasDecl) return false;
+      if (!q) return true;
+      const hay = [
+        row.kind,
+        row.label,
+        ...(Array.isArray(row.own.declared_owners) ? row.own.declared_owners : []),
+        row.own.last_author || "",
+        row.own.last_touch_sha || "",
+        ...((row.own[winKey] && Array.isArray(row.own[winKey].authors)) ? row.own[winKey].authors.map((a) => a && a.author) : []),
+      ].join(" ").toLowerCase();
+      return hay.includes(q);
+    });
+
+    clear(tbody);
+    if (!filtered.length) {
+      tbody.appendChild(el("tr", {}, el("td", {
+        colSpan: 5,
+        className: "empty-copy",
+        text: info.available ? "No ownership entries match the current filters." : "Ownership map unavailable for this snapshot.",
+      })));
+      return;
+    }
+
+    for (const row of filtered) {
+      const own = row.own;
+      const declaredOwners = Array.isArray(own.declared_owners) ? own.declared_owners : [];
+      const hasDecl = Boolean(own.has_declared_owner || declaredOwners.length > 0);
+      const sources = Array.isArray(own.declaration_sources) ? own.declaration_sources : [];
+      const winSummary = formatAuthorshipWindowSummary(own[winKey]);
+      const lastAuthor = own.last_author ? String(own.last_author) : "—";
+      const lastSha = own.last_touch_sha ? String(own.last_touch_sha).slice(0, 7) : "";
+      const rowCaveats = Array.isArray(own.caveats) ? own.caveats.join(" · ") : "";
+
+      const entityCell = el("td", {},
+        el("button", {
+          type: "button",
+          className: "btn btn-sm mono",
+          text: `${row.kind === "context" ? "[CTX] " : ""}${row.label}`,
+          onClick: () => selectEntity(row.id, row.kind, { switchToInspector: true }),
+        })
+      );
+
+      const declChildren = [
+        hasDecl
+          ? el("span", { className: "ownership-badge-declared", text: `[OWNED] ${declaredOwners.join(", ")}` })
+          : el("span", { className: "ownership-badge-undeclared", text: "[UNDECLARED]" }),
+      ];
+      for (const src of sources) {
+        if (!src) continue;
+        const srcLine = Number(src.line || 0);
+        const srcLabel = `${src.file || ""}${srcLine > 0 ? ":" + srcLine : ""}`;
+        declChildren.push(renderErrorLocationLink(src.file || "", srcLine, srcLabel, repoRoot, modByPath));
+      }
+      const declCell = el("td", {}, el("div", { className: "errors-catch-list" }, declChildren));
+
+      const authCell = el("td", { className: "mono", text: winSummary.text });
+      const lastCell = el("td", { className: "mono", text: lastSha ? `${lastAuthor} · ${lastSha}` : lastAuthor });
+      const caveatCell = el("td", { className: "events-caveat-note", text: rowCaveats || "—" });
+
+      tbody.appendChild(el("tr", {}, entityCell, declCell, authCell, lastCell, caveatCell));
+    }
+  }
+
+  function renderDuplicationCompareViewer(group, commit, repoRoot) {
+    const card = document.getElementById("duplication-compare-card");
+    if (!card) return;
+    if (!group || !Array.isArray(group.occurrences) || !group.occurrences.length) {
+      card.hidden = true;
+      return;
+    }
+
+    const occs = group.occurrences;
+    const modByPath = new Map(((commit && commit.modules) || []).map((m) => [m.repo_path || m.path || "", m]));
+    const idxA = clamp(Number(state.duplicationOccIdxA || 0), 0, occs.length - 1);
+    const idxB = clamp(Number(state.duplicationOccIdxB ?? (occs.length > 1 ? 1 : 0)), 0, occs.length - 1);
+    state.duplicationOccIdxA = idxA;
+    state.duplicationOccIdxB = idxB;
+
+    const titleEl = document.getElementById("dup-compare-title");
+    if (titleEl) {
+      titleEl.textContent = `Clone Group ${group.group_id} · ${group.clone_kind} (${Math.round(Number(group.similarity || 0) * 100)}%)`;
+    }
+
+    const selA = document.getElementById("dup-occ-select-a");
+    const selB = document.getElementById("dup-occ-select-b");
+    const populateSelect = (sel, selectedIdx) => {
+      if (!sel) return;
+      clear(sel);
+      occs.forEach((occ, i) => {
+        const range = `${occ.start_line ?? "?"}-${occ.end_line ?? "?"}`;
+        sel.appendChild(el("option", {
+          value: String(i),
+          text: `${occ.file || occ.module}:${range} (${occ.symbol || "unit"})`,
+        }));
+      });
+      sel.value = String(selectedIdx);
+    };
+    populateSelect(selA, idxA);
+    populateSelect(selB, idxB);
+
+    const renderSide = (occ, linkElId, preElId) => {
+      const linkEl = document.getElementById(linkElId);
+      const preEl = document.getElementById(preElId);
+      if (linkEl) {
+        clear(linkEl);
+        const startLine = Number(occ.start_line || 0);
+        const endLine = Number(occ.end_line || startLine);
+        const label = `${occ.file || occ.module}:${startLine}-${endLine}`;
+        linkEl.appendChild(renderErrorLocationLink(occ.file || "", startLine, label, repoRoot, modByPath));
+      }
+      if (preEl) {
+        preEl.textContent = occ.snippet !== undefined && occ.snippet !== null ? String(occ.snippet) : "";
+      }
+    };
+
+    renderSide(occs[idxA], "dup-link-left", "dup-code-left");
+    renderSide(occs[idxB], "dup-link-right", "dup-code-right");
+    card.hidden = false;
+  }
+
+  function renderDuplicationPane() {
+    const commit = getActiveCommit();
+    const bannerEl = document.getElementById("duplication-caveat-banner");
+    const threshEl = document.getElementById("duplication-thresholds-info");
+    const pillsEl = document.getElementById("duplication-summary-pills");
+    const exclEl = document.getElementById("duplication-excluded-summary");
+    const tbody = document.getElementById("duplication-groups-tbody");
+    if (!tbody) return;
+
+    const info = collectDuplicationMapSummary(commit);
+    if (bannerEl) {
+      bannerEl.textContent = info.caveats.join(" ");
+    }
+    if (threshEl) {
+      threshEl.textContent = `Rules v${info.rulesVersion} · min_lines=${info.thresholds.min_lines} · min_ast_nodes=${info.thresholds.min_ast_nodes} · approx_similarity_threshold=${info.thresholds.approx_similarity_threshold}`;
+    }
+    if (pillsEl) {
+      clear(pillsEl);
+      pillsEl.appendChild(el("span", { className: "pill pill-blue", text: `Groups: ${info.summary.total_groups}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-slate", text: `exact: ${info.summary.exact_groups}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-slate", text: `renamed_identifiers: ${info.summary.renamed_groups}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-slate", text: `structural_approx: ${info.summary.approx_groups}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-teal", text: `Occurrences: ${info.summary.total_occurrences}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-slate", text: `Analyzed: ${info.summary.analyzed_modules} · Unsupported: ${info.summary.unsupported_language_modules}` }));
+    }
+
+    const kindFilter = state.duplicationKindFilter || "all";
+    const hideGenerated = Boolean(state.duplicationHideGenerated);
+    const hideTest = Boolean(state.duplicationHideTest);
+    const hideAdapter = Boolean(state.duplicationHideAdapter);
+
+    let excludedCount = 0;
+    const filtered = info.groups.filter((g) => {
+      if (!g || typeof g !== "object") return false;
+      if (kindFilter !== "all" && g.clone_kind !== kindFilter) return false;
+      const tags = Array.isArray(g.exclusion_tags) ? g.exclusion_tags : [];
+      if (
+        (hideGenerated && tags.includes("generated"))
+        || (hideTest && tags.includes("test"))
+        || (hideAdapter && tags.includes("adapter"))
+      ) {
+        excludedCount += 1;
+        return false;
+      }
+      return true;
+    });
+
+    if (exclEl) {
+      exclEl.textContent = `Excluded: ${excludedCount}`;
+    }
+
+    clear(tbody);
+    if (!filtered.length) {
+      tbody.appendChild(el("tr", {}, el("td", {
+        colSpan: 7,
+        className: "empty-copy",
+        text: info.available ? "No clone groups match the current filters." : "Duplication map unavailable for this snapshot.",
+      })));
+      renderDuplicationCompareViewer(null, commit, getRepoRootPath());
+      return;
+    }
+
+    for (const g of filtered) {
+      const occs = Array.isArray(g.occurrences) ? g.occurrences : [];
+      const ctxs = Array.isArray(g.contexts) ? g.contexts : [];
+      const tags = Array.isArray(g.exclusion_tags) ? g.exclusion_tags : [];
+      const simPct = `${Math.round(Number(g.similarity || 0) * 100)}%`;
+
+      const tr = el("tr", {
+        className: g.group_id === state.duplicationSelectedGroupId ? "is-selected" : "",
+        style: "cursor: pointer;",
+        onClick: () => {
+          state.duplicationSelectedGroupId = String(g.group_id || "");
+          state.duplicationOccIdxA = 0;
+          state.duplicationOccIdxB = occs.length > 1 ? 1 : 0;
+          renderDuplicationPane();
+        },
+      },
+        el("td", { className: "mono", text: String(g.group_id || "") }),
+        el("td", {}, el("span", { className: "duplication-kind-badge", text: String(g.clone_kind || "") })),
+        el("td", { className: "mono", text: simPct }),
+        el("td", { className: "mono", text: `${Number(g.line_count || 0)}L / ${Number(g.ast_node_count || 0)} nodes` }),
+        el("td", { className: "mono", text: String(occs.length) }),
+        el("td", { className: "mono", text: ctxs.join(", ") || "—" }),
+        el("td", {}, el("div", { className: "pill-list" }, tags.length ? tags.map((t) => el("span", { className: "duplication-tag-badge", text: String(t) })) : [el("span", { className: "events-caveat-note", text: "none" })]))
+      );
+      tbody.appendChild(tr);
+    }
+
+    const activeGroup = filtered.find((g) => g.group_id === state.duplicationSelectedGroupId) || null;
+    renderDuplicationCompareViewer(activeGroup, commit, getRepoRootPath());
+  }
+
   function setInvestigateMode(mode) {
-    const valid = ["query", "compare", "paths", "simulate", "notebook", "effects", "config", "surface", "deps", "persistence", "events", "errors", "concurrency"];
+    const valid = ["query", "compare", "paths", "simulate", "notebook", "effects", "config", "surface", "deps", "persistence", "events", "errors", "concurrency", "ownership", "duplication"];
     const next = valid.includes(mode) ? mode : "query";
     state.investigateMode = next;
     document.querySelectorAll(".inv-mode-btn").forEach((btn) => {
@@ -14543,6 +15100,8 @@
       else if (next === "events") renderEventsPane();
       else if (next === "errors") renderErrorsPane();
       else if (next === "concurrency") renderConcurrencyPane();
+      else if (next === "ownership") renderOwnershipPane();
+      else if (next === "duplication") renderDuplicationPane();
     }
   }
 
@@ -16285,6 +16844,74 @@
       concSearch.addEventListener("input", () => {
         state.concurrencySearchQuery = concSearch.value || "";
         renderConcurrencyPane();
+      });
+    }
+
+    const ownPeriodSel = document.getElementById("ownership-period-select");
+    if (ownPeriodSel) {
+      ownPeriodSel.addEventListener("change", () => {
+        state.ownershipPeriod = ownPeriodSel.value || "all";
+        renderOwnershipPane();
+        renderInspector();
+      });
+    }
+    const ownFilterSel = document.getElementById("ownership-filter-select");
+    if (ownFilterSel) {
+      ownFilterSel.addEventListener("change", () => {
+        state.ownershipFilter = ownFilterSel.value || "all";
+        renderOwnershipPane();
+      });
+    }
+    const ownSearch = document.getElementById("ownership-search-input");
+    if (ownSearch) {
+      ownSearch.addEventListener("input", () => {
+        state.ownershipSearchQuery = ownSearch.value || "";
+        renderOwnershipPane();
+      });
+    }
+
+    const dupKindSel = document.getElementById("duplication-kind-select");
+    if (dupKindSel) {
+      dupKindSel.addEventListener("change", () => {
+        state.duplicationKindFilter = dupKindSel.value || "all";
+        renderDuplicationPane();
+      });
+    }
+    const dupExclMap = [
+      ["chk-dup-hide-generated", "duplicationHideGenerated"],
+      ["chk-dup-hide-test", "duplicationHideTest"],
+      ["chk-dup-hide-adapter", "duplicationHideAdapter"],
+    ];
+    for (const [elId, stateKey] of dupExclMap) {
+      const chk = document.getElementById(elId);
+      if (chk) {
+        chk.addEventListener("change", () => {
+          state[stateKey] = Boolean(chk.checked);
+          renderDuplicationPane();
+        });
+      }
+    }
+    const dupSelA = document.getElementById("dup-occ-select-a");
+    if (dupSelA) {
+      dupSelA.addEventListener("change", () => {
+        state.duplicationOccIdxA = Number(dupSelA.value || 0);
+        renderDuplicationPane();
+      });
+    }
+    const dupSelB = document.getElementById("dup-occ-select-b");
+    if (dupSelB) {
+      dupSelB.addEventListener("change", () => {
+        state.duplicationOccIdxB = Number(dupSelB.value || 0);
+        renderDuplicationPane();
+      });
+    }
+    const dupCloseBtn = document.getElementById("btn-dup-close-compare");
+    if (dupCloseBtn) {
+      dupCloseBtn.addEventListener("click", () => {
+        state.duplicationSelectedGroupId = "";
+        const card = document.getElementById("duplication-compare-card");
+        if (card) card.hidden = true;
+        renderDuplicationPane();
       });
     }
   }

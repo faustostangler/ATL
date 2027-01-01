@@ -4725,3 +4725,252 @@ def test_wave23b_css_selectors() -> None:
     )
     for sel in required_selectors:
         assert sel in css, f"Missing required Wave 23b CSS selector: {sel}"
+
+
+def test_wave24a_css_mode_bar_wrap_and_selectors() -> None:
+    """Verify `.investigate-mode-bar` wraps cleanly and Wave 24a CSS selectors exist."""
+    css = _read_asset(CSS_PATH)
+
+    mode_bar_match = re.search(r"\.investigate-mode-bar\s*\{[^}]*\}", css)
+    assert mode_bar_match is not None
+    block = mode_bar_match.group(0)
+    assert "flex-wrap: wrap;" in block
+    assert "flex-shrink: 1;" in block
+    assert "max-width: 100%;" in block
+
+    required_selectors = (
+        ".ownership-caveat-banner",
+        ".ownership-summary-pills",
+        ".ownership-maintainers-card",
+        ".ownership-filters",
+        ".ownership-table-wrap",
+        ".ownership-badge-declared",
+        ".ownership-badge-undeclared",
+        ".insp-ownership-subsection",
+        ".duplication-caveat-banner",
+        ".duplication-thresholds-info",
+        ".duplication-summary-pills",
+        ".duplication-filters",
+        ".duplication-table-wrap",
+        ".duplication-kind-badge",
+        ".duplication-tag-badge",
+        ".duplication-compare-card",
+        ".duplication-compare-grid",
+        ".duplication-code-pre",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 24a CSS selector: {sel}"
+
+
+def test_wave24a_template_ownership_and_duplication_hooks() -> None:
+    """Confirm Wave 24a HTML hooks for Ownership lens, N9 pane, N12 pane, and Glossary."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    required_tokens = (
+        '<option value="ownership">Ownership</option>',
+        'data-mode="ownership"',
+        'data-mode="duplication"',
+        'id="inv-pane-ownership"',
+        'id="ownership-caveat-banner"',
+        'id="ownership-summary-pills"',
+        'id="ownership-maintainers-card"',
+        'id="ownership-maintainers-list"',
+        'id="ownership-period-select"',
+        'value="recent_20"',
+        'value="recent_90d"',
+        'id="ownership-filter-select"',
+        'id="ownership-search-input"',
+        'id="ownership-table"',
+        'id="ownership-tbody"',
+        "Entity (Module / Context)",
+        "Declared Owner",
+        "Historical Authorship (Period &amp; Denominator)",
+        "Last Author",
+        "Caveats",
+        'id="inv-pane-duplication"',
+        'id="duplication-caveat-banner"',
+        'id="duplication-thresholds-info"',
+        'id="duplication-summary-pills"',
+        'id="duplication-kind-select"',
+        'value="renamed_identifiers"',
+        'value="structural_approx"',
+        'id="chk-dup-hide-generated"',
+        'id="chk-dup-hide-test"',
+        'id="chk-dup-hide-adapter"',
+        'id="duplication-excluded-summary"',
+        'id="duplication-groups-table"',
+        'id="duplication-groups-tbody"',
+        'id="duplication-compare-card"',
+        'id="dup-occ-select-a"',
+        'id="dup-occ-select-b"',
+        'id="dup-code-left"',
+        'id="dup-code-right"',
+        "Declared Ownership vs Authorship",
+        "Structural Clones / Duplication",
+    )
+    for token in required_tokens:
+        assert token in html, f"Missing required Wave 24a template hook: {token}"
+
+
+def test_wave24a_js_contracts_and_zero_innerhtml() -> None:
+    """Verify Wave 24a JS helpers, lens hooks, panes, inspector section, and safe DOM rules."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "const OWNERSHIP_VISUAL_META =",
+        "function classifyEntityOwnershipVisual(",
+        "function formatAuthorshipWindowSummary(",
+        "function collectOwnershipMapSummary(",
+        "function collectDuplicationMapSummary(",
+        "function renderOwnershipInspectorSection(",
+        "function renderOwnershipPane(",
+        "function renderDuplicationCompareViewer(",
+        "function renderDuplicationPane(",
+        'lens === "ownership"',
+        'next === "ownership"',
+        'next === "duplication"',
+        "ownership_map",
+        "duplication_map",
+        "authorship_all",
+        "authorship_recent_20",
+        "authorship_recent_90d",
+        "package_maintainers",
+        "approx_similarity_threshold",
+        "min_ast_nodes",
+        "Ownership (N9)",
+        "Recent Historical Authors",
+        "[OWNED]",
+        "[UNDECLARED]",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 24a JS token: {token}"
+
+    assert "innerHTML" not in js
+    assert "eval(" not in js
+    assert "new Function(" not in js
+
+
+def test_wave24a_js_ownership_and_duplication_helpers_unit() -> None:
+    """Execute Wave 24a pure helpers via Node.js verifying exact contract keys and fallbacks."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    own_meta = re.search(r"const OWNERSHIP_VISUAL_META = \{.*?\n  \};", js, re.DOTALL)
+    own_vis = re.search(
+        r"function classifyEntityOwnershipVisual\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    auth_fmt = re.search(
+        r"function formatAuthorshipWindowSummary\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    own_sum = re.search(
+        r"function collectOwnershipMapSummary\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    dup_sum = re.search(
+        r"function collectDuplicationMapSummary\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert own_meta is not None
+    assert own_vis is not None
+    assert auth_fmt is not None
+    assert own_sum is not None
+    assert dup_sum is not None
+
+    script = (
+        own_meta.group(0)
+        + "\n"
+        + own_vis.group(0)
+        + "\n"
+        + auth_fmt.group(0)
+        + "\n"
+        + own_sum.group(0)
+        + "\n"
+        + dup_sum.group(0)
+        + """
+const assert = require("assert");
+
+const declared = classifyEntityOwnershipVisual(
+  { ownership: { has_declared_owner: true, declared_owners: ["@team-core"] } },
+  "module",
+  null
+);
+assert.strictEqual(declared.category, "declared");
+assert.strictEqual(declared.icon, "[OWNED]");
+assert.strictEqual(declared.borderStyle, "solid");
+
+const undeclared = classifyEntityOwnershipVisual(
+  { ownership: { has_declared_owner: false, declared_owners: [] } },
+  "module",
+  null
+);
+assert.strictEqual(undeclared.category, "undeclared");
+assert.strictEqual(undeclared.icon, "[UNDECLARED]");
+assert.strictEqual(undeclared.borderStyle, "dashed");
+
+const fallbackCtx = classifyEntityOwnershipVisual(
+  { id: "billing" },
+  "context",
+  {
+    ownership_map: {
+      by_context: {
+        billing: { has_declared_owner: true, declared_owners: ["@billing-owners"] },
+      },
+    },
+  }
+);
+assert.strictEqual(fallbackCtx.category, "declared");
+
+const win = formatAuthorshipWindowSummary({
+  period_label: "recent_20",
+  denominator: 10,
+  top_author: "Alice",
+  top_share_pct: 60,
+  authors: [{ author: "Alice", commits: 6, share_pct: 60, is_bot: false }],
+});
+assert.strictEqual(win.text, "Alice: 6/10 (60%) · recent_20");
+assert.strictEqual(win.denominator, 10);
+
+const emptyOwn = collectOwnershipMapSummary(null);
+assert.strictEqual(emptyOwn.available, false);
+assert.strictEqual(emptyOwn.summary.total_modules, 0);
+assert.ok(emptyOwn.caveat.includes("NOT declared ownership"));
+
+const emptyDup = collectDuplicationMapSummary(null);
+assert.strictEqual(emptyDup.available, false);
+assert.strictEqual(emptyDup.summary.total_groups, 0);
+assert.strictEqual(emptyDup.thresholds.min_lines, 6);
+assert.ok(emptyDup.caveat.includes("NOT an automatic defect"));
+
+const dupWithData = collectDuplicationMapSummary({
+  duplication_map: {
+    rules_version: "1.0.0",
+    thresholds: { min_lines: 8, min_ast_nodes: 30, approx_similarity_threshold: 0.9 },
+    groups: [
+      { group_id: "g1", clone_kind: "exact", occurrences: [{}, {}] },
+      { group_id: "g2", clone_kind: "renamed_identifiers", occurrences: [{}, {}] },
+    ],
+  },
+});
+assert.strictEqual(dupWithData.available, true);
+assert.strictEqual(dupWithData.summary.total_groups, 2);
+assert.strictEqual(dupWithData.summary.exact_groups, 1);
+assert.strictEqual(dupWithData.summary.renamed_groups, 1);
+assert.strictEqual(dupWithData.summary.total_occurrences, 4);
+assert.strictEqual(dupWithData.thresholds.min_lines, 8);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
