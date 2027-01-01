@@ -13,6 +13,7 @@ from atl.atlas_synthesis.domain.architecture_rules import (
     evaluate_architecture_rules,
     parse_architecture_rules,
 )
+from atl.atlas_synthesis.domain.concurrency_analyzer import analyze_commit_concurrency
 from atl.atlas_synthesis.domain.config_analyzer import analyze_commit_config
 from atl.atlas_synthesis.domain.coverage import (
     classify_module_quality,
@@ -31,6 +32,7 @@ from atl.atlas_synthesis.domain.effects_analyzer import (
     summarize_commit_effects,
 )
 from atl.atlas_synthesis.domain.errors import SnapshotMismatchError
+from atl.atlas_synthesis.domain.errors_analyzer import analyze_commit_errors
 from atl.atlas_synthesis.domain.events_analyzer import analyze_commit_events
 from atl.atlas_synthesis.domain.external_deps import (
     analyze_external_dependencies,
@@ -771,11 +773,34 @@ def _build_commit_entry(
     persistence_analysis = analyze_commit_persistence(config_inputs)
     persistence_roles = persistence_analysis["module_roles"]
     events_map_payload = analyze_commit_events(config_inputs)
+    errors_analysis = analyze_commit_errors(config_inputs)
+    error_summaries = errors_analysis["module_summaries"]
+    concurrency_analysis = analyze_commit_concurrency(config_inputs)
+    concurrency_summaries = concurrency_analysis["module_summaries"]
+    default_error_summary: dict[str, int] = {
+        "raises_count": 0,
+        "catches_count": 0,
+        "broad_catch_count": 0,
+        "conversion_count": 0,
+    }
+    default_concurrency_summary: dict[str, Any] = {
+        "has_async": False,
+        "has_threads": False,
+        "has_processes": False,
+        "has_locks": False,
+        "has_shared_mutable_state": False,
+        "marker_count": 0,
+        "shared_state_count": 0,
+    }
     for mod_dict in modules_payload:
         mod_name = str(mod_dict["module_name"])
         mod_dict["config_role"] = module_roles.get(mod_name, "none")
         mod_dict["config_refs"] = module_refs.get(mod_name, [])
         mod_dict["persistence_role"] = persistence_roles.get(mod_name, "none")
+        mod_dict["error_summary"] = error_summaries.get(mod_name, dict(default_error_summary))
+        mod_dict["concurrency_summary"] = concurrency_summaries.get(
+            mod_name, dict(default_concurrency_summary)
+        )
 
     architecture_rules_payload = evaluate_architecture_rules(
         rule_set,
@@ -882,6 +907,8 @@ def _build_commit_entry(
         "config_map": config_analysis["config_map"],
         "persistence_map": persistence_analysis["persistence_map"],
         "events_map": events_map_payload,
+        "errors_map": errors_analysis["errors_map"],
+        "concurrency_map": concurrency_analysis["concurrency_map"],
         "public_surface": public_surface_payload,
         "external_deps": external_deps_payload,
     }

@@ -155,7 +155,7 @@ def test_classifies_all_catch_behaviors_and_broad_catches() -> None:
     assert emap["summary"]["broad_catch_count"] == 3
     assert emap["summary"]["conversion_count"] == 1
     assert result["module_summaries"]["atl.handlers"] == {
-        "raises_count": 1,
+        "raises_count": 2,
         "catches_count": 5,
         "broad_catch_count": 3,
         "conversion_count": 1,
