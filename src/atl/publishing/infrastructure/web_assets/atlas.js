@@ -422,6 +422,11 @@
     treemapMetric: "loc",
     treemapScope: { context: null, module: null },
     dsmScope: "contexts",
+    dsmContextFilter: "all",
+    dsmSort: "context_layer",
+    dsmSearch: "",
+    dsmCyclesOnly: false,
+    selectedDsmCellKey: null,
     treeFilter: "",
     treeExpanded: new Set(),
     lineageFilter: "",
@@ -738,15 +743,21 @@
       return entity.kind === "method" || entity.kind === "function";
     }
     if (state.activeTab === "panel-treemap") {
-      if (!state.treemapScope.context) return entity.kind === "context";
+      if (!state.treemapScope.context) {
+        return entity.kind === "context" || entity.kind === "module";
+      }
       if (!state.treemapScope.module) {
+        if (entity.kind === "context") {
+          return normCtx(entity.id) === normCtx(state.treemapScope.context);
+        }
         return (
-          entity.kind === "module" &&
+          (entity.kind === "module" || entity.kind === "class" || entity.kind === "function") &&
           normCtx(entity.context) === normCtx(state.treemapScope.context)
         );
       }
+      if (entity.kind === "module") return entity.id === state.treemapScope.module;
       return (
-        (entity.kind === "class" || entity.kind === "function") &&
+        (entity.kind === "class" || entity.kind === "method" || entity.kind === "function") &&
         entity.module === state.treemapScope.module
       );
     }
@@ -1064,6 +1075,11 @@
     state.treemapMetric = "loc";
     state.treemapScope = { context: null, module: null };
     state.dsmScope = "contexts";
+    state.dsmContextFilter = "all";
+    state.dsmSort = "context_layer";
+    state.dsmSearch = "";
+    state.dsmCyclesOnly = false;
+    state.selectedDsmCellKey = null;
     state.treeFilter = "";
     state.treeExpanded = new Set();
     state.lineageFilter = "";
@@ -1284,12 +1300,44 @@
     document.querySelectorAll(".dsm-scope-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.dsmScope = btn.dataset.scope;
+        state.selectedDsmCellKey = null;
         document.querySelectorAll(".dsm-scope-btn").forEach((b) => {
           b.setAttribute("aria-pressed", String(b === btn));
         });
         renderDSM();
       });
     });
+
+    const dsmCtxFilter = document.getElementById("dsm-context-filter");
+    if (dsmCtxFilter) {
+      dsmCtxFilter.addEventListener("change", (e) => {
+        state.dsmContextFilter = e.target.value || "all";
+        state.selectedDsmCellKey = null;
+        renderDSM();
+      });
+    }
+    const dsmSortSelect = document.getElementById("dsm-sort-select");
+    if (dsmSortSelect) {
+      dsmSortSelect.addEventListener("change", (e) => {
+        state.dsmSort = e.target.value || "context_layer";
+        renderDSM();
+      });
+    }
+    const dsmSearchInput = document.getElementById("dsm-search");
+    if (dsmSearchInput) {
+      dsmSearchInput.addEventListener("input", (e) => {
+        state.dsmSearch = e.target.value.trim().toLowerCase();
+        renderDSM();
+      });
+    }
+    const dsmCyclesChk = document.getElementById("chk-dsm-cycles-only");
+    if (dsmCyclesChk) {
+      dsmCyclesChk.addEventListener("change", (e) => {
+        state.dsmCyclesOnly = e.target.checked;
+        state.selectedDsmCellKey = null;
+        renderDSM();
+      });
+    }
 
     document.getElementById("tree-filter").addEventListener("input", (e) => {
       state.treeFilter = e.target.value.trim().toLowerCase();
@@ -1793,11 +1841,13 @@
     };
 
     if (viewKind === "panel-dsm") {
-      question = "DSM Matrix · Row imports Column";
-      addSwatch("#3b82f6", "Dependency");
+      question = "DSM Matrix · Row imports Column · Out / In totals";
+      addSwatch("#dbeafe", "1 → max imports");
+      addSwatch("#1d4ed8", "Heavy coupling");
       addSwatch("#22c55e", "New in diff");
+      addSwatch("#ffe4e6", "↻ Cycle edge");
       addSwatch("#e2e8f0", "Self (diagonal)");
-      scaleNote = "Click any cell to inspect";
+      scaleNote = "Out / In totals shown on margins · Click cell to inspect";
     } else if (lens === "diff") {
       question = "Diff Lens · Color = Base A → Target B change";
       addSwatch("#dcfce7", "Added (+)");
@@ -1841,7 +1891,12 @@
     }
 
     if (viewKind === "panel-treemap") {
-      const metricNames = { loc: "LOC", cc: "Complexity (CC)", symbols: "Symbols" };
+      const metricNames = {
+        loc: "LOC",
+        cc: "Complexity (CC)",
+        symbols: "Symbols",
+        churn: "Churn",
+      };
       const lensNames = {
         architecture: "Architecture layer",
         diff: "Diff change",
@@ -3613,6 +3668,9 @@
 
   // ── Tab 2: D3 Zoomable Squarified Treemap ───────────────────────────────────
   function metricValue(obj, kind) {
+    if (state.treemapMetric === "churn") {
+      return Number((obj && obj.churn) || 0);
+    }
     if (state.treemapMetric === "cc") {
       return Math.max(1, (kind === "context" || kind === "module" ? obj.complexity_sum : obj.complexity) || 1);
     }
@@ -3628,13 +3686,62 @@
     return Math.max(1, obj.loc || 1);
   }
 
+  function computeTreemapPercentages(items, grandTotal) {
+    const list = Array.isArray(items) ? items : [];
+    const parentTotal = list.reduce((acc, it) => acc + Math.max(0, Number(it.rawValue || 0)), 0);
+    const totalDenom = grandTotal === undefined ? parentTotal : Math.max(0, Number(grandTotal || 0));
+    const round1 = (num) => Math.round(num * 10) / 10;
+    const enriched = list.map((it) => {
+      const raw = Math.max(0, Number(it.rawValue || 0));
+      const pctOfParent = parentTotal > 0 ? round1((raw / parentTotal) * 100) : 0;
+      const pctOfTotal = totalDenom > 0 ? round1((raw / totalDenom) * 100) : 0;
+      return Object.assign({}, it, { rawValue: raw, pctOfParent, pctOfTotal });
+    });
+    return { parentTotal, grandTotal: totalDenom, items: enriched };
+  }
+
+  function treemapMetricUnit() {
+    if (state.treemapMetric === "cc") return "CC";
+    if (state.treemapMetric === "symbols") return "sym";
+    if (state.treemapMetric === "churn") return "churn";
+    return "LOC";
+  }
+
+  function treemapLayoutValue(raw) {
+    const n = Number(raw || 0);
+    if (state.treemapMetric === "churn") return n === 0 ? 0.5 : n;
+    return Math.max(0.5, n);
+  }
+
+  function syncTreemapSelectionHighlight(svgElRoot, smallTilesContainer) {
+    const selectedId = state.selected ? state.selected.id : "";
+    if (svgElRoot) {
+      svgElRoot.querySelectorAll(".tm-cell, .tm-group-header").forEach((node) => {
+        const nid = node.getAttribute("data-entity-id") || "";
+        node.classList.toggle("is-selected", Boolean(selectedId && nid === selectedId));
+      });
+    }
+    if (smallTilesContainer) {
+      smallTilesContainer.querySelectorAll(".tm-small-pill").forEach((pill) => {
+        const pid = pill.getAttribute("data-entity-id") || "";
+        pill.classList.toggle("is-selected", Boolean(selectedId && pid === selectedId));
+      });
+    }
+  }
+
   function renderTreemap() {
     const svg = document.getElementById("treemap-svg");
     const frame = document.getElementById("treemap-frame");
+    const smallContainer = document.getElementById("treemap-small-tiles");
     clear(svg);
+    if (smallContainer) {
+      clear(smallContainer);
+      smallContainer.hidden = true;
+    }
     const commit = getActiveCommit();
     if (!commit || !d3Lib) return;
     const diff = computeDiff(getBaseCommit(), commit);
+    const unit = treemapMetricUnit();
 
     const bc = document.getElementById("treemap-breadcrumb");
     clear(bc);
@@ -3647,7 +3754,9 @@
     }
     crumbs.forEach((c, i) => {
       if (i > 0) bc.appendChild(el("span", { className: "crumb-sep", text: "›" }));
-      bc.appendChild(el("button", { type: "button", className: "crumb-btn", text: c.label, onClick: c.onClick }));
+      const btn = el("button", { type: "button", className: "crumb-btn", text: c.label, onClick: c.onClick });
+      if (i === crumbs.length - 1) btn.setAttribute("aria-current", "location");
+      bc.appendChild(btn);
     });
 
     const legend = document.getElementById("treemap-legend");
@@ -3657,128 +3766,634 @@
     const H = Math.max(360, frame.clientHeight || 520);
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
 
-    let children = [];
+    const visibleContexts = getEffectiveContexts(commit);
+    const visibleMods = getVisibleModules(commit);
+    let hierarchyData = null;
+
     if (!state.treemapScope.context) {
-      children = getEffectiveContexts(commit).map((c) => ({
-        label: c.name || c.id,
-        sub: `${c.loc || 0} LOC`,
-        value: metricValue(c, "context"),
-        titleText: `${c.name || c.id} (${state.treemapMetric}: ${metricValue(c, "context")})`,
-        style: lensStyle(c, "context", commit, diff),
-        entity: { kind: "context", id: c.id, name: c.name || c.id, context: c.id, data: c },
-        drill: () => { state.treemapScope = { context: c.id, module: null }; renderTreemap(); },
-      }));
-    } else if (!state.treemapScope.module) {
-      children = getVisibleModules(commit)
-        .filter((m) => normCtx(m.context) === normCtx(state.treemapScope.context))
-        .map((m) => {
-          const ccInfo = formatModuleCC(m);
-          const ccSummary = ccInfo.available ? `${ccInfo.sumText} · Max ${ccInfo.maxValue}` : "CC N/A";
-          const val = metricValue(m, "module");
+      const ctxRawList = visibleContexts.map((c) => {
+        const mods = visibleMods.filter((m) => normCtx(m.context) === normCtx(c.id));
+        const modRaw = mods.reduce((sum, m) => sum + metricValue(m, "module"), 0);
+        const rawValue = mods.length ? modRaw : metricValue(c, "context");
+        return { ctx: c, mods, rawValue };
+      });
+      const grandTotal = ctxRawList.reduce((sum, entry) => sum + entry.rawValue, 0);
+      const ctxPct = computeTreemapPercentages(ctxRawList, grandTotal);
+
+      hierarchyData = {
+        name: "root",
+        isRoot: true,
+        children: ctxPct.items.map((entry) => {
+          const c = entry.ctx;
+          const ctxStyle = lensStyle(c, "context", commit, diff);
+          const ctxEntity = { kind: "context", id: c.id, name: c.name || c.id, context: c.id, data: c };
+          const modPct = computeTreemapPercentages(
+            entry.mods.map((m) => ({ mod: m, rawValue: metricValue(m, "module") })),
+            grandTotal
+          );
+          const modChildren = modPct.items.map((me) => {
+            const m = me.mod;
+            const ccInfo = formatModuleCC(m);
+            const ccSummary = ccInfo.available ? `${ccInfo.sumText} · Max ${ccInfo.maxValue}` : "CC N/A";
+            return {
+              label: m.short_name || m.module_name,
+              rawValue: me.rawValue,
+              layoutValue: treemapLayoutValue(me.rawValue),
+              pctOfParent: me.pctOfParent,
+              pctOfTotal: me.pctOfTotal,
+              titleText: `${m.short_name || m.module_name}: ${me.rawValue} ${unit} (${me.pctOfParent}% of ${c.name || c.id}, ${me.pctOfTotal}% total) · ${ccSummary}`,
+              style: lensStyle(m, "module", commit, diff),
+              entity: { kind: "module", id: m.id, name: m.short_name || m.module_name, module: m.id, context: m.context, data: m },
+              drill: () => { state.treemapScope = { context: c.id, module: m.id }; renderTreemap(); },
+            };
+          });
+          if (!modChildren.length) {
+            return {
+              label: c.name || c.id,
+              rawValue: entry.rawValue,
+              layoutValue: treemapLayoutValue(entry.rawValue),
+              pctOfParent: entry.pctOfParent,
+              pctOfTotal: entry.pctOfTotal,
+              titleText: `${c.name || c.id}: ${entry.rawValue} ${unit} (${entry.pctOfTotal}% total)`,
+              style: ctxStyle,
+              entity: ctxEntity,
+              drill: () => { state.treemapScope = { context: c.id, module: null }; renderTreemap(); },
+            };
+          }
           return {
-            label: m.short_name || m.module_name,
-            sub: `${m.loc || 0} LOC · ${ccSummary}`,
-            value: val,
-            titleText: `${m.short_name || m.module_name} (${state.treemapMetric}: ${val} · ${ccSummary})`,
-            style: lensStyle(m, "module", commit, diff),
-            entity: { kind: "module", id: m.id, name: m.short_name || m.module_name, module: m.id, context: m.context, data: m },
-            drill: () => { state.treemapScope.module = m.id; renderTreemap(); },
+            isGroup: true,
+            label: c.name || c.id,
+            rawValue: entry.rawValue,
+            pctOfParent: entry.pctOfParent,
+            pctOfTotal: entry.pctOfTotal,
+            headerText: `${c.name || c.id} · ${entry.rawValue} ${unit} (${entry.pctOfTotal}%)`,
+            titleText: `${c.name || c.id}: ${entry.rawValue} ${unit} (${entry.pctOfTotal}% of total)`,
+            style: ctxStyle,
+            entity: ctxEntity,
+            drill: () => { state.treemapScope = { context: c.id, module: null }; renderTreemap(); },
+            children: modChildren,
           };
-        });
+        }),
+      };
+    } else if (!state.treemapScope.module) {
+      const ctxMods = visibleMods.filter((m) => normCtx(m.context) === normCtx(state.treemapScope.context));
+      const modRawList = ctxMods.map((m) => {
+        const syms = [];
+        for (const cls of m.classes || []) {
+          syms.push({ kind: "class", sym: cls, rawValue: metricValue(cls, "class") });
+        }
+        for (const fn of m.functions || []) {
+          syms.push({ kind: "function", sym: fn, rawValue: metricValue(fn, "function") });
+        }
+        const rawValue = syms.length && state.treemapMetric !== "churn"
+          ? syms.reduce((sum, s) => sum + s.rawValue, 0)
+          : metricValue(m, "module");
+        return { mod: m, syms, rawValue };
+      });
+      const grandTotal = modRawList.reduce((sum, entry) => sum + entry.rawValue, 0);
+      const modPct = computeTreemapPercentages(modRawList, grandTotal);
+
+      hierarchyData = {
+        name: "root",
+        isRoot: true,
+        children: modPct.items.map((entry) => {
+          const m = entry.mod;
+          const modStyle = lensStyle(m, "module", commit, diff);
+          const modEntity = { kind: "module", id: m.id, name: m.short_name || m.module_name, module: m.id, context: m.context, data: m };
+          const modLabel = m.short_name || m.module_name;
+          if (!entry.syms.length) {
+            return {
+              label: modLabel,
+              rawValue: entry.rawValue,
+              layoutValue: treemapLayoutValue(entry.rawValue),
+              pctOfParent: entry.pctOfParent,
+              pctOfTotal: entry.pctOfTotal,
+              titleText: `${modLabel}: ${entry.rawValue} ${unit} (${entry.pctOfTotal}% of context)`,
+              style: modStyle,
+              entity: modEntity,
+              drill: () => { state.treemapScope.module = m.id; renderTreemap(); },
+            };
+          }
+          const symPct = computeTreemapPercentages(entry.syms, grandTotal);
+          return {
+            isGroup: true,
+            label: modLabel,
+            rawValue: entry.rawValue,
+            pctOfParent: entry.pctOfParent,
+            pctOfTotal: entry.pctOfTotal,
+            headerText: `${modLabel} · ${entry.rawValue} ${unit} (${entry.pctOfParent}%)`,
+            titleText: `${modLabel}: ${entry.rawValue} ${unit} (${entry.pctOfParent}% of context)`,
+            style: modStyle,
+            entity: modEntity,
+            drill: () => { state.treemapScope.module = m.id; renderTreemap(); },
+            children: symPct.items.map((se) => {
+              const s = se.sym;
+              const isCls = se.kind === "class";
+              const name = isCls ? s.name : `${s.name}()`;
+              return {
+                label: name,
+                rawValue: se.rawValue,
+                layoutValue: treemapLayoutValue(se.rawValue),
+                pctOfParent: se.pctOfParent,
+                pctOfTotal: se.pctOfTotal,
+                titleText: `${name}: ${se.rawValue} ${unit} (${se.pctOfParent}% of ${modLabel}, ${se.pctOfTotal}% of context)`,
+                style: lensStyle(s, se.kind, commit, diff),
+                entity: { kind: se.kind, id: s.id, name: s.name, module: m.id, context: m.context, data: s },
+              };
+            }),
+          };
+        }),
+      };
     } else {
-      const mod = getVisibleModules(commit).find((m) => m.id === state.treemapScope.module);
+      const mod = visibleMods.find((m) => m.id === state.treemapScope.module);
       if (mod) {
-        for (const cls of mod.classes || []) {
-          children.push({
-            label: cls.name,
-            sub: `${(cls.methods || []).length} methods`,
-            value: metricValue(cls, "class"),
-            style: lensStyle(cls, "class", commit, diff),
-            entity: { kind: "class", id: cls.id, name: cls.name, module: mod.id, context: mod.context, data: cls },
-          });
-        }
-        for (const fn of mod.functions || []) {
-          children.push({
-            label: `${fn.name}()`,
-            sub: `CC ${fn.complexity || 1}`,
-            value: metricValue(fn, "function"),
-            style: lensStyle(fn, "function", commit, diff),
-            entity: { kind: "function", id: fn.id, name: fn.name, module: mod.id, context: mod.context, data: fn },
-          });
-        }
+        const clsList = (mod.classes || []).map((cls) => ({
+          kind: "class",
+          obj: cls,
+          methods: cls.methods || [],
+          rawValue: metricValue(cls, "class"),
+        }));
+        const fnList = (mod.functions || []).map((fn) => ({
+          kind: "function",
+          obj: fn,
+          methods: [],
+          rawValue: metricValue(fn, "function"),
+        }));
+        const combined = clsList.concat(fnList);
+        const grandTotal = combined.reduce((sum, item) => sum + item.rawValue, 0);
+        const topPct = computeTreemapPercentages(combined, grandTotal);
+
+        hierarchyData = {
+          name: "root",
+          isRoot: true,
+          children: topPct.items.map((entry) => {
+            if (entry.kind === "class" && entry.methods.length) {
+              const cls = entry.obj;
+              const mPct = computeTreemapPercentages(
+                entry.methods.map((meth) => ({ meth, rawValue: metricValue(meth, "method") })),
+                grandTotal
+              );
+              return {
+                isGroup: true,
+                label: cls.name,
+                rawValue: entry.rawValue,
+                pctOfParent: entry.pctOfParent,
+                pctOfTotal: entry.pctOfTotal,
+                headerText: `${cls.name} · ${entry.rawValue} ${unit} (${entry.pctOfParent}%)`,
+                titleText: `${cls.name}: ${entry.rawValue} ${unit} (${entry.pctOfParent}% of module)`,
+                style: lensStyle(cls, "class", commit, diff),
+                entity: { kind: "class", id: cls.id, name: cls.name, module: mod.id, context: mod.context, data: cls },
+                children: mPct.items.map((me) => ({
+                  label: `${me.meth.name}()`,
+                  rawValue: me.rawValue,
+                  layoutValue: treemapLayoutValue(me.rawValue),
+                  pctOfParent: me.pctOfParent,
+                  pctOfTotal: me.pctOfTotal,
+                  titleText: `${me.meth.name}(): ${me.rawValue} ${unit} (${me.pctOfParent}% of ${cls.name}, ${me.pctOfTotal}% of module)`,
+                  style: lensStyle(me.meth, "method", commit, diff),
+                  entity: { kind: "method", id: me.meth.id, name: me.meth.name, module: mod.id, context: mod.context, data: me.meth },
+                })),
+              };
+            }
+            const obj = entry.obj;
+            const isCls = entry.kind === "class";
+            const label = isCls ? obj.name : `${obj.name}()`;
+            return {
+              label,
+              rawValue: entry.rawValue,
+              layoutValue: treemapLayoutValue(entry.rawValue),
+              pctOfParent: entry.pctOfParent,
+              pctOfTotal: entry.pctOfTotal,
+              titleText: `${label}: ${entry.rawValue} ${unit} (${entry.pctOfParent}% of module)`,
+              style: lensStyle(obj, entry.kind, commit, diff),
+              entity: { kind: entry.kind, id: obj.id, name: obj.name, module: mod.id, context: mod.context, data: obj },
+            };
+          }),
+        };
       }
     }
 
-    if (!children.length) return;
-    const root = d3Lib.hierarchy({ children }).sum((d) => d.value || 0).sort((a, b) => (b.value || 0) - (a.value || 0));
-    d3Lib.treemap().tile(d3Lib.treemapSquarify).size([W - 24, H - 24]).paddingInner(4)(root);
+    if (!hierarchyData || !hierarchyData.children || !hierarchyData.children.length) return;
 
-    const gRoot = d3Lib.select(svg).append("g").attr("transform", "translate(12,12)");
-    const cells = gRoot.selectAll("g.tm-cell").data(root.leaves()).join("g")
-      .attr("class", "svg-node tm-cell")
-      .attr("transform", (d) => `translate(${d.x0},${d.y0})`)
-      .on("click", (_ev, d) => {
+    const root = d3Lib.hierarchy(hierarchyData)
+      .sum((d) => (d.children && d.children.length ? 0 : (d.layoutValue || 0)))
+      .sort((a, b) => (b.value || 0) - (a.value || 0));
+
+    d3Lib.treemap()
+      .tile(d3Lib.treemapSquarify)
+      .size([W - 16, H - 16])
+      .paddingTop((d) => (d.depth === 1 && d.children && d.children.length ? 22 : 0))
+      .paddingInner(3)
+      .paddingOuter(4)(root);
+
+    const gRoot = d3Lib.select(svg).append("g").attr("transform", "translate(8,8)");
+
+    // Render nested group containers and clickable header bars.
+    const groups = root.descendants().filter((d) => d.depth === 1 && d.children && d.children.length);
+    const groupNodes = gRoot.selectAll("g.tm-group").data(groups).join("g")
+      .attr("class", "tm-group")
+      .attr("transform", (d) => `translate(${d.x0},${d.y0})`);
+
+    groupNodes.append("rect")
+      .attr("width", (d) => Math.max(0, d.x1 - d.x0))
+      .attr("height", (d) => Math.max(0, d.y1 - d.y0))
+      .attr("rx", 6)
+      .attr("fill", "rgba(241, 245, 249, 0.72)")
+      .attr("stroke", (d) => (d.data.style && d.data.style.stroke) || "#94a3b8")
+      .attr("stroke-width", 1.2);
+
+    const headerG = groupNodes.append("g")
+      .attr("class", "tm-group-header")
+      .attr("data-entity-id", (d) => d.data.entity.id)
+      .on("click", (ev, d) => {
+        ev.stopPropagation();
         selectEntity(d.data.entity);
+        syncTreemapSelectionHighlight(svg, smallContainer);
+      })
+      .on("dblclick", (ev, d) => {
+        ev.stopPropagation();
+        if (d.data.drill) d.data.drill();
+      });
+
+    headerG.append("rect")
+      .attr("width", (d) => Math.max(0, d.x1 - d.x0))
+      .attr("height", (d) => Math.min(20, Math.max(0, d.y1 - d.y0)))
+      .attr("rx", 5)
+      .attr("fill", (d) => (d.data.style && d.data.style.fill) || "#e2e8f0")
+      .attr("stroke", (d) => (d.data.style && d.data.style.stroke) || "#94a3b8")
+      .attr("stroke-width", 1);
+
+    headerG.append("title").text((d) => d.data.titleText || d.data.headerText || d.data.label);
+
+    headerG.filter((d) => (d.x1 - d.x0) >= 42)
+      .append("text")
+      .attr("x", 7)
+      .attr("y", 13.5)
+      .attr("font-size", 10.5)
+      .attr("font-weight", 700)
+      .attr("fill", (d) => (d.data.style && d.data.style.text) || "#0f172a")
+      .text((d) => trunc(d.data.headerText || d.data.label, Math.floor((d.x1 - d.x0 - 12) / 6.0)));
+
+    // Render leaf tiles and collect undersized tiles for pill fallback list.
+    const smallTiles = [];
+    const leaves = root.leaves();
+    const cells = gRoot.selectAll("g.tm-cell").data(leaves).join("g")
+      .attr("class", "svg-node tm-cell")
+      .attr("data-entity-id", (d) => d.data.entity.id)
+      .attr("transform", (d) => `translate(${d.x0},${d.y0})`)
+      .on("click", (ev, d) => {
+        ev.stopPropagation();
+        selectEntity(d.data.entity);
+        syncTreemapSelectionHighlight(svg, smallContainer);
+      })
+      .on("dblclick", (ev, d) => {
+        ev.stopPropagation();
         if (d.data.drill) d.data.drill();
       });
 
     cells.append("rect")
       .attr("width", (d) => Math.max(0, d.x1 - d.x0))
       .attr("height", (d) => Math.max(0, d.y1 - d.y0))
-      .attr("rx", 6)
+      .attr("rx", 4)
       .attr("fill", (d) => d.data.style.fill)
       .attr("stroke", (d) => d.data.style.stroke)
-      .attr("stroke-width", 1.5);
+      .attr("stroke-width", 1.2);
 
-    cells.append("title").text((d) => d.data.titleText || `${d.data.label} (${state.treemapMetric}: ${d.data.value})`);
+    cells.append("title").text((d) => d.data.titleText || `${d.data.label} (${state.treemapMetric}: ${d.data.rawValue})`);
 
-    cells.filter((d) => (d.x1 - d.x0) > 48 && (d.y1 - d.y0) > 24)
-      .append("text")
-      .attr("x", 9).attr("y", 19)
-      .attr("font-size", 11.5).attr("font-weight", 700)
-      .attr("fill", (d) => d.data.style.text)
-      .text((d) => trunc(d.data.label, Math.floor((d.x1 - d.x0 - 14) / 6.5)));
+    cells.each(function (d) {
+      const w = d.x1 - d.x0;
+      const h = d.y1 - d.y0;
+      if (w < 56 || h < 24) {
+        smallTiles.push(d.data);
+        return;
+      }
+      const g = d3Lib.select(this);
+      const maxChars = Math.max(4, Math.floor((w - 12) / 6.2));
+      g.append("text")
+        .attr("x", 6)
+        .attr("y", 15)
+        .attr("font-size", 11)
+        .attr("font-weight", 700)
+        .attr("fill", d.data.style.text)
+        .text(trunc(d.data.label, maxChars));
 
-    cells.filter((d) => (d.x1 - d.x0) > 64 && (d.y1 - d.y0) > 40)
-      .append("text")
-      .attr("x", 9).attr("y", 34)
-      .attr("font-size", 10).attr("opacity", 0.78)
-      .attr("fill", (d) => d.data.style.text)
-      .text((d) => trunc(d.data.sub, Math.floor((d.x1 - d.x0 - 14) / 5.8)));
+      if (h >= 38 && w >= 66) {
+        const line2 = `${d.data.rawValue} ${unit} · ${d.data.pctOfParent}%`;
+        g.append("text")
+          .attr("x", 6)
+          .attr("y", 29)
+          .attr("font-size", 9.5)
+          .attr("opacity", 0.86)
+          .attr("fill", d.data.style.text)
+          .text(trunc(line2, Math.max(4, Math.floor((w - 12) / 5.4))));
+      }
+      if (h >= 52 && w >= 78) {
+        const line3 = `${d.data.pctOfTotal}% total`;
+        g.append("text")
+          .attr("x", 6)
+          .attr("y", 42)
+          .attr("font-size", 9)
+          .attr("opacity", 0.72)
+          .attr("fill", d.data.style.text)
+          .text(trunc(line3, Math.max(4, Math.floor((w - 12) / 5.2))));
+      }
+    });
+
+    if (smallContainer && smallTiles.length) {
+      smallContainer.hidden = false;
+      smallContainer.appendChild(el("span", {
+        className: "tm-small-tiles-label",
+        text: `Small tiles (${smallTiles.length}):`,
+      }));
+      for (const tile of smallTiles) {
+        const pill = el("button", {
+          type: "button",
+          className: "tm-small-pill",
+          title: tile.titleText || tile.label,
+          text: `${tile.label} · ${tile.rawValue} (${tile.pctOfParent}%)`,
+        });
+        pill.setAttribute("data-entity-id", tile.entity.id);
+        pill.addEventListener("click", () => {
+          selectEntity(tile.entity);
+          syncTreemapSelectionHighlight(svg, smallContainer);
+        });
+        if (tile.drill) {
+          pill.addEventListener("dblclick", () => tile.drill());
+        }
+        smallContainer.appendChild(pill);
+      }
+    }
+
+    syncTreemapSelectionHighlight(svg, smallContainer);
   }
 
   // ── Tab 3: D3 DSM Dependency Structure Matrix ───────────────────────────────
+  function buildDsmModel(commit, options) {
+    const opts = options && typeof options === "object" ? options : {};
+    const scope = opts.scope === "modules" ? "modules" : "contexts";
+    const isCtx = scope === "contexts";
+    const contextFilter = opts.contextFilter || "all";
+    const sortMode = opts.sort === "alpha" ? "alpha" : "context_layer";
+    const cyclesOnly = Boolean(opts.cyclesOnly);
+    const addedSet = opts.addedEdges instanceof Set ? opts.addedEdges : new Set();
+
+    const layerRank = (layer) => {
+      const l = String(layer || "").toLowerCase();
+      if (l.includes("domain") || l.includes("core") || l.includes("kernel")) return 0;
+      if (l.includes("application") || l.includes("service") || l.includes("use_case")) return 1;
+      if (l.includes("port") || l.includes("contract") || l.includes("interface") || l.includes("schema")) return 2;
+      if (l.includes("infra") || l.includes("adapter") || l.includes("repository") || l.includes("db")) return 3;
+      if (l.includes("present") || l.includes("api") || l.includes("cli") || l.includes("ui") || l.includes("web")) return 4;
+      if (l.includes("test")) return 5;
+      return 6;
+    };
+
+    const rawCtxList = Array.isArray(opts.effectiveContexts)
+      ? opts.effectiveContexts
+      : ((commit && commit.contexts) || []);
+    const rawModList = Array.isArray(opts.visibleModules)
+      ? opts.visibleModules
+      : ((commit && commit.modules) || []);
+
+    const cycleInfo = getCycleEdgeKeySet(commit, isCtx ? 0 : 1);
+    let items = isCtx
+      ? rawCtxList.slice()
+      : rawModList.filter((m) => m && m.is_populated);
+
+    if (!isCtx && contextFilter && contextFilter !== "all") {
+      const targetCtx = String(contextFilter).toLowerCase();
+      items = items.filter((m) => String(m.context || "").toLowerCase() === targetCtx);
+    }
+
+    if (cyclesOnly) {
+      items = items.filter((it) => cycleInfo.nodeSet.has(it.id));
+    }
+
+    const displayName = (it) => String(isCtx ? (it.name || it.id) : (it.short_name || it.module_name || it.id));
+    items.sort((a, b) => {
+      if (sortMode === "alpha") {
+        return displayName(a).localeCompare(displayName(b));
+      }
+      if (isCtx) {
+        const za = layerRank(a.zone || a.layer || "");
+        const zb = layerRank(b.zone || b.layer || "");
+        if (za !== zb) return za - zb;
+        return displayName(a).localeCompare(displayName(b));
+      }
+      const ca = String(a.context || "").toLowerCase();
+      const cb = String(b.context || "").toLowerCase();
+      if (ca !== cb) return ca.localeCompare(cb);
+      const la = layerRank(a.layer || "");
+      const lb = layerRank(b.layer || "");
+      if (la !== lb) return la - lb;
+      return displayName(a).localeCompare(displayName(b));
+    });
+
+    const itemById = new Map(items.map((it) => [it.id, it]));
+    const rawEdges = isCtx
+      ? ((commit && commit.edges && commit.edges.context_deps) || [])
+      : ((commit && commit.edges && commit.edges.module_deps) || []);
+
+    const edgeMap = new Map();
+    const rowTotals = new Map(items.map((it) => [it.id, { outEdges: 0, outWeight: 0 }]));
+    const colTotals = new Map(items.map((it) => [it.id, { inEdges: 0, inWeight: 0 }]));
+    let maxWeight = 0;
+
+    for (const e of rawEdges) {
+      const src = e.source || e[0];
+      const dst = e.target || e[1];
+      if (!itemById.has(src) || !itemById.has(dst) || src === dst) continue;
+      const key = `${src}->${dst}`;
+      const evidences = Array.isArray(e.evidences) ? e.evidences : [];
+      const weight = Number(e.weight || evidences.length || 1);
+      const srcObj = itemById.get(src);
+      const dstObj = itemById.get(dst);
+      const isInternal = isCtx
+        ? false
+        : String(srcObj.context || "").toLowerCase() === String(dstObj.context || "").toLowerCase();
+
+      edgeMap.set(key, {
+        source: src,
+        target: dst,
+        weight,
+        modulePairs: Number(e.module_pairs || e.modulePairs || 0),
+        evidences,
+        isCycle: cycleInfo.edgeSet.has(key),
+        isAdded: addedSet.has(key),
+        edgeKind: isCtx ? "context" : "module",
+        isInternal,
+      });
+
+      if (weight > maxWeight) maxWeight = weight;
+      const rt = rowTotals.get(src);
+      if (rt) {
+        rt.outEdges += 1;
+        rt.outWeight += weight;
+      }
+      const ct = colTotals.get(dst);
+      if (ct) {
+        ct.inEdges += 1;
+        ct.inWeight += weight;
+      }
+    }
+
+    const groupPalette = ["#3b82f6", "#14b8a6", "#a855f7", "#f59e0b", "#22c55e", "#ec4899", "#64748b"];
+    const groups = [];
+    if (!isCtx && sortMode === "context_layer" && items.length) {
+      let currentCtx = null;
+      let start = 0;
+      let gIdx = 0;
+      items.forEach((it, idx) => {
+        const ctxKey = String(it.context || "unknown");
+        if (ctxKey !== currentCtx) {
+          if (currentCtx !== null) {
+            groups.push({
+              context: currentCtx,
+              start,
+              end: idx - 1,
+              count: idx - start,
+              color: groupPalette[gIdx % groupPalette.length],
+            });
+            gIdx += 1;
+          }
+          currentCtx = ctxKey;
+          start = idx;
+        }
+      });
+      if (currentCtx !== null) {
+        groups.push({
+          context: currentCtx,
+          start,
+          end: items.length - 1,
+          count: items.length - start,
+          color: groupPalette[gIdx % groupPalette.length],
+        });
+      }
+    }
+
+    let emptyReason = "";
+    if (!items.length) {
+      emptyReason = cyclesOnly
+        ? "No dependency cycles detected in this scope."
+        : "No dependencies at this commit.";
+    }
+
+    return {
+      items,
+      edgeMap,
+      rowTotals,
+      colTotals,
+      maxWeight,
+      groups,
+      cycleInfo,
+      emptyReason,
+    };
+  }
+
+  function dsmHeatColor(weight, maxWeight) {
+    const ratio = maxWeight > 0 ? clamp(weight / maxWeight, 0, 1) : 0;
+    if (ratio <= 0.25) return { fill: "#dbeafe", text: "#1e3a8a" };
+    if (ratio <= 0.55) return { fill: "#93c5fd", text: "#0f172a" };
+    if (ratio <= 0.8) return { fill: "#3b82f6", text: "#ffffff" };
+    return { fill: "#1d4ed8", text: "#ffffff" };
+  }
+
+  function syncDsmContextFilter(commit) {
+    const sel = document.getElementById("dsm-context-filter");
+    if (!sel) return;
+    const isCtx = state.dsmScope === "contexts";
+    sel.disabled = isCtx;
+    sel.hidden = isCtx;
+    if (isCtx) return;
+
+    const contexts = getEffectiveContexts(commit);
+    const prev = state.dsmContextFilter || "all";
+    clear(sel);
+    sel.appendChild(el("option", { value: "all", text: "All contexts" }));
+    let found = prev === "all";
+    for (const c of contexts) {
+      sel.appendChild(el("option", { value: c.id, text: c.name || c.id }));
+      if (c.id === prev) found = true;
+    }
+    state.dsmContextFilter = found ? prev : "all";
+    sel.value = state.dsmContextFilter;
+  }
+
   function renderDSM() {
     const svg = document.getElementById("dsm-svg");
+    const frame = document.getElementById("dsm-frame");
+    const infoEl = document.getElementById("dsm-info");
+    const cyclePill = document.getElementById("dsm-cycle-pill");
     clear(svg);
     const commit = getActiveCommit();
     if (!commit || !d3Lib) return;
     const diff = computeDiff(getBaseCommit(), commit);
 
     const isCtx = state.dsmScope === "contexts";
-    const items = isCtx ? getEffectiveContexts(commit) : getVisibleModules(commit).filter((m) => m.is_populated);
-    const edges = isCtx ? ((commit.edges && commit.edges.context_deps) || []) : ((commit.edges && commit.edges.module_deps) || []);
-    const addedSet = isCtx ? diff.addedContextEdges : diff.addedModuleEdges;
+    syncDsmContextFilter(commit);
 
+    const sortSel = document.getElementById("dsm-sort-select");
+    if (sortSel) sortSel.value = state.dsmSort;
+    const cycChk = document.getElementById("chk-dsm-cycles-only");
+    if (cycChk) cycChk.checked = Boolean(state.dsmCyclesOnly);
+
+    const model = buildDsmModel(commit, {
+      scope: state.dsmScope,
+      contextFilter: state.dsmContextFilter,
+      sort: state.dsmSort,
+      cyclesOnly: state.dsmCyclesOnly,
+      addedEdges: isCtx ? diff.addedContextEdges : diff.addedModuleEdges,
+      visibleModules: getVisibleModules(commit),
+      effectiveContexts: getEffectiveContexts(commit),
+    });
+
+    if (cyclePill) {
+      const cycCount = model.cycleInfo.cycles.length;
+      if (cycCount === 0) {
+        cyclePill.textContent = "0 cycles";
+        cyclePill.className = "pill pill-slate";
+      } else {
+        cyclePill.textContent = `⚠ ${cycCount} cycle${cycCount === 1 ? "" : "s"}`;
+        cyclePill.className = "pill pill-rose";
+      }
+    }
+
+    const items = model.items;
     const n = items.length;
     if (!n) {
-      svg.setAttribute("width", "400");
-      svg.setAttribute("height", "80");
-      svg.appendChild(svgEl("text", { x: 20, y: 40, fill: "#64748b", "font-size": 13 }, "No dependencies at this commit."));
+      svg.setAttribute("width", "480");
+      svg.setAttribute("height", "96");
+      svg.appendChild(svgEl("text", {
+        x: 20,
+        y: 48,
+        class: "dsm-empty-state",
+      }, model.emptyReason || "No dependencies at this commit."));
       return;
     }
 
-    const labelW = 185;
-    const cell = clamp(Math.floor(540 / Math.max(1, n)), 16, 36);
+    const labelW = 190;
+    const bandW = model.groups.length ? 16 : 0;
+    const totalsW = 54;
+    const frameW = Math.max(520, (frame && frame.clientWidth) || 840);
+    const frameH = Math.max(420, (frame && frame.clientHeight) || 560);
+    const available = Math.min(frameW - labelW - bandW - totalsW - 40, frameH - labelW - bandW - totalsW - 40);
+    const minCell = isCtx ? 28 : 20;
+    const maxCell = isCtx ? 52 : 34;
+    const cell = clamp(Math.floor(Math.max(available, minCell * n) / Math.max(1, n)), minCell, maxCell);
     const size = n * cell;
-    const totalW = labelW + size + 30;
-    const totalH = labelW + size + 30;
+    const originX = labelW + bandW;
+    const originY = labelW + bandW;
+    const totalW = originX + size + totalsW + 24;
+    const totalH = originY + size + totalsW + 24;
     svg.setAttribute("width", String(totalW));
     svg.setAttribute("height", String(totalH));
 
     const ids = items.map((it) => it.id);
     const band = d3Lib.scaleBand().domain(ids).range([0, size]).padding(0.08);
-    const edgeSet = new Set(edges.map((e) => `${e.source || e[0]}->${e.target || e[1]}`));
+    const searchQ = (state.dsmSearch || "").toLowerCase();
+    const itemName = (it) => String(isCtx ? (it.name || it.id) : (it.short_name || it.module_name || it.id));
+    const matchesSearch = (it) => Boolean(searchQ && (itemName(it).toLowerCase().includes(searchQ) || String(it.id).toLowerCase().includes(searchQ)));
 
     const d3Svg = d3Lib.select(svg);
     const crossRow = d3Svg.append("rect").attr("x", 0).attr("y", 0).attr("width", totalW).attr("height", band.bandwidth())
@@ -3786,55 +4401,254 @@
     const crossCol = d3Svg.append("rect").attr("x", 0).attr("y", 0).attr("width", band.bandwidth()).attr("height", totalH)
       .attr("fill", "rgba(59,130,246,0.10)").style("visibility", "hidden");
 
+    // Render colored context group bands and separators for grouped Module DSM.
+    if (model.groups.length) {
+      const groupG = d3Svg.append("g");
+      for (const grp of model.groups) {
+        const startOffset = grp.start * cell;
+        const spanLen = grp.count * cell;
+        groupG.append("rect")
+          .attr("class", "dsm-group-band")
+          .attr("x", originX - bandW)
+          .attr("y", originY + startOffset)
+          .attr("width", bandW - 3)
+          .attr("height", Math.max(0, spanLen - 2))
+          .attr("rx", 3)
+          .attr("fill", grp.color)
+          .append("title").text(`Context: ${grp.context} (${grp.count} modules)`);
+
+        groupG.append("rect")
+          .attr("class", "dsm-group-band")
+          .attr("x", originX + startOffset)
+          .attr("y", originY - bandW)
+          .attr("width", Math.max(0, spanLen - 2))
+          .attr("height", bandW - 3)
+          .attr("rx", 3)
+          .attr("fill", grp.color)
+          .append("title").text(`Context: ${grp.context} (${grp.count} modules)`);
+
+        if (grp.start > 0) {
+          groupG.append("line")
+            .attr("x1", originX - bandW)
+            .attr("x2", originX + size + totalsW)
+            .attr("y1", originY + startOffset - 1)
+            .attr("y2", originY + startOffset - 1)
+            .attr("stroke", "#475569")
+            .attr("stroke-width", 1.2);
+          groupG.append("line")
+            .attr("x1", originX + startOffset - 1)
+            .attr("x2", originX + startOffset - 1)
+            .attr("y1", originY - bandW)
+            .attr("y2", originY + size + totalsW)
+            .attr("stroke", "#475569")
+            .attr("stroke-width", 1.2);
+        }
+      }
+    }
+
+    const selectDsmItem = (item) => {
+      state.selectedDsmCellKey = null;
+      state.selectedEdge = null;
+      selectEntity({
+        kind: isCtx ? "context" : "module",
+        id: item.id,
+        name: itemName(item),
+        module: isCtx ? null : item.id,
+        context: isCtx ? item.id : item.context,
+        data: item,
+      });
+    };
+
     const labelsG = d3Svg.append("g");
     items.forEach((it) => {
-      const label = trunc(isCtx ? (it.name || it.id) : (it.short_name || it.module_name), 24);
-      const pos = labelW + (band(it.id) || 0) + band.bandwidth() / 2;
-      labelsG.append("text").attr("x", labelW - 8).attr("y", pos + 4).attr("text-anchor", "end")
-        .attr("font-size", 10.5).attr("font-weight", 600).attr("fill", "#334155").text(label);
-      labelsG.append("text").attr("transform", `translate(${pos + 3},${labelW - 8}) rotate(-55)`)
-        .attr("font-size", 10.5).attr("font-weight", 600).attr("fill", "#334155").text(label);
+      const label = trunc(itemName(it), 24);
+      const pos = (band(it.id) || 0) + band.bandwidth() / 2;
+      const hit = matchesSearch(it);
+
+      if (hit) {
+        labelsG.append("rect")
+          .attr("x", 4)
+          .attr("y", originY + (band(it.id) || 0))
+          .attr("width", originX - bandW - 8)
+          .attr("height", band.bandwidth())
+          .attr("rx", 3)
+          .attr("fill", "rgba(59,130,246,0.12)");
+      }
+
+      labelsG.append("text")
+        .attr("x", labelW - 8)
+        .attr("y", originY + pos + 3.5)
+        .attr("text-anchor", "end")
+        .attr("font-size", 10.5)
+        .attr("font-weight", hit ? 800 : 600)
+        .attr("fill", hit ? "#1d4ed8" : "#334155")
+        .attr("class", hit ? "dsm-label-match" : "")
+        .style("cursor", "pointer")
+        .on("click", () => selectDsmItem(it))
+        .text(label);
+
+      labelsG.append("text")
+        .attr("transform", `translate(${originX + pos + 3},${labelW - 8}) rotate(-55)`)
+        .attr("font-size", 10.5)
+        .attr("font-weight", hit ? 800 : 600)
+        .attr("fill", hit ? "#1d4ed8" : "#334155")
+        .attr("class", hit ? "dsm-label-match" : "")
+        .style("cursor", "pointer")
+        .on("click", () => selectDsmItem(it))
+        .text(label);
+    });
+
+    // Margin headers and totals for Out (row) and In (column).
+    const totalsG = d3Svg.append("g");
+    totalsG.append("text")
+      .attr("x", originX + size + 10)
+      .attr("y", originY - 8)
+      .attr("class", "dsm-total-label")
+      .text("Out");
+    totalsG.append("text")
+      .attr("x", originX - 8)
+      .attr("y", originY + size + 18)
+      .attr("text-anchor", "end")
+      .attr("class", "dsm-total-label")
+      .text("In");
+
+    items.forEach((it) => {
+      const pos = (band(it.id) || 0) + band.bandwidth() / 2;
+      const rt = model.rowTotals.get(it.id) || { outEdges: 0, outWeight: 0 };
+      const ct = model.colTotals.get(it.id) || { inEdges: 0, inWeight: 0 };
+      totalsG.append("text")
+        .attr("x", originX + size + 10)
+        .attr("y", originY + pos + 3.5)
+        .attr("class", "dsm-total-label")
+        .text(rt.outWeight ? String(rt.outWeight) : "0")
+        .append("title").text(`${itemName(it)} outgoing: ${rt.outEdges} deps (${rt.outWeight} imports)`);
+
+      totalsG.append("text")
+        .attr("x", originX + pos)
+        .attr("y", originY + size + 18)
+        .attr("text-anchor", "middle")
+        .attr("class", "dsm-total-label")
+        .text(ct.inWeight ? String(ct.inWeight) : "0")
+        .append("title").text(`${itemName(it)} incoming: ${ct.inEdges} deps (${ct.inWeight} imports)`);
     });
 
     const cellsData = [];
     items.forEach((rowItem, r) => {
       items.forEach((colItem, c) => {
         const key = `${rowItem.id}->${colItem.id}`;
+        const edge = model.edgeMap.get(key) || null;
         cellsData.push({
-          rowItem, colItem,
+          key,
+          rowItem,
+          colItem,
           isDiag: r === c,
-          hasEdge: edgeSet.has(key),
-          isAdded: addedSet.has(key),
+          edge,
+          isMatch: matchesSearch(rowItem) || matchesSearch(colItem),
         });
       });
     });
 
-    d3Svg.append("g").attr("transform", `translate(${labelW},${labelW})`)
-      .selectAll("rect").data(cellsData).join("rect")
-      .attr("x", (d) => band(d.colItem.id) || 0)
-      .attr("y", (d) => band(d.rowItem.id) || 0)
+    const matrixG = d3Svg.append("g").attr("transform", `translate(${originX},${originY})`);
+    const cellG = matrixG.selectAll("g.dsm-cell").data(cellsData).join("g")
+      .attr("class", "dsm-cell")
+      .attr("transform", (d) => `translate(${band(d.colItem.id) || 0},${band(d.rowItem.id) || 0})`)
+      .style("cursor", "pointer")
+      .on("pointerenter", (_ev, d) => {
+        crossRow.attr("y", originY + (band(d.rowItem.id) || 0)).style("visibility", "visible");
+        crossCol.attr("x", originX + (band(d.colItem.id) || 0)).style("visibility", "visible");
+      })
+      .on("click", (_ev, d) => {
+        if (d.isDiag) {
+          selectDsmItem(d.rowItem);
+          return;
+        }
+        if (d.edge) {
+          state.selectedDsmCellKey = d.key;
+          state.activeDocId = null;
+          state.docReturnState = null;
+          state.showCyclesInInspector = false;
+          state.selectedEdge = {
+            id: d.key,
+            source: d.edge.source,
+            target: d.edge.target,
+            edgeKind: d.edge.edgeKind,
+            weight: d.edge.weight,
+            modulePairs: d.edge.modulePairs,
+            evidences: d.edge.evidences,
+            isCycle: d.edge.isCycle,
+            isInternal: d.edge.isInternal,
+            label: String(d.edge.weight),
+          };
+          if (!state.inspectorOpen) toggleInspector(true);
+          renderInspector();
+          renderDSM();
+          return;
+        }
+        state.selectedDsmCellKey = null;
+        state.selectedEdge = null;
+        if (infoEl) {
+          infoEl.textContent = `No direct dependency: ${itemName(d.rowItem)} does not import ${itemName(d.colItem)}`;
+        }
+        renderInspector();
+        renderDSM();
+      });
+
+    cellG.append("rect")
       .attr("width", band.bandwidth())
       .attr("height", band.bandwidth())
       .attr("rx", 3)
-      .attr("fill", (d) => d.isDiag ? "#e2e8f0" : d.isAdded ? "#22c55e" : d.hasEdge ? "#3b82f6" : "#ffffff")
-      .attr("stroke", "#cbd5e1").attr("stroke-width", 0.7)
-      .style("cursor", "pointer")
-      .on("pointerenter", (_ev, d) => {
-        crossRow.attr("y", labelW + (band(d.rowItem.id) || 0)).style("visibility", "visible");
-        crossCol.attr("x", labelW + (band(d.colItem.id) || 0)).style("visibility", "visible");
+      .attr("class", (d) => {
+        const cls = [];
+        if (d.edge && d.edge.isCycle) cls.push("dsm-cycle-cell");
+        if (state.selectedDsmCellKey && d.key === state.selectedDsmCellKey) cls.push("dsm-cell-selected");
+        return cls.join(" ");
       })
-      .on("click", (_ev, d) => {
-        selectEntity({
-          kind: isCtx ? "context" : "module",
-          id: d.rowItem.id,
-          name: d.rowItem.name || d.rowItem.short_name || d.rowItem.id,
-          module: isCtx ? null : d.rowItem.id,
-          context: isCtx ? d.rowItem.id : d.rowItem.context,
-          data: d.rowItem,
-        });
+      .attr("fill", (d) => {
+        if (d.isDiag) return "#e2e8f0";
+        if (d.edge) {
+          if (d.edge.isCycle) return "#ffe4e6";
+          if (d.edge.isAdded) return "#22c55e";
+          return dsmHeatColor(d.edge.weight, model.maxWeight).fill;
+        }
+        return d.isMatch ? "#f8fafc" : "#ffffff";
       })
-      .append("title")
-      .text((d) => `${d.rowItem.name || d.rowItem.short_name} → ${d.colItem.name || d.colItem.short_name}${d.isAdded ? " (NEW)" : d.hasEdge ? " (imports)" : ""}`);
+      .attr("stroke", (d) => {
+        if (state.selectedDsmCellKey && d.key === state.selectedDsmCellKey) return "#0f172a";
+        if (d.edge && d.edge.isCycle) return "#be123c";
+        return "#cbd5e1";
+      })
+      .attr("stroke-width", (d) => {
+        if (state.selectedDsmCellKey && d.key === state.selectedDsmCellKey) return 2.6;
+        if (d.edge && d.edge.isCycle) return 2.2;
+        return 0.7;
+      });
+
+    cellG.filter((d) => Boolean(d.edge) && band.bandwidth() >= 20)
+      .append("text")
+      .attr("x", band.bandwidth() / 2)
+      .attr("y", band.bandwidth() / 2 + 3.5)
+      .attr("text-anchor", "middle")
+      .attr("font-size", band.bandwidth() >= 26 ? 10 : 8.5)
+      .attr("font-weight", 700)
+      .attr("pointer-events", "none")
+      .attr("fill", (d) => {
+        if (d.edge.isCycle) return "#881337";
+        if (d.edge.isAdded) return "#052e16";
+        return dsmHeatColor(d.edge.weight, model.maxWeight).text;
+      })
+      .text((d) => (d.edge.isCycle ? `↻${d.edge.weight}` : String(d.edge.weight)));
+
+    cellG.append("title").text((d) => {
+      if (d.isDiag) return `Self (diagonal): ${itemName(d.rowItem)}`;
+      if (d.edge) {
+        const flags = [];
+        if (d.edge.isCycle) flags.push("CYCLE");
+        if (d.edge.isAdded) flags.push("NEW in diff");
+        const suffix = flags.length ? ` [${flags.join(", ")}]` : "";
+        return `${itemName(d.rowItem)} → ${itemName(d.colItem)}: ${d.edge.weight} import(s)${suffix} · Click to inspect evidences`;
+      }
+      return `${itemName(d.rowItem)} → ${itemName(d.colItem)}: no direct dependency`;
+    });
 
     d3Svg.on("pointerleave", () => {
       crossRow.style("visibility", "hidden");
