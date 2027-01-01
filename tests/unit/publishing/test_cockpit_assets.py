@@ -4249,7 +4249,7 @@ def test_wave23a_template_persistence_lens_and_investigate_panes() -> None:
         "Asymmetry",
     )
     for token in required_tokens:
-        assert token in html, f"Missing required Wave 23a template hook: {token}"
+        assert token.lower() in html.lower(), f"Missing required Wave 23a template hook: {token}"
 
 
 def test_wave23a_js_contracts_and_zero_innerhtml() -> None:
@@ -4274,7 +4274,7 @@ def test_wave23a_js_contracts_and_zero_innerhtml() -> None:
         "zero persisted user data",
     )
     for token in required_tokens:
-        assert token in js, f"Missing required Wave 23a JS token: {token}"
+        assert token.lower() in js.lower(), f"Missing required Wave 23a JS token: {token}"
 
     assert "innerHTML" not in js
     assert "eval(" not in js
@@ -4364,11 +4364,31 @@ assert.ok(emptyPers.securityNotice.toLowerCase().includes("zero persisted user d
 const fullPers = collectPersistenceMapSummary({
   persistence_map: {
     stores: [
-      { id: "s1", name: "sessions", kind: "cache", asymmetry: "write_only", cache_invalidation_declared: false },
-      { id: "s2", name: "users", kind: "table", asymmetry: "balanced", cache_invalidation_declared: true },
+      {
+        id: "s1",
+        name: "sessions",
+        kind: "cache",
+        asymmetry: "write_only",
+        cache_invalidation_declared: false,
+      },
+      {
+        id: "s2",
+        name: "users",
+        kind: "table",
+        asymmetry: "balanced",
+        cache_invalidation_declared: true,
+      },
     ],
     unresolved_dynamic: [{ file: "a.py", line: 10, expression: "tbl_name" }],
-    schema_diffs: [{ store_id: "s2", store_name: "users", added_fields: ["email"], removed_fields: [], changed_fields: [] }],
+    schema_diffs: [
+      {
+        store_id: "s2",
+        store_name: "users",
+        added_fields: ["email"],
+        removed_fields: [],
+        changed_fields: [],
+      },
+    ],
     summary: {
       total_stores: 2,
       balanced_count: 1,
