@@ -3760,7 +3760,10 @@
     });
 
     const legend = document.getElementById("treemap-legend");
-    renderUniversalLegend(legend, "panel-treemap", commit);
+    if (legend) {
+      clear(legend);
+      legend.hidden = true;
+    }
 
     const W = Math.max(600, frame.clientWidth || 900);
     const H = Math.max(360, frame.clientHeight || 520);
@@ -3979,12 +3982,13 @@
       .sum((d) => (d.children && d.children.length ? 0 : (d.layoutValue || 0)))
       .sort((a, b) => (b.value || 0) - (a.value || 0));
 
+    // Set paddingOuter before paddingTop so D3 preserves the group header band.
     d3Lib.treemap()
       .tile(d3Lib.treemapSquarify)
       .size([W - 16, H - 16])
-      .paddingTop((d) => (d.depth === 1 && d.children && d.children.length ? 22 : 0))
       .paddingInner(3)
-      .paddingOuter(4)(root);
+      .paddingOuter(4)
+      .paddingTop((d) => (d.depth === 1 && d.children && d.children.length ? 24 : 0))(root);
 
     const gRoot = d3Lib.select(svg).append("g").attr("transform", "translate(8,8)");
 
