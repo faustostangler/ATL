@@ -31,6 +31,10 @@ from atl.atlas_synthesis.domain.effects_analyzer import (
     summarize_commit_effects,
 )
 from atl.atlas_synthesis.domain.errors import SnapshotMismatchError
+from atl.atlas_synthesis.domain.external_deps import (
+    analyze_external_dependencies,
+    diff_external_dependencies,
+)
 from atl.atlas_synthesis.domain.graph_builder import build_edges, slice_snippet
 from atl.atlas_synthesis.domain.metrics import (
     CumulativeState,
@@ -777,6 +781,24 @@ def _build_commit_entry(
         pyproject_text=pyproject_text,
     )
 
+    uv_lock_text = source_lookup(snapshot.rev, "uv.lock") if source_lookup else None
+    package_json_text = source_lookup(snapshot.rev, "package.json") if source_lookup else None
+    package_lock_text = source_lookup(snapshot.rev, "package-lock.json") if source_lookup else None
+    notices_text = source_lookup(snapshot.rev, "THIRD_PARTY_NOTICES.md") if source_lookup else None
+    sbom_cdx_text = source_lookup(snapshot.rev, "sbom.cdx.json") if source_lookup else None
+    sbom_spdx_text = source_lookup(snapshot.rev, "sbom.spdx.json") if source_lookup else None
+    vuln_report_text = source_lookup(snapshot.rev, "vulns.json") if source_lookup else None
+    external_deps_payload = analyze_external_dependencies(
+        modules=modules_payload,
+        pyproject_text=pyproject_text,
+        uv_lock_text=uv_lock_text,
+        package_json_text=package_json_text,
+        package_lock_text=package_lock_text,
+        notices_text=notices_text,
+        sbom_text=sbom_cdx_text if sbom_cdx_text is not None else sbom_spdx_text,
+        vuln_report_text=vuln_report_text,
+    )
+
     return {
         "index": index,
         "sha": commit.sha,
@@ -850,6 +872,7 @@ def _build_commit_entry(
         "effects_summary": effects_summary,
         "config_map": config_analysis["config_map"],
         "public_surface": public_surface_payload,
+        "external_deps": external_deps_payload,
     }
 
 
@@ -910,6 +933,7 @@ def build_atlas_payload(
     # Walk timeline unioning all parent states while keeping sibling branches isolated.
     state_by_sha: dict[str, CumulativeState] = {}
     public_surface_by_sha: dict[str, dict[str, Any]] = {}
+    external_deps_by_sha: dict[str, dict[str, Any]] = {}
     lineage_records: dict[str, dict[str, Any]] = {}
     doc_latest_path_rev: dict[str, tuple[str, str]] = {}
     commits_payload: list[dict[str, Any]] = []
@@ -950,6 +974,15 @@ def build_atlas_payload(
             else empty_public_surface_diff(entry["public_surface"])
         )
         public_surface_by_sha[commit.sha] = entry["public_surface"]
+        parent_deps = external_deps_by_sha.get(parent_shas[0]) if parent_shas else None
+        version_diff = (
+            diff_external_dependencies(parent_deps, entry["external_deps"])
+            if parent_deps is not None
+            else []
+        )
+        entry["external_deps"]["version_diff_vs_parent"] = version_diff
+        entry["external_deps"]["summary"]["version_change_count"] = len(version_diff)
+        external_deps_by_sha[commit.sha] = entry["external_deps"]
         entry["branches"] = sorted(branch_names_by_index.get(index, []))
         commits_payload.append(entry)
 

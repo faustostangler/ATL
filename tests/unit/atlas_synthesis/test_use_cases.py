@@ -97,6 +97,13 @@ def test_synthesize_atlas_memoizes_source_reads_and_persists(tmp_path: Path) -> 
         (rev, "coverage.xml"): 1,
         (rev, "coverage.json"): 1,
         (rev, "lcov.info"): 1,
+        (rev, "uv.lock"): 1,
+        (rev, "package.json"): 1,
+        (rev, "package-lock.json"): 1,
+        (rev, "THIRD_PARTY_NOTICES.md"): 1,
+        (rev, "sbom.cdx.json"): 1,
+        (rev, "sbom.spdx.json"): 1,
+        (rev, "vulns.json"): 1,
     }
     assert len(store.saved) == 1
     assert store.saved[0][0] == out_path

@@ -1392,8 +1392,7 @@ def test_build_atlas_payload_wave22b_external_deps_and_version_diff() -> None:
     snap2 = RepoSnapshot(rev=sha2, commit_sha=sha2, modules=(mod_cfg,))
 
     pyproject = (
-        '[project]\nname = "atl"\nversion = "1.0.0"\n'
-        'dependencies = ["pydantic-settings>=2.7.0"]\n'
+        '[project]\nname = "atl"\nversion = "1.0.0"\ndependencies = ["pydantic-settings>=2.7.0"]\n'
     )
     lock1 = (
         "version = 1\n\n"
@@ -1415,11 +1414,7 @@ def test_build_atlas_payload_wave22b_external_deps_and_version_diff() -> None:
         'name = "python-dotenv"\n'
         'version = "1.0.0"\n'
     )
-    notices = (
-        "| Library | Version | License |\n"
-        "| :--- | :--- | :--- |\n"
-        "| `d3` | `7.9.2` | ISC |\n"
-    )
+    notices = "| Library | Version | License |\n| :--- | :--- | :--- |\n| `d3` | `7.9.2` | ISC |\n"
     sources: dict[tuple[str, str], str] = {
         (sha1, "pyproject.toml"): pyproject,
         (sha1, "uv.lock"): lock1,

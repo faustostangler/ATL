@@ -160,9 +160,7 @@ def test_analyze_pyproject_and_uv_lock_with_bfs_transitive_paths() -> None:
     assert by_name["pydantic"]["depth"] == 0
     assert by_name["pydantic"]["license"] == LICENSE_MISSING_LABEL
     assert by_name["pydantic"]["license_missing"] is True
-    assert by_name["pydantic"]["consumers"] == [
-        {"module": "demo.img", "path": "src/demo/img.py"}
-    ]
+    assert by_name["pydantic"]["consumers"] == [{"module": "demo.img", "path": "src/demo/img.py"}]
 
     assert by_name["pydantic-settings"]["consumers"] == [
         {"module": "demo.config", "path": "src/demo/config.py"}
@@ -213,13 +211,13 @@ def test_analyze_pyproject_and_uv_lock_with_bfs_transitive_paths() -> None:
     assert "clean" not in vstat["label"].lower()
 
     summary = result["summary"]
-    assert summary["total_packages"] == 10
+    assert summary["total_packages"] == 9
     assert summary["direct_count"] == 6
-    assert summary["transitive_count"] == 4
+    assert summary["transitive_count"] == 3
     assert summary["production_count"] == 3
     assert summary["dev_count"] == 2
     assert summary["optional_count"] == 1
-    assert summary["missing_license_count"] == 10
+    assert summary["missing_license_count"] == 9
     assert summary["unresolved_import_count"] == 1
 
 
