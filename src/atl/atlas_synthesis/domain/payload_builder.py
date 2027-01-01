@@ -325,6 +325,7 @@ def _build_branches_payload(
         tip = next((c for c in reversed(commits) if c.sha != WORKTREE_REV), None)
         tip_sha = tip.short_sha if tip else WORKTREE_REV
         full_tip_sha = tip.sha if tip else WORKTREE_REV
+        tip_ts = int(tip.file_ts) if tip is not None else 0
         return (
             [
                 {
@@ -336,6 +337,9 @@ def _build_branches_payload(
                     "commit_indices": all_indices,
                     "commit_count": len(all_indices),
                     "unique_commit_count": 0,
+                    "tip_ts": tip_ts,
+                    "branch_number": 1,
+                    "branch_code": "#b1",
                 }
             ],
             branch_names_by_index,
@@ -366,6 +370,20 @@ def _build_branches_payload(
         )
         if is_default and branch.tip_sha:
             head_sha = branch.tip_sha
+
+        # Resolve tip commit timestamp from full_tip_sha or newest non-worktree commit.
+        tip_index = sha_to_index.get(branch.full_tip_sha)
+        if tip_index is not None:
+            tip_ts = int(commits[tip_index].file_ts)
+        else:
+            non_wt_indices = [idx for idx in b_indices if commits[idx].sha != WORKTREE_REV]
+            if non_wt_indices:
+                tip_ts = int(commits[non_wt_indices[-1]].file_ts)
+            elif b_indices:
+                tip_ts = int(commits[b_indices[-1]].file_ts)
+            else:
+                tip_ts = 0
+
         branches_payload.append(
             {
                 "name": branch.name,
@@ -376,8 +394,20 @@ def _build_branches_payload(
                 "commit_indices": b_indices,
                 "commit_count": len(b_indices),
                 "unique_commit_count": unique_count,
+                "tip_ts": tip_ts,
             }
         )
+
+    # Order branches newest tip first, breaking ties by default status then name.
+    branches_payload.sort(
+        key=lambda b: (-int(b["tip_ts"]), not bool(b["is_default"]), str(b["name"]))
+    )
+
+    # Assign contiguous 1-based branch numbers and canonical "#bN" codes.
+    for branch_number, branch_entry in enumerate(branches_payload, start=1):
+        branch_entry["branch_number"] = branch_number
+        branch_entry["branch_code"] = f"#b{branch_number}"
+
     return branches_payload, branch_names_by_index, head_sha
 
 
@@ -909,6 +939,7 @@ def _build_commit_entry(
         "parents": list(commit.parents),
         "iso_date": commit.iso_date,
         "file_ts": commit.file_ts,
+        "ingestion_state": "ready",
         "author": commit.author,
         "subject": commit.subject,
         "body": commit.body,
