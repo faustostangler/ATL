@@ -9,9 +9,9 @@ Key dependencies:
     Standard library only (`dataclasses`, `typing`).
 
 Public exports:
-    `DocInfo`, `EMPTY_DOC`, `FieldInfo`, `FunctionInfo`, `ClassInfo`,
-    `TypeAliasInfo`, `ConstantInfo`, `ModuleSnapshot`, `TestModuleInfo`,
-    `RepoSnapshot`, `SymbolDelta`.
+    `DocInfo`, `EMPTY_DOC`, `ImportEvidence`, `FieldInfo`, `FunctionInfo`,
+    `ClassInfo`, `TypeAliasInfo`, `ConstantInfo`, `ModuleSnapshot`,
+    `TestModuleInfo`, `RepoSnapshot`, `SymbolDelta`.
 
 Import side effects:
     None.
@@ -24,12 +24,23 @@ from typing import ClassVar, Literal
 
 
 @dataclass(frozen=True, slots=True)
+class ImportEvidence:
+    """Concrete source-level import occurrence with exact line and symbols."""
+
+    target_module: str
+    symbols: tuple[str, ...] = ()
+    lineno: int = 1
+    kind: str = "import"
+    resolution: Literal["resolved", "external", "ambiguous", "unresolved"] = "resolved"
+
+
+@dataclass(frozen=True, slots=True)
 class DocInfo:
     """Structured, immutable representation of a parsed docstring.
 
     Object invariant:
-        All collection fields are immutable tuples of `(name, description)`
-        string pairs rather than mutable dictionaries.
+        All collection fields are immutable tuples rather than mutable
+        dictionaries or lists.
 
     Attributes:
         summary: One-line or leading docstring summary.
@@ -38,6 +49,13 @@ class DocInfo:
         raises: Raised exception pairs `(exception_name, condition)`.
         attributes: Attribute documentation pairs `(attr_name, description)`.
         notes: Additional notes or remarks extracted from the docstring.
+        responsibility: Structured context or package responsibility statement.
+        start_here_if: Guidance indicating when readers should start here.
+        entry_points: Declared module or symbol entry point references.
+        inputs: Primary inputs accepted by the package or context.
+        outputs: Primary outputs produced by the package or context.
+        non_responsibilities: Explicit scope exclusions for the context.
+        see_also: Related ADR, SPEC, or module references.
     """
 
     summary: str = ""
@@ -46,6 +64,13 @@ class DocInfo:
     raises: tuple[tuple[str, str], ...] = ()
     attributes: tuple[tuple[str, str], ...] = ()
     notes: str = ""
+    responsibility: str = ""
+    start_here_if: str = ""
+    entry_points: tuple[str, ...] = ()
+    inputs: str = ""
+    outputs: str = ""
+    non_responsibilities: str = ""
+    see_also: tuple[str, ...] = ()
 
 
 EMPTY_DOC: DocInfo = DocInfo()
@@ -208,6 +233,7 @@ class ModuleSnapshot:
     internal_imports: tuple[str, ...] = ()
     external_imports: tuple[str, ...] = ()
     is_generated: bool = False
+    import_evidences: tuple[ImportEvidence, ...] = ()
 
     @property
     def is_populated(self) -> bool:

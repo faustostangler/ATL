@@ -17,9 +17,19 @@ _SECTION_HEADERS: dict[str, str] = {
     "raises": "raises",
     "note": "notes",
     "notes": "notes",
+    "responsibility": "responsibility",
+    "start here if": "start_here_if",
+    "entry points": "entry_points",
+    "entry point": "entry_points",
+    "inputs": "inputs",
+    "outputs": "outputs",
+    "non-responsibilities": "non_responsibilities",
+    "non responsibilities": "non_responsibilities",
+    "see also": "see_also",
 }
 
 _ENTRY_PATTERN = re.compile(r"^([A-Za-z_][A-Za-z0-9_.*]*)(?:\s*\([^)]*\))?\s*:\s*(.*)$")
+_LIST_MARKERS: tuple[str, ...] = ("- ", "* ", "• ")
 
 
 def _normalize_entry_list(items: list[tuple[str, list[str]]]) -> tuple[tuple[str, str], ...]:
@@ -27,11 +37,34 @@ def _normalize_entry_list(items: list[tuple[str, list[str]]]) -> tuple[tuple[str
     return tuple((name, " ".join(part for part in lines if part)) for name, lines in items)
 
 
+def _normalize_ref_list(lines: list[str]) -> tuple[str, ...]:
+    """Strip list markers/backticks, split commas, and deduplicate preserving order."""
+
+    # Extract each non-empty item while maintaining declaration order.
+    seen: set[str] = set()
+    items: list[str] = []
+    for raw_line in lines:
+        cleaned = raw_line.strip()
+        for marker in _LIST_MARKERS:
+            if cleaned.startswith(marker):
+                cleaned = cleaned[len(marker) :].strip()
+                break
+        for part in cleaned.split(","):
+            token = part.strip().strip("`").strip()
+            if token and token not in seen:
+                seen.add(token)
+                items.append(token)
+    return tuple(items)
+
+
 def parse_docstring(raw: str | None) -> DocInfo:
     """Parse a Google-style docstring into an immutable `DocInfo` instance.
 
-    Supports `Args:`, `Arguments:`, `Attributes:`, `Returns:`, `Raises:`, and
-    indented continuation lines. Returns `EMPTY_DOC` for `None` or blank text.
+    Supports `Args:`, `Arguments:`, `Attributes:`, `Returns:`, `Raises:`,
+    `Notes:`, and structured context sections (`Responsibility:`,
+    `Start here if:`, `Entry points:`, `Inputs:`, `Outputs:`,
+    `Non-responsibilities:`, `See also:`). Returns `EMPTY_DOC` for `None` or
+    blank text.
 
     Args:
         raw: Raw docstring text, or `None`.
@@ -53,6 +86,17 @@ def parse_docstring(raw: str | None) -> DocInfo:
     raises: list[tuple[str, list[str]]] = []
     returns_lines: list[str] = []
     notes_lines: list[str] = []
+    text_sections: dict[str, list[str]] = {
+        "responsibility": [],
+        "start_here_if": [],
+        "inputs": [],
+        "outputs": [],
+        "non_responsibilities": [],
+    }
+    list_sections: dict[str, list[str]] = {
+        "entry_points": [],
+        "see_also": [],
+    }
 
     current_section: str = ""
     section_map: dict[str, list[tuple[str, list[str]]]] = {
@@ -61,7 +105,7 @@ def parse_docstring(raw: str | None) -> DocInfo:
         "raises": raises,
     }
 
-    # Walk remaining lines tracking active Google-style section and continuations.
+    # Walk remaining lines tracking active Google-style and context sections.
     for line in lines[1:]:
         stripped = line.strip()
         if not stripped:
@@ -84,6 +128,10 @@ def parse_docstring(raw: str | None) -> DocInfo:
             returns_lines.append(stripped)
         elif current_section == "notes":
             notes_lines.append(stripped)
+        elif current_section in text_sections:
+            text_sections[current_section].append(stripped)
+        elif current_section in list_sections:
+            list_sections[current_section].append(stripped)
 
     return DocInfo(
         summary=summary,
@@ -92,6 +140,13 @@ def parse_docstring(raw: str | None) -> DocInfo:
         raises=_normalize_entry_list(raises),
         attributes=_normalize_entry_list(attributes),
         notes=" ".join(notes_lines),
+        responsibility=" ".join(text_sections["responsibility"]),
+        start_here_if=" ".join(text_sections["start_here_if"]),
+        entry_points=_normalize_ref_list(list_sections["entry_points"]),
+        inputs=" ".join(text_sections["inputs"]),
+        outputs=" ".join(text_sections["outputs"]),
+        non_responsibilities=" ".join(text_sections["non_responsibilities"]),
+        see_also=_normalize_ref_list(list_sections["see_also"]),
     )
 
 

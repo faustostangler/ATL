@@ -419,9 +419,10 @@ class TestPythonAstExtractorDeep:
                 """
             )
         )
-        internal, external, symbol_map = _extract_imports(
+        internal, external, symbol_map, evidences = _extract_imports(
             tree, "acme.orders.domain.model", False, "acme"
         )
+        assert len(evidences) == 4
         assert internal == ("acme.orders.contracts", "acme.orders.domain.errors")
         assert external == ("os", "pathlib")
         assert symbol_map["operating_system"] == "os"

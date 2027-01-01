@@ -22,7 +22,13 @@ from atl.atlas_synthesis.domain.metrics import (
     derive_brand_mark,
     update_cumulative_metrics,
 )
-from atl.contracts.ast_types import ClassInfo, FunctionInfo, RepoSnapshot, SymbolDelta
+from atl.contracts.ast_types import (
+    ClassInfo,
+    FunctionInfo,
+    ModuleSnapshot,
+    RepoSnapshot,
+    SymbolDelta,
+)
 from atl.contracts.atlas_types import SCHEMA_VERSION, ZonePolicy
 from atl.contracts.git_types import WORKTREE_REV, BranchRecord, CommitRecord
 
@@ -283,6 +289,103 @@ def _build_branches_payload(
     return branches_payload, branch_names_by_index, head_sha
 
 
+def _build_context_doc_payload(
+    *,
+    ctx_name: str,
+    root_pkg: str,
+    ctx_modules: Sequence[ModuleSnapshot],
+    modules_by_name: dict[str, ModuleSnapshot],
+    class_targets: dict[str, str],
+    function_targets: dict[str, str],
+) -> dict[str, Any]:
+    """Build deterministic provenance-backed context documentation payload."""
+
+    # Resolve the canonical package module or sole module for this context.
+    pkg_mod: ModuleSnapshot | None = None
+    if root_pkg in ("", "."):
+        pkg_mod = modules_by_name.get(ctx_name)
+    elif ctx_name == root_pkg:
+        pkg_mod = modules_by_name.get(root_pkg)
+    else:
+        pkg_mod = modules_by_name.get(f"{root_pkg}.{ctx_name}")
+    if pkg_mod is None and len(ctx_modules) == 1:
+        pkg_mod = ctx_modules[0]
+
+    # Return explicit undeclared status when no package module or docstring exists.
+    if pkg_mod is None or not pkg_mod.doc.summary:
+        return {
+            "status": "undeclared",
+            "summary": "",
+            "responsibility": "",
+            "start_here_if": "",
+            "entry_points": [],
+            "inputs": "",
+            "outputs": "",
+            "non_responsibilities": "",
+            "see_also": [],
+            "source_path": pkg_mod.path if pkg_mod is not None else "",
+            "source_line": 0,
+        }
+
+    # Validate each declared entry point against snapshot modules, classes, and functions.
+    doc = pkg_mod.doc
+    validated_entry_points: list[dict[str, str]] = []
+    for ep in doc.entry_points:
+        if ep in modules_by_name:
+            validated_entry_points.append(
+                {
+                    "ref": ep,
+                    "status": "valid",
+                    "target_id": f"mod:{ep}",
+                    "target_kind": "module",
+                }
+            )
+        elif ep in class_targets:
+            validated_entry_points.append(
+                {
+                    "ref": ep,
+                    "status": "valid",
+                    "target_id": class_targets[ep],
+                    "target_kind": "class",
+                }
+            )
+        elif ep in function_targets:
+            validated_entry_points.append(
+                {
+                    "ref": ep,
+                    "status": "valid",
+                    "target_id": function_targets[ep],
+                    "target_kind": "function",
+                }
+            )
+        else:
+            validated_entry_points.append(
+                {
+                    "ref": ep,
+                    "status": "broken",
+                    "target_id": "",
+                    "target_kind": "",
+                }
+            )
+
+    has_structured = bool(
+        doc.responsibility or doc.start_here_if or doc.entry_points or doc.inputs or doc.outputs
+    )
+    return {
+        "status": "structured" if has_structured else "summary_only",
+        "summary": doc.summary,
+        "responsibility": doc.responsibility,
+        "start_here_if": doc.start_here_if,
+        "entry_points": validated_entry_points,
+        "inputs": doc.inputs,
+        "outputs": doc.outputs,
+        "non_responsibilities": doc.non_responsibilities,
+        "see_also": list(doc.see_also),
+        "source_path": pkg_mod.path,
+        "source_line": 1,
+    }
+
+
 def _build_commit_entry(
     *,
     index: int,
@@ -296,6 +399,16 @@ def _build_commit_entry(
 ) -> dict[str, Any]:
     """Serialize one commit entry matching `schema_version: "1.1"`."""
     modules_by_name = {mod.module: mod for mod in snapshot.modules}
+    class_targets: dict[str, str] = {}
+    function_targets: dict[str, str] = {}
+    ctx_modules_map: dict[str, list[ModuleSnapshot]] = {}
+    for mod in snapshot.modules:
+        ctx_key = mod.context or mod.module.split(".", 1)[0]
+        ctx_modules_map.setdefault(ctx_key, []).append(mod)
+        for cls in mod.classes:
+            class_targets[f"{mod.module}.{cls.name}"] = f"cls:{mod.module}.{cls.name}"
+        for fn in mod.functions:
+            function_targets[f"{mod.module}.{fn.name}"] = f"fn:{mod.module}.{fn.name}"
     tests_by_mod: dict[str, list[dict[str, Any]]] = {}
     test_files_by_ctx: dict[str, dict[str, int]] = {}
     for test_mod in snapshot.test_modules:
@@ -416,6 +529,7 @@ def _build_commit_entry(
                 "has_callables": has_callables,
                 "loc": mod.loc,
                 "doc": mod.doc.summary,
+                "doc_responsibility": mod.doc.responsibility,
                 "exports": list(mod.re_exports),
                 "internal_imports": list(mod.internal_imports),
                 "external_imports": list(mod.external_imports),
@@ -458,6 +572,14 @@ def _build_commit_entry(
             "churn": state.ctx_churn.get(ctx_name, 0),
             "test_count": sum(test_files_by_ctx.get(ctx_name, {}).values()),
             "refs": sorted(state.ctx_refs.get(ctx_name, set())),
+            "doc": _build_context_doc_payload(
+                ctx_name=ctx_name,
+                root_pkg=root_pkg,
+                ctx_modules=ctx_modules_map.get(ctx_name, ()),
+                modules_by_name=modules_by_name,
+                class_targets=class_targets,
+                function_targets=function_targets,
+            ),
         }
         for ctx_name, acc in sorted(ctx_acc.items())
     ]
