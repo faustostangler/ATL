@@ -1560,3 +1560,81 @@ def test_build_atlas_payload_populates_persistence_and_events_maps() -> None:
     assert emap1["events"][0]["name"] == "project.saved"
     assert emap1["events"][0]["delivery_guarantee"] == "undeclared"
     assert emap1["events"][0]["external_caveat"]
+
+
+def test_build_atlas_payload_populates_errors_and_concurrency_maps() -> None:
+    """Populate `errors_map`, `concurrency_map`, and per-module summaries."""
+    sha1 = "c" * 40
+    c1 = _commit(sha1, subject="feat: errors and concurrency", paths=("src/atl/worker.py",))
+    mod_worker = ModuleSnapshot(
+        module="atl.worker",
+        path="src/atl/worker.py",
+        context="worker",
+        layer="domain",
+        loc=20,
+    )
+    snap1 = RepoSnapshot(rev=sha1, commit_sha=sha1, modules=(mod_worker,))
+    src = (
+        "import threading\n"
+        "_CACHE: dict[str, str] = {}\n"
+        "_LOCK = threading.Lock()\n"
+        "\n"
+        "class WorkerError(Exception):\n"
+        "    pass\n"
+        "\n"
+        "def run(key: str) -> str | None:\n"
+        "    try:\n"
+        "        with _LOCK:\n"
+        "            return _CACHE.get(key)\n"
+        "    except Exception:\n"
+        "        return None\n"
+        "\n"
+        "def put(key: str, val: str) -> None:\n"
+        "    if not key:\n"
+        '        raise WorkerError("empty")\n'
+        "    with _LOCK:\n"
+        "        _CACHE[key] = val\n"
+    )
+    sources: dict[tuple[str, str], str] = {
+        (sha1, "src/atl/worker.py"): src,
+    }
+
+    payload = build_atlas_payload(
+        [c1],
+        [snap1],
+        [[]],
+        repo_name="ATL",
+        root_pkg="atl",
+        source_lookup=lambda rev, path: sources.get((rev, path)),
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    commit_entry = payload["commits"][0]
+    emap = commit_entry["errors_map"]
+    assert emap["caveat"] == (
+        "Static flow shows structural possibilities only; external library exceptions "
+        "without declared contracts remain unknown."
+    )
+    assert emap["summary"]["total_raises"] == 1
+    assert emap["summary"]["total_catches"] == 1
+    assert emap["summary"]["broad_catch_count"] == 1
+    assert emap["summary"]["exception_class_count"] == 1
+
+    cmap = commit_entry["concurrency_map"]
+    assert cmap["caveat"] == (
+        "Presence of locks or absence of markers does not prove race-freedom; "
+        "real execution order requires runtime artifacts."
+    )
+    assert cmap["summary"]["lock_modules"] == 1
+    assert cmap["summary"]["shared_mutable_modules"] == 1
+
+    mod = commit_entry["modules"][0]
+    assert mod["error_summary"] == {
+        "raises_count": 1,
+        "catches_count": 1,
+        "broad_catch_count": 1,
+        "conversion_count": 0,
+    }
+    assert mod["concurrency_summary"]["has_locks"] is True
+    assert mod["concurrency_summary"]["has_shared_mutable_state"] is True
+    assert mod["concurrency_summary"]["shared_state_count"] == 1
