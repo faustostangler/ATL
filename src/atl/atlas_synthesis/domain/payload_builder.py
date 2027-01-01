@@ -40,6 +40,11 @@ from atl.atlas_synthesis.domain.metrics import (
     summarize_touch_window,
     update_cumulative_metrics,
 )
+from atl.atlas_synthesis.domain.public_surface import (
+    diff_public_surfaces,
+    empty_public_surface_diff,
+    extract_public_surface,
+)
 from atl.contracts.ast_types import (
     ClassInfo,
     FunctionInfo,
@@ -500,6 +505,7 @@ def _build_commit_entry(
 
     modules_payload: list[dict[str, Any]] = []
     config_inputs: list[dict[str, Any]] = []
+    sources_by_path: dict[str, str | None] = {}
     ctx_acc: dict[str, dict[str, int]] = {}
     total_loc = 0
     total_classes = 0
@@ -571,6 +577,8 @@ def _build_commit_entry(
             if (source_lookup is not None and mod.path.endswith(".py"))
             else None
         )
+        if mod_source is not None:
+            sources_by_path[mod.path] = mod_source
         config_inputs.append(
             {
                 "module_name": mod.module,
@@ -763,6 +771,12 @@ def _build_commit_entry(
         edges_payload,
     )
 
+    public_surface_payload = extract_public_surface(
+        modules_payload,
+        sources_by_path,
+        pyproject_text=pyproject_text,
+    )
+
     return {
         "index": index,
         "sha": commit.sha,
@@ -835,6 +849,7 @@ def _build_commit_entry(
         "coverage_status": coverage_report.to_dict(),
         "effects_summary": effects_summary,
         "config_map": config_analysis["config_map"],
+        "public_surface": public_surface_payload,
     }
 
 
@@ -894,6 +909,7 @@ def build_atlas_payload(
 
     # Walk timeline unioning all parent states while keeping sibling branches isolated.
     state_by_sha: dict[str, CumulativeState] = {}
+    public_surface_by_sha: dict[str, dict[str, Any]] = {}
     lineage_records: dict[str, dict[str, Any]] = {}
     doc_latest_path_rev: dict[str, tuple[str, str]] = {}
     commits_payload: list[dict[str, Any]] = []
@@ -927,6 +943,13 @@ def build_atlas_payload(
             zone_policy=policy,
             source_lookup=source_lookup,
         )
+        parent_surface = public_surface_by_sha.get(parent_shas[0]) if parent_shas else None
+        entry["public_surface_diff"] = (
+            diff_public_surfaces(parent_surface, entry["public_surface"])
+            if parent_surface is not None
+            else empty_public_surface_diff(entry["public_surface"])
+        )
+        public_surface_by_sha[commit.sha] = entry["public_surface"]
         entry["branches"] = sorted(branch_names_by_index.get(index, []))
         commits_payload.append(entry)
 

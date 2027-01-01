@@ -163,7 +163,10 @@ def test_extract_public_surface_flags_dynamic_all_and_missing_version() -> None:
 
 def test_diff_public_surfaces_declared_policy_triggers_ps001_through_ps009() -> None:
     """Verify declared versioning policy labels structural breaks as potentially incompatible."""
-    pyproject = '[project]\nname = "demo"\nversion = "1.0.0"\n\n[project.scripts]\nold-cli = "demo.cli:main"\n'
+    pyproject = (
+        '[project]\nname = "demo"\nversion = "1.0.0"\n\n'
+        '[project.scripts]\nold-cli = "demo.cli:main"\n'
+    )
     base_sources = {
         "src/demo/api.py": (
             "from dataclasses import dataclass\n"
@@ -223,9 +226,8 @@ def test_diff_public_surfaces_declared_policy_triggers_ps001_through_ps009() -> 
     assert diff["target_version"] == "2.0.0"
 
     rules = {c["rule_id"] for c in diff["changes"]}
-    assert {"PS001", "PS002", "PS003", "PS004", "PS005", "PS006", "PS007", "PS008", "PS009"}.issubset(
-        rules
-    )
+    expected_rules = {f"PS{idx:03d}" for idx in range(1, 10)}
+    assert expected_rules.issubset(rules)
 
     breaking = [c for c in diff["changes"] if c["rule_id"] == "PS002"]
     assert len(breaking) == 1
@@ -242,12 +244,20 @@ def test_diff_public_surfaces_detects_rename_ps010_with_evidence() -> None:
     modules = [{"module_name": "demo.math", "repo_path": "src/demo/math.py"}]
     base = extract_public_surface(
         modules,
-        {"src/demo/math.py": "def calc_total(price: float, qty: int = 1) -> float:\n    return price * qty\n"},
+        {
+            "src/demo/math.py": (
+                "def calc_total(price: float, qty: int = 1) -> float:\n    return price * qty\n"
+            )
+        },
         pyproject_text=pyproject,
     )
     target = extract_public_surface(
         modules,
-        {"src/demo/math.py": "def compute_total(price: float, qty: int = 1) -> float:\n    return price * qty\n"},
+        {
+            "src/demo/math.py": (
+                "def compute_total(price: float, qty: int = 1) -> float:\n    return price * qty\n"
+            )
+        },
         pyproject_text=pyproject,
     )
 

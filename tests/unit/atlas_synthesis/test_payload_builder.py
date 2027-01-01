@@ -1366,4 +1366,3 @@ def test_build_atlas_payload_wave22a_public_surface_and_diff() -> None:
     assert len(diff2["changes"]) == 1
     assert diff2["changes"][0]["rule_id"] == "PS002"
     assert diff2["changes"][0]["verdict_label"] == "potentially incompatible under rule PS002"
-
