@@ -12546,7 +12546,7 @@
     // Card 2: Quick Map Denominators
     const contexts = commit ? getEffectiveContexts(commit) : [];
     const mods = commit && Array.isArray(commit.modules) ? commit.modules : [];
-    const populatedMods = mods.filter((m) => !isStubModule(m)).length;
+    const populatedMods = mods.filter((m) => !m.is_stub).length;
     const metrics = (commit && commit.metrics) || {};
     const docKeys = Object.keys((payload && payload.documents) || {});
     const denomCard = el("section", { className: "ph-card", "aria-label": "Quick Map Denominators" });
