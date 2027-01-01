@@ -99,11 +99,25 @@ def test_parse_atl_rules_json_all_sections() -> None:
     assert ruleset.available is True
     assert ruleset.sources == (".atl-rules.json",)
     assert ruleset.parse_errors == ()
-    assert any(r.rule_type == "forbidden" and r.source == "api" and r.target == "infra" for r in ruleset.rules)
-    assert any(r.rule_type == "allowed" and r.source == "api" and r.target == "core" for r in ruleset.rules)
-    assert any(r.rule_type == "expected" and r.source == "app" and r.target == "domain" for r in ruleset.rules)
-    assert any(r.rule_type == "forbidden" and r.source == "ctx_a" and r.target == "ctx_b" for r in ruleset.rules)
-    assert any(r.rule_type == "forbidden" and r.source == "repo" and r.target == "ui" for r in ruleset.rules)
+    assert any(
+        r.rule_type == "forbidden" and r.source == "api" and r.target == "infra"
+        for r in ruleset.rules
+    )
+    assert any(
+        r.rule_type == "allowed" and r.source == "api" and r.target == "core" for r in ruleset.rules
+    )
+    assert any(
+        r.rule_type == "expected" and r.source == "app" and r.target == "domain"
+        for r in ruleset.rules
+    )
+    assert any(
+        r.rule_type == "forbidden" and r.source == "ctx_a" and r.target == "ctx_b"
+        for r in ruleset.rules
+    )
+    assert any(
+        r.rule_type == "forbidden" and r.source == "repo" and r.target == "ui"
+        for r in ruleset.rules
+    )
 
 
 def test_parse_malformed_toml_and_json_records_parse_errors() -> None:
@@ -150,7 +164,9 @@ def test_evaluate_architecture_rules_classifies_five_states() -> None:
         {"id": "mod:atl.app.service", "module_name": "atl.app.service", "context": "app"},
         {"id": "mod:atl.utils.text", "module_name": "atl.utils.text", "context": "utils"},
     ]
-    contexts_payload = [{"id": f"ctx:{name}", "name": name} for name in ("domain", "infra", "api", "app", "utils")]
+    contexts_payload = [
+        {"id": f"ctx:{name}", "name": name} for name in ("domain", "infra", "api", "app", "utils")
+    ]
     edges_payload = {
         "context_deps": [
             _edge("ctx:domain", "ctx:infra", evidences=evidence),

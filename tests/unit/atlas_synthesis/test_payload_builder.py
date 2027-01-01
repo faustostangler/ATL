@@ -523,7 +523,8 @@ def test_build_atlas_payload_embeds_documents_from_latest_commit() -> None:
     assert "---" not in docs["ADR-0001"]["body"]
     assert docs["SPEC-0001"]["status"] == "Approved"
     assert docs["SPEC-0001"]["kind"] == "spec"
-    assert calls == [
+    doc_calls = [(rev, path) for rev, path in calls if path.startswith("docs/")]
+    assert doc_calls == [
         (sha2, "docs/adr/ADR-0001-init.md"),
         (sha2, "docs/specs/SPEC-0001-init.md"),
         (sha1, "docs/specs/SPEC-0002-missing.md"),
@@ -1026,9 +1027,18 @@ def test_build_atlas_payload_wave19_rules_coverage_preview_and_previous_path() -
                 context="alpha",
                 layer="domain",
                 loc=120,
-                is_populated=True,
                 doc=DocInfo(summary="Alpha module."),
                 internal_imports=("atl.beta.mod",),
+                functions=(
+                    FunctionInfo(
+                        name="run",
+                        qualified_name="run",
+                        signature="() -> None",
+                        doc=DocInfo(summary="Run alpha."),
+                        lineno=1,
+                        end_lineno=2,
+                    ),
+                ),
             ),
             ModuleSnapshot(
                 module="atl.beta.mod",
@@ -1036,7 +1046,15 @@ def test_build_atlas_payload_wave19_rules_coverage_preview_and_previous_path() -
                 context="beta",
                 layer="infrastructure",
                 loc=20,
-                is_populated=True,
+                functions=(
+                    FunctionInfo(
+                        name="helper",
+                        qualified_name="helper",
+                        signature="() -> None",
+                        lineno=1,
+                        end_lineno=2,
+                    ),
+                ),
             ),
         ),
     )
@@ -1097,4 +1115,3 @@ def test_build_atlas_payload_wave19_rules_coverage_preview_and_previous_path() -
     assert beta["coverage_pct"] is None
     assert beta["quality_state"] == "missing_both"
     assert beta["source_preview"] is None
-

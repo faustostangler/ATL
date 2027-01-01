@@ -90,7 +90,14 @@ def test_synthesize_atlas_memoizes_source_reads_and_persists(tmp_path: Path) -> 
         out_path=out_path,
     )
 
-    assert reader.counts == {(rev, "src/atl/mod.py"): 1}
+    assert reader.counts == {
+        (rev, "src/atl/mod.py"): 1,
+        (rev, "pyproject.toml"): 1,
+        (rev, ".atl-rules.json"): 1,
+        (rev, "coverage.xml"): 1,
+        (rev, "coverage.json"): 1,
+        (rev, "lcov.info"): 1,
+    }
     assert len(store.saved) == 1
     assert store.saved[0][0] == out_path
     assert store.saved[0][1] is payload

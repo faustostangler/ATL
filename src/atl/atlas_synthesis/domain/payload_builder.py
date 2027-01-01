@@ -9,6 +9,14 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Any
 
+from atl.atlas_synthesis.domain.architecture_rules import (
+    evaluate_architecture_rules,
+    parse_architecture_rules,
+)
+from atl.atlas_synthesis.domain.coverage import (
+    classify_module_quality,
+    parse_coverage_report,
+)
 from atl.atlas_synthesis.domain.documents import (
     extract_doc_id_from_path,
     parse_adr_spec_document,
@@ -46,6 +54,29 @@ _EXTENSION_LANGUAGE_MAP: dict[str, str] = {
     ".go": "Go",
     ".rs": "Rust",
 }
+
+
+_SOURCE_PREVIEW_MAX_LINES = 80
+
+
+def _build_source_preview(
+    source_lookup: SourceLookup | None,
+    rev: str,
+    repo_path: str,
+) -> dict[str, Any] | None:
+    """Return bounded 80-line source preview dict when source text is available."""
+    if source_lookup is None:
+        return None
+    raw_source = source_lookup(rev, repo_path)
+    if raw_source is None:
+        return None
+    all_lines = raw_source.splitlines()
+    total_lines = len(all_lines)
+    return {
+        "lines": all_lines[:_SOURCE_PREVIEW_MAX_LINES],
+        "total_lines": total_lines,
+        "truncated": total_lines > _SOURCE_PREVIEW_MAX_LINES,
+    }
 
 
 def _detect_languages(modules: Sequence[dict[str, Any]]) -> list[str]:
@@ -399,6 +430,15 @@ def _build_commit_entry(
     source_lookup: SourceLookup | None,
 ) -> dict[str, Any]:
     """Serialize one commit entry matching `schema_version: "1.1"`."""
+    # Parse repository coverage and architecture rule artifacts when source_lookup exists.
+    pyproject_text = source_lookup(snapshot.rev, "pyproject.toml") if source_lookup else None
+    atl_rules_text = source_lookup(snapshot.rev, ".atl-rules.json") if source_lookup else None
+    coverage_xml = source_lookup(snapshot.rev, "coverage.xml") if source_lookup else None
+    coverage_json = source_lookup(snapshot.rev, "coverage.json") if source_lookup else None
+    lcov_text = source_lookup(snapshot.rev, "lcov.info") if source_lookup else None
+    rule_set = parse_architecture_rules(pyproject_text, atl_rules_text)
+    coverage_report = parse_coverage_report(coverage_xml, coverage_json, lcov_text)
+
     modules_by_name = {mod.module: mod for mod in snapshot.modules}
     class_targets: dict[str, str] = {}
     function_targets: dict[str, str] = {}
@@ -521,6 +561,20 @@ def _build_commit_entry(
             current_index=index,
             current_ts=commit.file_ts,
         )
+        normalized_mod_path = mod.path.replace("\\", "/")
+        while normalized_mod_path.startswith("./"):
+            normalized_mod_path = normalized_mod_path[2:]
+        normalized_mod_path = normalized_mod_path.lstrip("/")
+        cov_entry = coverage_report.by_path.get(normalized_mod_path)
+        coverage_pct = cov_entry.pct if cov_entry is not None else None
+        doc_cov = compute_docstring_coverage(mod)
+        quality_state = classify_module_quality(
+            is_populated=mod.is_populated,
+            is_generated=mod.is_generated,
+            mapped_tests_count=len(mapped_tests),
+            docstring_coverage=doc_cov,
+            line_coverage_pct=coverage_pct,
+        )
         modules_payload.append(
             {
                 "id": f"mod:{mod.module}",
@@ -555,7 +609,10 @@ def _build_commit_entry(
                 **mod_recency,
                 "complexity_max": complexity_max,
                 "complexity_sum": complexity_sum,
-                "docstring_coverage": compute_docstring_coverage(mod),
+                "docstring_coverage": doc_cov,
+                "coverage_pct": coverage_pct,
+                "quality_state": quality_state,
+                "source_preview": _build_source_preview(source_lookup, snapshot.rev, mod.path),
                 "mapped_tests": mapped_tests,
                 "refs": sorted(state.mod_refs.get(mod.path, set())),
                 "classes": classes_payload,
@@ -602,6 +659,14 @@ def _build_commit_entry(
     total_symbols = total_classes + total_methods + total_functions + total_type_aliases
     max_churn = max((int(m["churn"]) for m in modules_payload), default=0)
 
+    edges_payload = build_edges(snapshot)
+    architecture_rules_payload = evaluate_architecture_rules(
+        rule_set,
+        contexts_payload,
+        modules_payload,
+        edges_payload,
+    )
+
     return {
         "index": index,
         "sha": commit.sha,
@@ -633,7 +698,12 @@ def _build_commit_entry(
             "snapshot_constants": total_constants,
         },
         "changed_files": [
-            {"status": ch.status, "path": ch.repo_path} for ch in commit.changed_files
+            {
+                "status": ch.status,
+                "path": ch.repo_path,
+                **({"previous_path": ch.previous_path} if ch.previous_path is not None else {}),
+            }
+            for ch in commit.changed_files
         ],
         "metrics": {
             "total_modules": len(snapshot.modules),
@@ -664,7 +734,9 @@ def _build_commit_entry(
         "specs": sorted(snapshot.spec_files),
         "contexts": contexts_payload,
         "modules": modules_payload,
-        "edges": build_edges(snapshot),
+        "edges": edges_payload,
+        "architecture_rules": architecture_rules_payload,
+        "coverage_status": coverage_report.to_dict(),
     }
 
 

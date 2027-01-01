@@ -123,7 +123,13 @@ end_of_record
 def test_parse_malformed_coverage_falls_back_to_next_source() -> None:
     """Malformed XML falls through cleanly to valid JSON coverage report."""
     valid_json = json.dumps(
-        {"files": {"src/atl/ok.py": {"summary": {"percent_covered": 100, "covered_lines": 2, "num_statements": 2}}}}
+        {
+            "files": {
+                "src/atl/ok.py": {
+                    "summary": {"percent_covered": 100, "covered_lines": 2, "num_statements": 2}
+                }
+            }
+        }
     )
 
     report = parse_coverage_report("<broken", valid_json, None)
@@ -134,87 +140,38 @@ def test_parse_malformed_coverage_falls_back_to_next_source() -> None:
 
 
 @pytest.mark.parametrize(
-    ("kwargs", "expected"),
+    (
+        "is_populated",
+        "is_generated",
+        "mapped_tests_count",
+        "docstring_coverage",
+        "line_coverage_pct",
+        "expected",
+    ),
     [
-        (
-            {
-                "is_populated": False,
-                "is_generated": False,
-                "mapped_tests_count": 0,
-                "docstring_coverage": 0.0,
-                "line_coverage_pct": None,
-            },
-            "not_applicable",
-        ),
-        (
-            {
-                "is_populated": True,
-                "is_generated": True,
-                "mapped_tests_count": 1,
-                "docstring_coverage": 1.0,
-                "line_coverage_pct": 100.0,
-            },
-            "not_applicable",
-        ),
-        (
-            {
-                "is_populated": True,
-                "is_generated": False,
-                "mapped_tests_count": 2,
-                "docstring_coverage": 0.8,
-                "line_coverage_pct": None,
-            },
-            "complete",
-        ),
-        (
-            {
-                "is_populated": True,
-                "is_generated": False,
-                "mapped_tests_count": 0,
-                "docstring_coverage": 0.9,
-                "line_coverage_pct": 60.0,
-            },
-            "complete",
-        ),
-        (
-            {
-                "is_populated": True,
-                "is_generated": False,
-                "mapped_tests_count": 0,
-                "docstring_coverage": 0.9,
-                "line_coverage_pct": None,
-            },
-            "missing_tests",
-        ),
-        (
-            {
-                "is_populated": True,
-                "is_generated": False,
-                "mapped_tests_count": 1,
-                "docstring_coverage": 0.0,
-                "line_coverage_pct": 50.0,
-            },
-            "missing_docs",
-        ),
-        (
-            {
-                "is_populated": True,
-                "is_generated": False,
-                "mapped_tests_count": 0,
-                "docstring_coverage": 0.0,
-                "line_coverage_pct": 0.0,
-            },
-            "missing_both",
-        ),
+        (False, False, 0, 0.0, None, "not_applicable"),
+        (True, True, 1, 1.0, 100.0, "not_applicable"),
+        (True, False, 2, 0.8, None, "complete"),
+        (True, False, 0, 0.9, 60.0, "complete"),
+        (True, False, 0, 0.9, None, "missing_tests"),
+        (True, False, 1, 0.0, 50.0, "missing_docs"),
+        (True, False, 0, 0.0, 0.0, "missing_both"),
     ],
 )
-def test_classify_module_quality_five_states(kwargs: dict[str, object], expected: str) -> None:
+def test_classify_module_quality_five_states(
+    is_populated: bool,
+    is_generated: bool,
+    mapped_tests_count: int,
+    docstring_coverage: float | None,
+    line_coverage_pct: float | None,
+    expected: str,
+) -> None:
     """Classifies all five Quality states accurately across test/doc/coverage signals."""
     result = classify_module_quality(
-        is_populated=bool(kwargs["is_populated"]),
-        is_generated=bool(kwargs["is_generated"]),
-        mapped_tests_count=int(kwargs["mapped_tests_count"]),  # type: ignore[arg-type]
-        docstring_coverage=kwargs["docstring_coverage"],  # type: ignore[arg-type]
-        line_coverage_pct=kwargs["line_coverage_pct"],  # type: ignore[arg-type]
+        is_populated=is_populated,
+        is_generated=is_generated,
+        mapped_tests_count=mapped_tests_count,
+        docstring_coverage=docstring_coverage,
+        line_coverage_pct=line_coverage_pct,
     )
     assert result == expected
