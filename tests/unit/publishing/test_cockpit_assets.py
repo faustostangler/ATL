@@ -5315,17 +5315,18 @@ def test_wave25_js_branch_numbering_ingestion_and_graph_layout_unit() -> None:
     layout_fn = _extract_fn("function computeGitGraphLayout(")
     play_fn = _extract_fn("function evaluateNextPlaybackStep(")
 
-    script = "\n".join([
-        'const VALID_INGESTION_STATES = new Set(["ready", "queued", "partial", "failed"]);',
-        'const TIMELINE_LANE_COLORS = ["#1d4ed8", "#0f766e", "#7c3aed", "#b45309"];',
-        clamp_fn,
-        trunc_fn,
-        ing_fn,
-        diff_lbl_fn,
-        norm_fn,
-        layout_fn,
-        play_fn,
-        """
+    script = "\n".join(
+        [
+            'const VALID_INGESTION_STATES = new Set(["ready", "queued", "partial", "failed"]);',
+            'const TIMELINE_LANE_COLORS = ["#1d4ed8", "#0f766e", "#7c3aed", "#b45309"];',
+            clamp_fn,
+            trunc_fn,
+            ing_fn,
+            diff_lbl_fn,
+            norm_fn,
+            layout_fn,
+            play_fn,
+            """
 const assert = require("assert");
 
 // T25-1: Deterministic branch numbering fallback with timestamp tie-break.
@@ -5411,7 +5412,8 @@ const skipDecision = evaluateNextPlaybackStep([0, 1, 2], 0, mixedCommits);
 assert.strictEqual(skipDecision.action, "advance");
 assert.strictEqual(skipDecision.targetPos, 2);
 """,
-    ])
+        ]
+    )
     result = subprocess.run(
         [node_bin, "-e", script],
         capture_output=True,
