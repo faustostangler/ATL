@@ -4977,7 +4977,7 @@ assert.strictEqual(dupWithData.thresholds.min_lines, 8);
 
 
 def test_wave24b_template_delivery_and_runtime_hooks() -> None:
-    """Confirm Wave 24b HTML hooks for Runtime Overlay lens, N14 Delivery, A8 Runtime, and Glossary."""
+    """Confirm Wave 24b HTML hooks for Runtime lens, N14 Delivery, A8 Runtime, and Glossary."""
     html = _read_asset(TEMPLATE_PATH)
 
     required_tokens = (
@@ -5089,7 +5089,11 @@ def test_wave24b_js_contracts_and_zero_unsafe_patterns() -> None:
     assert "innerHTML" not in js
     assert "eval(" not in js
     assert "new Function(" not in js
-    assert "const validLenses = new Set([\"architecture\", \"diff\", \"hotspots\", \"quality\", \"adr\", \"effects\", \"config\"])" in js
+    expected_valid_lenses = (
+        'const validLenses = new Set(["architecture", "diff", "hotspots", '
+        '"quality", "adr", "effects", "config"])'
+    )
+    assert expected_valid_lenses in js
 
 
 def test_wave24b_js_runtime_reconciliation_and_delivery_helpers() -> None:
@@ -5158,9 +5162,18 @@ assert.strictEqual(rec.summary.static_edge_count, 2);
 assert.strictEqual(rec.summary.static_and_observed_count, 1);
 assert.strictEqual(rec.summary.static_only_unobserved_count, 1);
 assert.strictEqual(rec.summary.observed_only_count, 1);
-assert.ok(rec.edges.some((e) => e.source === "pkg.a" && e.target === "pkg.b" && e.status === "static_and_observed" && e.observed_count === 5));
-assert.ok(rec.edges.some((e) => e.source === "pkg.b" && e.target === "pkg.c" && e.status === "static_only_unobserved" && e.observed_count === 0));
-assert.ok(rec.edges.some((e) => e.source === "pkg.a" && e.target === "pkg.dyn" && e.status === "observed_only_unmatched" && e.observed_count === 2));
+assert.ok(rec.edges.some(
+  (e) => e.source === "pkg.a" && e.target === "pkg.b"
+    && e.status === "static_and_observed" && e.observed_count === 5
+));
+assert.ok(rec.edges.some(
+  (e) => e.source === "pkg.b" && e.target === "pkg.c"
+    && e.status === "static_only_unobserved" && e.observed_count === 0
+));
+assert.ok(rec.edges.some(
+  (e) => e.source === "pkg.a" && e.target === "pkg.dyn"
+    && e.status === "observed_only_unmatched" && e.observed_count === 2
+));
 
 const mismatch = reconcileRuntimeArtifactJs({ provenance: { commit_sha: "9999999" } }, commit);
 assert.strictEqual(mismatch.commit_match, "mismatch");
@@ -5171,7 +5184,10 @@ assert.strictEqual(undeclared.commit_match, "undeclared");
 const emptyDel = collectDeliveryMapSummary(null);
 assert.strictEqual(emptyDel.available, false);
 assert.strictEqual(emptyDel.executionResults.available, false);
-assert.deepStrictEqual(emptyDel.stageOrder, ["setup", "install", "verify", "test", "build", "package", "publish"]);
+assert.deepStrictEqual(
+  emptyDel.stageOrder,
+  ["setup", "install", "verify", "test", "build", "package", "publish"]
+);
 """
     )
     result = subprocess.run(
