@@ -163,3 +163,53 @@ def test_atlas_js_supports_swr_cached_fast_path_and_background_polling() -> None
     assert "?refresh=1" in js
     assert "background_refresh" in js
     assert "isCachedFastPath" in js
+
+
+def test_wave15a_template_contains_snapshot_age_and_empty_state_hooks() -> None:
+    """Confirm Wave 15a HTML hooks exist for snapshot age, lens notices, and empty hotspots."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    assert 'id="snapshot-age-pill"' in html
+    assert "snapshot-age-pill" in html
+    assert 'id="lens-notice-banner"' in html
+    assert 'id="hotspot-empty"' in html
+    assert "reachable commits" in html
+
+
+def test_wave15a_js_human_dates_churn_unavailable_and_snapshot_age() -> None:
+    """Verify Wave 15a helpers, integer churn ticks, honest N/A churn, and safe DOM rules."""
+    js = _read_asset(JS_PATH)
+
+    assert "function formatHumanDate(" in js
+    assert "function renderSnapshotAgeBadge(" in js
+    assert "function getCommitChurnState(" in js
+    assert "function renderLensNoticeBanner(" in js
+    assert 'd3Lib.format("d")' in js
+    assert "Churn N/A" in js
+    assert "Churn unavailable:" in js
+    assert "Rebuild Index" in js
+    assert "data-blast-toggle" in js
+    assert "btn-blast-active" in js
+    assert "Blast Radius ON" in js
+    assert "innerHTML" not in js
+
+
+def test_wave15a_css_axis_bar_wrap_contrast_focus_and_hit_targets() -> None:
+    """Verify Wave 15a CSS fixes overflow, contrast, focus indicators, and target sizes."""
+    css = _read_asset(CSS_PATH)
+
+    assert "--text-muted: #475569;" in css
+    assert "flex-wrap: wrap;" in css
+    assert ".btn-blast-active" in css
+    assert '.btn[aria-pressed="true"]:hover:not(:disabled)' in css
+    assert "outline: 2.5px solid #1d4ed8;" in css
+    assert ".snapshot-age-pill" in css
+    assert ".lens-notice-banner" in css
+    assert ".hotspot-empty" in css
+    assert "max-width: 240px;" in css
+
+    tree_toggle_match = re.search(r"\.tree-toggle\s*\{[^}]*\}", css)
+    assert tree_toggle_match is not None
+    tree_toggle_block = tree_toggle_match.group(0)
+    assert "min-width: 24px;" in tree_toggle_block
+    assert "min-height: 24px;" in tree_toggle_block
