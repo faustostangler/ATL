@@ -1166,7 +1166,7 @@ def test_build_atlas_payload_wave21_effects_and_boundary_paths() -> None:
             ),
         ),
     )
-    sources = {
+    sources: dict[tuple[str, str], str] = {
         (
             "e" * 40,
             "src/atl/alpha/svc.py",
@@ -1255,7 +1255,7 @@ def test_build_atlas_payload_wave21b_config_map_and_module_roles() -> None:
             ),
         ),
     )
-    sources = {
+    sources: dict[tuple[str, str], str] = {
         ("f" * 40, "src/atl/config.py"): (
             "from pydantic_settings import BaseSettings\n\n"
             "class AtlasSettings(BaseSettings):\n"
