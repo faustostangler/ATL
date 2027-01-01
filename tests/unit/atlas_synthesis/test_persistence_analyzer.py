@@ -27,7 +27,7 @@ def test_resolves_module_level_filename_constants_and_balances_rw() -> None:
     """Resolve known filename constants and classify balanced read/write store."""
     writer_src = (
         "from pathlib import Path\n"
-        'import json\n'
+        "import json\n"
         '_METADATA_FILE = "project.json"\n'
         '_PAYLOAD_FILE = "atlas_data.json"\n'
         '_STATE_FILE = ".atlas_state.json"\n'
@@ -36,16 +36,18 @@ def test_resolves_module_level_filename_constants_and_balances_rw() -> None:
         '_WORKSPACE_INDEX_FILE = "workspace_index.json"\n'
         "\n"
         "def write_meta(root: Path) -> None:\n"
-        '    (root / _METADATA_FILE).write_text(json.dumps({"name": "demo", "schema_version": "1.1"}))\n'
+        "    (root / _METADATA_FILE).write_text(\n"
+        '        json.dumps({"name": "demo", "schema_version": "1.1"})\n'
+        "    )\n"
         '    (root / _OFFLINE_HTML_FILE).write_text("<html/>")\n'
     )
     reader_src = (
         "from pathlib import Path\n"
-        'import json\n'
+        "import json\n"
         '_METADATA_FILE = "project.json"\n'
         "\n"
         "def read_meta(root: Path) -> dict:\n"
-        '    return json.loads((root / _METADATA_FILE).read_text())\n'
+        "    return json.loads((root / _METADATA_FILE).read_text())\n"
     )
 
     result = analyze_commit_persistence(

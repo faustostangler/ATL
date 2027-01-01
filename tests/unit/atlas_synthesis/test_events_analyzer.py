@@ -70,11 +70,7 @@ def test_orphan_published_and_handled_carry_external_caveat() -> None:
         "def emit_only(emitter) -> None:\n"
         '    emitter.emit("invoice.issued", delivery_guarantee="at_least_once")\n'
     )
-    sub_src = (
-        "@app.on_event('startup')\n"
-        "def on_start() -> None:\n"
-        "    pass\n"
-    )
+    sub_src = "@app.on_event('startup')\ndef on_start() -> None:\n    pass\n"
     emap = analyze_commit_events(
         [
             _mod("atl.pub", "src/atl/pub.py", pub_src),

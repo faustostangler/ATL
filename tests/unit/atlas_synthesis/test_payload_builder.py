@@ -1506,7 +1506,7 @@ def test_build_atlas_payload_populates_persistence_and_events_maps() -> None:
         '    bus.publish("project.saved", ProjectSavedEvent())\n'
         "\n"
         "def load(root: Path) -> dict:\n"
-        '    return json.loads((root / _METADATA_FILE).read_text())\n'
+        "    return json.loads((root / _METADATA_FILE).read_text())\n"
     )
     src_v2 = (
         "from pathlib import Path\n"
@@ -1521,7 +1521,7 @@ def test_build_atlas_payload_populates_persistence_and_events_maps() -> None:
         '    bus.publish("project.saved", ProjectSavedEvent())\n'
         "\n"
         "def load(root: Path) -> dict:\n"
-        '    return json.loads((root / _METADATA_FILE).read_text())\n'
+        "    return json.loads((root / _METADATA_FILE).read_text())\n"
     )
     sources: dict[tuple[str, str], str] = {
         (sha1, "src/atl/store.py"): src_v1,
@@ -1552,13 +1552,11 @@ def test_build_atlas_payload_populates_persistence_and_events_maps() -> None:
     assert "branch" in pmap2["schema_diffs"][0]["added_fields"]
 
     emap1 = payload["commits"][0]["events_map"]
-    assert (
-        emap1["delivery_notice"]
-        == "Delivery ordering, retry, and failure guarantees are shown only when explicitly declared."
+    assert emap1["delivery_notice"] == (
+        "Delivery ordering, retry, and failure guarantees are shown only when explicitly declared."
     )
     assert emap1["summary"]["total_events"] == 1
     assert emap1["summary"]["orphan_published_count"] == 1
     assert emap1["events"][0]["name"] == "project.saved"
     assert emap1["events"][0]["delivery_guarantee"] == "undeclared"
     assert emap1["events"][0]["external_caveat"]
-
