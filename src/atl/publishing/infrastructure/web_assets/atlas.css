@@ -2659,3 +2659,106 @@ dialog::backdrop {
   flex-wrap: wrap;
   gap: 4px;
 }
+
+/* ── Wave 17c: Nested Dual-Encoded Treemap & Cycle-Aware Grouped DSM ────────── */
+.treemap-small-tiles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border-subtle);
+  max-height: 112px;
+  overflow-y: auto;
+}
+
+.treemap-small-tiles[hidden] {
+  display: none;
+}
+
+.tm-small-tiles-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  margin-right: 4px;
+}
+
+.tm-small-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.tm-small-pill:hover {
+  border-color: #2563eb;
+  background: #eff6ff;
+}
+
+.tm-small-pill.is-selected {
+  border-color: #1d4ed8;
+  background: #dbeafe;
+  color: #1e3a8a;
+  box-shadow: 0 0 0 2px rgba(29, 78, 216, 0.25);
+}
+
+.tm-cell.is-selected rect {
+  stroke: #1d4ed8;
+  stroke-width: 2.8px;
+  filter: drop-shadow(0 0 6px rgba(29, 78, 216, 0.35));
+}
+
+.tm-group-header {
+  cursor: pointer;
+}
+
+.tm-group-header.is-selected rect {
+  stroke: #1d4ed8;
+  stroke-width: 2.6px;
+}
+
+.dsm-search-input {
+  width: 165px;
+  min-width: 120px;
+}
+
+.dsm-cycle-cell {
+  stroke: #be123c;
+  stroke-width: 2.2px;
+}
+
+.dsm-cell-selected {
+  stroke: #0f172a;
+  stroke-width: 2.6px;
+}
+
+.dsm-total-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  fill: #334155;
+}
+
+.dsm-group-band {
+  opacity: 0.92;
+}
+
+.dsm-label-match {
+  fill: #1d4ed8;
+  font-weight: 800;
+}
+
+.dsm-empty-state {
+  font-size: 13px;
+  font-weight: 600;
+  fill: #475569;
+}

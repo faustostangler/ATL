@@ -249,6 +249,7 @@
                 <button type="button" class="seg-btn tm-metric-btn" data-metric="loc" aria-pressed="true">LOC</button>
                 <button type="button" class="seg-btn tm-metric-btn" data-metric="cc" aria-pressed="false">Complexity (CC)</button>
                 <button type="button" class="seg-btn tm-metric-btn" data-metric="symbols" aria-pressed="false">Symbols</button>
+                <button type="button" class="seg-btn tm-metric-btn" data-metric="churn" aria-pressed="false">Churn</button>
               </div>
               <div class="breadcrumb" id="treemap-breadcrumb" aria-label="Treemap scope breadcrumb"></div>
               <div class="legend-strip" id="treemap-legend"></div>
@@ -257,6 +258,7 @@
             <div class="canvas-frame blueprint-bg" id="treemap-frame">
               <svg id="treemap-svg" class="atlas-svg" role="img" aria-label="Zoomable squarified treemap"></svg>
             </div>
+            <div id="treemap-small-tiles" class="treemap-small-tiles" hidden aria-label="Small treemap tiles list"></div>
           </div>
         </section>
 
@@ -268,7 +270,15 @@
                 <button type="button" class="seg-btn dsm-scope-btn" data-scope="contexts" aria-pressed="true">Contexts</button>
                 <button type="button" class="seg-btn dsm-scope-btn" data-scope="modules" aria-pressed="false">Modules</button>
               </div>
-              <span class="subbar-note" id="dsm-info">Rows import Columns · Hover for crosshairs · Click cell to inspect</span>
+              <select id="dsm-context-filter" class="select-input" aria-label="Filter DSM by context"></select>
+              <select id="dsm-sort-select" class="select-input" aria-label="DSM ordering">
+                <option value="context_layer">By Context &amp; Layer</option>
+                <option value="alpha">Alphabetical</option>
+              </select>
+              <input type="search" id="dsm-search" class="text-input dsm-search-input" placeholder="Highlight row/col..." aria-label="Highlight DSM rows and columns">
+              <label class="checkbox-label"><input type="checkbox" id="chk-dsm-cycles-only"> Cycles only</label>
+              <span id="dsm-cycle-pill" class="pill pill-slate">0 cycles</span>
+              <span class="subbar-note" id="dsm-info">Row imports Column · Click cell to inspect imports</span>
             </div>
 
             <div class="scroll-frame blueprint-bg" id="dsm-frame">
