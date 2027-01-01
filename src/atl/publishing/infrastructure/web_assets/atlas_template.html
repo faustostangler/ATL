@@ -136,6 +136,9 @@
           <option value="adr">ADR / SPEC</option>
           <option value="effects">Effects &amp; Purity</option>
           <option value="config">Configuration</option>
+          <option value="persistence">Persistence</option>
+          <option value="errors">Errors</option>
+          <option value="concurrency">Concurrency</option>
         </select>
 
         <label for="adr-select" class="inline-label" id="adr-select-label" hidden>Ref</label>
@@ -570,8 +573,12 @@
                 <button type="button" class="seg-btn inv-mode-btn" data-mode="config" aria-pressed="false">Config</button>
                 <button type="button" class="seg-btn inv-mode-btn" data-mode="surface" aria-pressed="false">Public Surface</button>
                 <button type="button" class="seg-btn inv-mode-btn" data-mode="deps" aria-pressed="false">External Deps</button>
+                <button type="button" class="seg-btn inv-mode-btn" data-mode="persistence" aria-pressed="false">Persistence</button>
+                <button type="button" class="seg-btn inv-mode-btn" data-mode="events" aria-pressed="false">Events</button>
+                <button type="button" class="seg-btn inv-mode-btn" data-mode="errors" aria-pressed="false">Errors</button>
+                <button type="button" class="seg-btn inv-mode-btn" data-mode="concurrency" aria-pressed="false">Concurrency</button>
               </div>
-              <span class="subbar-note" id="investigate-mode-hint">Deterministic query builder, neutral comparator, path discovery, cut simulation, notebook, effects, config, public surface, and external dependencies.</span>
+              <span class="subbar-note" id="investigate-mode-hint">Deterministic query builder, neutral comparator, path discovery, cut simulation, notebook, effects, config, public surface, external dependencies, persistence, events, errors, and concurrency.</span>
             </div>
 
             <!-- Sub-mode 1: N7 Deterministic Query Builder & Synchronized Table -->
@@ -1080,6 +1087,331 @@
                       </tr>
                     </thead>
                     <tbody id="deps-unresolved-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sub-mode 10: N3 Persistence & State Map -->
+            <div id="inv-pane-persistence" class="inv-pane" role="region" aria-label="Persistence and state map explorer" hidden>
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h2 class="card-title">Persistence &amp; State Map</h2>
+                  <span class="pill pill-teal">Static AST &amp; schema metadata</span>
+                </div>
+                <div id="persistence-security-banner" class="persistence-security-banner" role="note">
+                  Static AST and schema metadata only. Zero persisted user data or live database records are read.
+                </div>
+                <div id="persistence-summary-pills" class="persistence-summary-pills pill-list" aria-live="polite"></div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Storage Inventory</h3>
+                </div>
+                <div class="persistence-filters">
+                  <label for="persistence-filter-select" class="inline-label">Filter</label>
+                  <select id="persistence-filter-select" class="select-input" aria-label="Filter persistence stores">
+                    <option value="all">All</option>
+                    <option value="balanced">Balanced</option>
+                    <option value="write_only">Write-only</option>
+                    <option value="read_only">Read-only</option>
+                    <option value="schema_mismatch">Schema Mismatch</option>
+                    <option value="no_invalidation">Cache without Invalidation</option>
+                  </select>
+                  <label for="persistence-search-input" class="visually-hidden">Search persistence stores</label>
+                  <input type="search" id="persistence-search-input" class="text-input" placeholder="Filter store, kind, format, writer, reader...">
+                </div>
+                <div class="table-wrap persistence-table-wrap">
+                  <table id="persistence-stores-table" class="data-table">
+                    <caption class="visually-hidden">Discovered persistence stores with writers, readers, asymmetry state, and cache invalidation declarations</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Store</th>
+                        <th scope="col">Kind</th>
+                        <th scope="col">Format</th>
+                        <th scope="col">Schema &amp; Version</th>
+                        <th scope="col">Writers</th>
+                        <th scope="col">Readers</th>
+                        <th scope="col">Asymmetry</th>
+                        <th scope="col">Cache Invalidation</th>
+                      </tr>
+                    </thead>
+                    <tbody id="persistence-stores-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Schema Diffs</h3>
+                </div>
+                <div class="table-wrap persistence-table-wrap">
+                  <table id="persistence-schema-diffs-table" class="data-table">
+                    <caption class="visually-hidden">Cross-snapshot schema field diffs for persistence stores</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Store</th>
+                        <th scope="col">Snapshots</th>
+                        <th scope="col">Added Fields</th>
+                        <th scope="col">Removed Fields</th>
+                        <th scope="col">Changed Fields</th>
+                      </tr>
+                    </thead>
+                    <tbody id="persistence-schema-diffs-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Unresolved Dynamic Paths</h3>
+                </div>
+                <div class="table-wrap persistence-dynamic-wrap">
+                  <table id="persistence-dynamic-table" class="data-table">
+                    <caption class="visually-hidden">Dynamic persistence paths or store names that cannot be resolved statically</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Location</th>
+                        <th scope="col">Module / Function</th>
+                        <th scope="col">Expression</th>
+                      </tr>
+                    </thead>
+                    <tbody id="persistence-dynamic-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sub-mode 11: N4 Event & Messaging Flow Map -->
+            <div id="inv-pane-events" class="inv-pane" role="region" aria-label="Event and messaging flow explorer" hidden>
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h2 class="card-title">Event &amp; Messaging Flows</h2>
+                  <span class="pill pill-indigo">Static AST flows</span>
+                </div>
+                <div id="events-delivery-banner" class="events-delivery-banner" role="note">
+                  Delivery guarantees are reported as "undeclared" unless explicitly declared in repository code or configuration. Producer-only or handler-only events may connect to external repositories.
+                </div>
+                <div id="events-summary-pills" class="events-summary-pills pill-list" aria-live="polite"></div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Event Flows</h3>
+                </div>
+                <div class="events-filters">
+                  <label for="events-filter-select" class="inline-label">Filter</label>
+                  <select id="events-filter-select" class="select-input" aria-label="Filter event flows">
+                    <option value="all">All</option>
+                    <option value="paired">Paired</option>
+                    <option value="producer_only">Producer-only</option>
+                    <option value="handler_only">Handler-only</option>
+                  </select>
+                  <label for="events-search-input" class="visually-hidden">Search event flows</label>
+                  <input type="search" id="events-search-input" class="text-input" placeholder="Filter channel, DTO, producer, handler...">
+                </div>
+                <div class="table-wrap events-table-wrap">
+                  <table id="events-flows-table" class="data-table">
+                    <caption class="visually-hidden">Event producers, channels with DTO names, handlers, orphan states, and delivery guarantees</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Producers</th>
+                        <th scope="col">Channel / Event (DTO)</th>
+                        <th scope="col">Handlers</th>
+                      </tr>
+                    </thead>
+                    <tbody id="events-flows-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Unresolved Dynamic Topics</h3>
+                </div>
+                <div class="table-wrap events-dynamic-wrap">
+                  <table id="events-dynamic-table" class="data-table">
+                    <caption class="visually-hidden">Dynamic event channel names or topics that cannot be resolved statically</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Location</th>
+                        <th scope="col">Module / Function</th>
+                        <th scope="col">Expression</th>
+                      </tr>
+                    </thead>
+                    <tbody id="events-dynamic-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sub-mode 12: N10 Error Propagation Map -->
+            <div id="inv-pane-errors" class="inv-pane" role="region" aria-label="Error and exception propagation map explorer" hidden>
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h2 class="card-title">Error &amp; Exception Propagation</h2>
+                  <span class="pill pill-rose">Static AST &amp; Docstrings</span>
+                </div>
+                <div id="errors-caveat-banner" class="errors-caveat-banner" role="note">
+                  Static analysis observes only explicit raises, structured docstrings, and resolvable internal calls. External libraries and dynamic dispatch may raise additional undeclared exceptions.
+                </div>
+                <div id="errors-summary-pills" class="errors-summary-pills pill-list" aria-live="polite"></div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Function Error Propagation</h3>
+                </div>
+                <div class="errors-filters">
+                  <label for="errors-filter-select" class="inline-label">Filter</label>
+                  <select id="errors-filter-select" class="select-input" aria-label="Filter error propagation entries">
+                    <option value="all">All</option>
+                    <option value="broad_catches">Broad Catches</option>
+                    <option value="conversions">Conversions</option>
+                    <option value="docstring_vs_ast">Docstring vs AST</option>
+                  </select>
+                  <label for="errors-search-input" class="visually-hidden">Search error propagation entries</label>
+                  <input type="search" id="errors-search-input" class="text-input" placeholder="Filter function, module, exception, behavior...">
+                </div>
+                <div class="table-wrap errors-table-wrap">
+                  <table id="errors-functions-table" class="data-table">
+                    <caption class="visually-hidden">Per-function AST raises, docstring raises, catches, and called declared raises</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Function</th>
+                        <th scope="col">AST Raises</th>
+                        <th scope="col">Docstring Raises</th>
+                        <th scope="col">Catches (Behavior &amp; Facts)</th>
+                        <th scope="col">Called Declared Raises</th>
+                      </tr>
+                    </thead>
+                    <tbody id="errors-functions-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Broad Catches (Factual Inventory)</h3>
+                </div>
+                <div class="table-wrap errors-table-wrap">
+                  <table id="errors-broad-table" class="data-table">
+                    <caption class="visually-hidden">Bare except, except Exception, and except BaseException handlers</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Location</th>
+                        <th scope="col">Module / Function</th>
+                        <th scope="col">Caught Types</th>
+                        <th scope="col">Behavior</th>
+                      </tr>
+                    </thead>
+                    <tbody id="errors-broad-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Exception Hierarchy</h3>
+                </div>
+                <div class="table-wrap errors-table-wrap">
+                  <table id="errors-hierarchy-table" class="data-table">
+                    <caption class="visually-hidden">Base exception classes and their discovered subclasses</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Base Exception</th>
+                        <th scope="col">Subclasses</th>
+                      </tr>
+                    </thead>
+                    <tbody id="errors-hierarchy-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Unresolved External Callees</h3>
+                </div>
+                <div class="table-wrap errors-table-wrap">
+                  <table id="errors-unresolved-table" class="data-table">
+                    <caption class="visually-hidden">External calls whose raised exceptions cannot be determined statically</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Location</th>
+                        <th scope="col">Module / Function</th>
+                        <th scope="col">Callee</th>
+                      </tr>
+                    </thead>
+                    <tbody id="errors-unresolved-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sub-mode 13: N11 Concurrency & Shared Mutable State Map -->
+            <div id="inv-pane-concurrency" class="inv-pane" role="region" aria-label="Concurrency and shared mutable state explorer" hidden>
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h2 class="card-title">Concurrency &amp; Shared Mutable State</h2>
+                  <span class="pill pill-amber">Observational AST markers</span>
+                </div>
+                <div id="concurrency-caveat-banner" class="concurrency-caveat-banner" role="note">
+                  Static concurrency markers are observational only. The presence of locks does not guarantee race-freedom, and the absence of markers never proves code is race-free.
+                </div>
+                <div id="concurrency-summary-pills" class="concurrency-summary-pills pill-list" aria-live="polite"></div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="concurrency-filters">
+                  <label class="checkbox-label"><input type="checkbox" id="chk-conc-async" checked> <span>async</span></label>
+                  <label class="checkbox-label"><input type="checkbox" id="chk-conc-threads" checked> <span>threads</span></label>
+                  <label class="checkbox-label"><input type="checkbox" id="chk-conc-processes" checked> <span>processes</span></label>
+                  <label class="checkbox-label"><input type="checkbox" id="chk-conc-locks" checked> <span>locks</span></label>
+                  <label class="checkbox-label"><input type="checkbox" id="chk-conc-shared" checked> <span>shared mutable state</span></label>
+                  <label for="concurrency-search-input" class="visually-hidden">Search concurrency markers and shared state</label>
+                  <input type="search" id="concurrency-search-input" class="text-input" placeholder="Filter module, symbol, lock, state...">
+                </div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Concurrency Markers</h3>
+                </div>
+                <div class="table-wrap concurrency-table-wrap">
+                  <table id="concurrency-markers-table" class="data-table">
+                    <caption class="visually-hidden">Static async, thread, process, and lock markers per module</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Module</th>
+                        <th scope="col">Kind</th>
+                        <th scope="col">Symbol</th>
+                        <th scope="col">Location</th>
+                      </tr>
+                    </thead>
+                    <tbody id="concurrency-markers-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Shared Mutable State</h3>
+                </div>
+                <div class="table-wrap concurrency-table-wrap">
+                  <table id="concurrency-shared-table" class="data-table">
+                    <caption class="visually-hidden">Module-level and class-level shared mutable states with readers, writers, and nearby synchronization primitives</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">State</th>
+                        <th scope="col">Scope</th>
+                        <th scope="col">Location</th>
+                        <th scope="col">Readers</th>
+                        <th scope="col">Writers</th>
+                        <th scope="col">Nearby Sync Primitives</th>
+                      </tr>
+                    </thead>
+                    <tbody id="concurrency-shared-tbody"></tbody>
                   </table>
                 </div>
               </div>

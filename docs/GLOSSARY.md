@@ -316,6 +316,30 @@ _Avoid_: Executed scan, live registry manifest
 The mandatory explicit vulnerability state displayed whenever no vulnerability report artifact is supplied for a snapshot, ensuring absence of security scan data is never misrepresented as `"safe"`, `"clean"`, or `0` vulnerabilities.
 _Avoid_: Safe by omission, implicit clean status
 
+**Persistence Store**:
+A statically discovered database, table, ORM model, file store, key-value store, or cache recorded in `commit["persistence_map"]["stores"]` strictly from repository ASTs and schema declarations without reading user data or live database records.
+_Avoid_: Live database dump, runtime table snapshot
+
+**Persistence Asymmetry**:
+The explicit access-balance classification of a Persistence Store (`balanced`, `write_only`, `read_only`, or `schema_mismatch`) computed deterministically from its statically extracted readers, writers, and schema definitions.
+_Avoid_: Broken table verdict, unused database flag
+
+**Event Channel**:
+A statically identified event name, topic, or signal in `commit["events_map"]["events"]` linking its extracted producers, handlers, optional `dto_name`, `orphan_state`, and `delivery_guarantee` (defaulting to `"undeclared"` when absent).
+_Avoid_: Live broker queue, inferred message bus
+
+**Orphan Event**:
+An Event Channel whose static extraction within the target repository observes only producers (`producer_only`) or only handlers (`handler_only`), always paired with an explicit caveat noting counterparts may exist in external repositories.
+_Avoid_: Dead event, confirmed broken message
+
+**Broad Exception Capture**:
+A bare `except:` clause or handler catching `Exception` or `BaseException` indexed explicitly in `commit["errors_map"]["broad_catches"]` alongside its canonical `behavior` and factual `factual_summary`.
+_Avoid_: Silent error swallow verdict, guessed bug
+
+**Shared Mutable State**:
+A module-level or class-level mutable variable or container recorded in `commit["concurrency_map"]["by_module"]` with its static `readers`, `writers`, and `nearby_sync` primitives, always subject to the caveat that lock presence or marker absence never proves race-freedom.
+_Avoid_: Proven data race, guaranteed thread-safe state
+
 
 
 
