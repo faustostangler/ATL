@@ -563,8 +563,10 @@
                 <button type="button" class="seg-btn inv-mode-btn" data-mode="notebook" aria-pressed="false">Notebook</button>
                 <button type="button" class="seg-btn inv-mode-btn" data-mode="effects" aria-pressed="false">Effects</button>
                 <button type="button" class="seg-btn inv-mode-btn" data-mode="config" aria-pressed="false">Config</button>
+                <button type="button" class="seg-btn inv-mode-btn" data-mode="surface" aria-pressed="false">Public Surface</button>
+                <button type="button" class="seg-btn inv-mode-btn" data-mode="deps" aria-pressed="false">External Deps</button>
               </div>
-              <span class="subbar-note" id="investigate-mode-hint">Deterministic query builder, neutral comparator, path discovery, cut simulation, notebook, effects, and config.</span>
+              <span class="subbar-note" id="investigate-mode-hint">Deterministic query builder, neutral comparator, path discovery, cut simulation, notebook, effects, config, public surface, and external dependencies.</span>
             </div>
 
             <!-- Sub-mode 1: N7 Deterministic Query Builder & Synchronized Table -->
@@ -905,6 +907,91 @@
                   <h3 class="card-title">Versioned Configuration Files</h3>
                 </div>
                 <div id="config-versioned-files-list" class="config-versioned-list"></div>
+              </div>
+            </div>
+
+            <!-- Sub-mode 8: N5 Public Surface & Compatibility Explorer -->
+            <div id="inv-pane-surface" class="inv-pane" role="region" aria-label="Public surface and compatibility explorer" hidden>
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h2 class="card-title">Public Surface &amp; Compatibility</h2>
+                  <span class="pill pill-indigo surface-version-badge" id="surface-rules-version-badge">Rules v1.0.0</span>
+                </div>
+                <div id="surface-policy-banner" class="surface-policy-banner" role="note">
+                  Versioning policy undeclared: structural changes are reported neutrally with rule references and zero contract-break verdict.
+                </div>
+                <div class="surface-controls">
+                  <label for="surface-base-select" class="inline-label">Base Commit</label>
+                  <select id="surface-base-select" class="select-input" aria-label="Public surface base commit"></select>
+                  <label for="surface-target-select" class="inline-label">Target Commit</label>
+                  <select id="surface-target-select" class="select-input" aria-label="Public surface target commit"></select>
+                </div>
+                <div id="surface-summary-pills" class="surface-summary-pills pill-list" aria-live="polite"></div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Structural Changes</h3>
+                </div>
+                <div class="surface-filters">
+                  <label for="surface-filter-select" class="inline-label">Filter</label>
+                  <select id="surface-filter-select" class="select-input" aria-label="Filter public surface entries">
+                    <option value="all">All</option>
+                    <option value="potentially_incompatible">Potentially Incompatible</option>
+                    <option value="additive">Additive</option>
+                    <option value="cli">CLI</option>
+                    <option value="dto_enum">DTOs/Enums</option>
+                  </select>
+                  <label for="surface-search-input" class="visually-hidden">Search public surface symbols</label>
+                  <input type="search" id="surface-search-input" class="text-input" placeholder="Filter symbol, rule ID, kind, file...">
+                </div>
+                <div class="table-wrap surface-table-wrap">
+                  <table id="surface-changes-table" class="data-table">
+                    <caption class="visually-hidden">Public surface structural changes between selected commits</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Rule ID &amp; Version</th>
+                        <th scope="col">Symbol</th>
+                        <th scope="col">Classification</th>
+                        <th scope="col">Before vs After</th>
+                        <th scope="col">Locations</th>
+                      </tr>
+                    </thead>
+                    <tbody id="surface-changes-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Declared Public Surface Inventory</h3>
+                </div>
+                <div class="table-wrap surface-table-wrap">
+                  <table id="surface-inventory-table" class="data-table">
+                    <caption class="visually-hidden">Declared public surface symbols for target commit</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col"><button type="button" class="lineage-sort-btn surface-sort-btn" data-sort="symbol">Symbol</button></th>
+                        <th scope="col"><button type="button" class="lineage-sort-btn surface-sort-btn" data-sort="kind">Kind</button></th>
+                        <th scope="col"><button type="button" class="lineage-sort-btn surface-sort-btn" data-sort="export_source">Export Source</button></th>
+                        <th scope="col">Signature / Fields</th>
+                        <th scope="col"><button type="button" class="lineage-sort-btn surface-sort-btn" data-sort="location">Location</button></th>
+                      </tr>
+                    </thead>
+                    <tbody id="surface-inventory-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sub-mode 9: N6 External Dependencies, Lockfiles, Licenses & SBOM (placeholder for 22b) -->
+            <div id="inv-pane-deps" class="inv-pane" role="region" aria-label="External dependencies and SBOM explorer" hidden>
+              <div class="card inv-card deps-placeholder-card">
+                <div class="card-header inv-card-header">
+                  <h2 class="card-title">External Dependencies, Lockfiles, Licenses &amp; SBOM</h2>
+                  <span class="pill pill-slate">No vulnerability assessment</span>
+                </div>
+                <p class="empty-copy">External dependency analysis, transitive paths, license statuses, SBOM inspection, and snapshot version diffs will appear here.</p>
               </div>
             </div>
           </div>
