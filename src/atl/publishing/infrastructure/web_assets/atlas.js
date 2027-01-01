@@ -948,6 +948,8 @@
     showRulesInInspector: false,
     inspectorOpen: true,
     activeDocId: null,
+    activeProjectDocKey: null,
+    configStripCollapsed: false,
     docReturnState: null,
     diffDrawerOpen: true,
 
@@ -2853,6 +2855,7 @@
     state.branchPos = clamp(state.branchPos, 0, Math.max(0, indices.length - 1));
     state.commitIndex = indices.length ? indices[state.branchPos] : 0;
     renderGitGraphTimeline();
+    syncWave26Chrome();
   }
 
   function populateCommitSelectWithGroups(sel, activeBranchName, activeSet) {
@@ -3070,14 +3073,14 @@
     state.diffCacheKey = "";
     searchItems = [];
 
-    // Update identity strip and document title safely via textContent.
+    // Update target repository identity strip while keeping fixed viewer identity (ATL / Code Atlas).
     const repoLabel = String(payload.repo_name || "ATL");
     const selfView = isSelfViewPayload(payload);
     const detectedLangs = detectPayloadLanguages(payload);
     const brandNode = document.getElementById("brand-mark");
-    if (brandNode) brandNode.textContent = String(payload.brand_mark || "ATL");
+    if (brandNode && !brandNode.textContent.trim()) brandNode.textContent = "ATL";
     const titleNode = document.getElementById("atlas-title");
-    if (titleNode) titleNode.textContent = `Viewing: ${repoLabel}`;
+    if (titleNode) titleNode.textContent = repoLabel;
     const selfBadge = document.getElementById("identity-self-badge");
     if (selfBadge) selfBadge.hidden = !selfView;
     const langPill = document.getElementById("identity-languages-pill");
@@ -3488,8 +3491,10 @@
       });
     }
 
-    document.getElementById("btn-toggle-inspector").addEventListener("click", () => toggleInspector());
-    document.getElementById("btn-close-inspector").addEventListener("click", () => toggleInspector(false));
+    const toggleInspBtn = document.getElementById("btn-toggle-inspector");
+    if (toggleInspBtn) toggleInspBtn.addEventListener("click", () => toggleInspector(true));
+    const closeInspBtn = document.getElementById("btn-close-inspector");
+    if (closeInspBtn) closeInspBtn.addEventListener("click", () => toggleInspector(true));
 
     const scopeCtxSel = document.getElementById("scope-context-select");
     const scopeModSel = document.getElementById("scope-module-select");
@@ -3622,6 +3627,7 @@
     initGlossaryDialog();
     initHelpDialog();
     initSavedViewsMenu();
+    initWave26Chrome();
     initInvestigateWorkbench();
 
     document.addEventListener("keydown", (e) => {
@@ -4375,6 +4381,7 @@
     state.activeTab = tab.dataset.panel;
     renderActivePanel();
     renderInspector();
+    syncWave26Chrome();
     syncAtlasHashState();
     pushNavHistory(false);
   }
@@ -4390,29 +4397,18 @@
     stubChk.checked = state.showStubs;
     renderBlueprintGraph();
     renderInspector();
+    syncWave26Chrome();
     syncAtlasHashState();
     pushNavHistory(false);
   }
 
-  function toggleInspector(force) {
-    state.inspectorOpen = typeof force === "boolean" ? force : !state.inspectorOpen;
+  function toggleInspector(_force) {
+    // Wave 26: Inspector is permanently visible; never collapse it.
+    state.inspectorOpen = true;
     const panel = document.getElementById("inspector");
-    panel.classList.toggle("is-collapsed", !state.inspectorOpen);
-    document.getElementById("btn-toggle-inspector").setAttribute("aria-expanded", String(state.inspectorOpen));
-    if (state.activeTab === "panel-graph" && cyInstance && !cyInstance.destroyed()) {
-      setTimeout(() => {
-        if (cyInstance && !cyInstance.destroyed()) {
-          isProgrammaticViewport = true;
-          cyInstance.resize();
-          cyInstance.fit(undefined, 32);
-          isProgrammaticViewport = false;
-          const pctEl = document.getElementById("graph-zoom-pct");
-          if (pctEl) pctEl.textContent = `${Math.round(cyInstance.zoom() * 100)}%`;
-        }
-      }, 60);
-    } else if (state.activeTab === "panel-treemap") {
-      setTimeout(() => renderTreemap(), 60);
-    }
+    if (panel) panel.classList.remove("is-collapsed");
+    const toggleBtn = document.getElementById("btn-toggle-inspector");
+    if (toggleBtn) toggleBtn.setAttribute("aria-expanded", "true");
   }
 
   // ── ADR / SPEC Canonicalization & Sanitized Reader Helpers ──────────────────
@@ -5795,6 +5791,7 @@
     pill.textContent = shortSha ? `${prefix} ${formatted} · ${shortSha}` : `${prefix} ${formatted}`;
     pill.title = `${ts} — Click Rebuild to re-analyze from Git`;
     pill.hidden = false;
+    syncWave26Chrome();
   }
 
   function renderLensNoticeBanner() {
@@ -6080,6 +6077,7 @@
       }
     }
     renderGitGraphTimeline();
+    syncWave26Chrome();
   }
 
   function selectEntity(entity, options) {
@@ -10604,34 +10602,47 @@
 
   function renderInspector() {
     syncInspectorCompareButton();
+    const titleEl = document.getElementById("inspector-title");
     const body = document.getElementById("inspector-body");
     clear(body);
     if (state.activeDocId) {
+      if (titleEl) titleEl.textContent = "Document Reader";
       renderDocumentReaderPanel(body, state.activeDocId);
       return;
     }
     const commit = getActiveCommit();
+    if (state.activeProjectDocKey && commit) {
+      if (titleEl) titleEl.textContent = "Project Document";
+      renderProjectDocPreviewPanel(body, state.activeProjectDocKey, commit);
+      return;
+    }
     if (state.showRulesInInspector && commit) {
+      if (titleEl) titleEl.textContent = "Architecture Rules";
       renderArchitectureRulesInspector(body, commit);
       return;
     }
     if (state.showCyclesInInspector && commit) {
+      if (titleEl) titleEl.textContent = "Dependency Cycles";
       renderCyclesInspector(body, commit);
       return;
     }
     if (state.selectedEdge && commit) {
+      if (titleEl) titleEl.textContent = "Edge Evidence";
       renderEdgeInspector(body, state.selectedEdge, commit);
       return;
     }
     if (state.selectedIds.length > 1 && commit) {
+      if (titleEl) titleEl.textContent = "Multi-Select Blast";
       renderMultiSelectBlastSummary(body, commit);
       return;
     }
     const sel = state.selected;
     if (!sel) {
-      body.appendChild(buildEmptyInspectorGuidance());
+      if (titleEl) titleEl.textContent = "Project Home";
+      renderProjectHomeInspector(body, commit);
       return;
     }
+    if (titleEl) titleEl.textContent = "Leaf Inspector";
     if (!isEntityPresentInCurrentView(sel, commit)) {
       const zLabels = ["Z0 Contexts", "Z1 Modules", "Z2 Classes", "Z3 Call Graph"];
       const viewLabel =
@@ -11993,6 +12004,7 @@
     else if (kind === "ok") pill.classList.add("is-ok");
     else if (kind === "error") pill.classList.add("is-error");
     pill.hidden = false;
+    syncWave26Chrome();
   }
 
   function setProjectControlsBusy(busy) {
@@ -12008,6 +12020,698 @@
     const name = String(project.repo_name || project.slug || project.repo_path || "repo");
     const statusTag = project.status === "cached" ? "[cached]" : "[new]";
     return `${name} ${statusTag}`;
+  }
+
+  // ── Wave 26: Chrome Separation, Viewer Header, Lens Guide & Project Home ───
+  const LENS_GUIDE_ROWS = [
+    ["Architecture", "How are components structured and layered?", "AST imports & context map", "Categorical layer palette", "Visible modules/contexts", "Static imports only"],
+    ["Diff (+/~/-)", "What changed between Base A and Target B?", "Git commit tree & AST diff", "+ Added / ~ Modified / - Removed", "Symbols in A ∪ B", "Parent[0] or selected A/B"],
+    ["Hotspots & Dormancy", "Which modules combine churn and complexity?", "Git commit log + McCabe CC", "Distinct commits vs max CC", "Reachable commits", "History window capped"],
+    ["Quality (Tests & Docs)", "Which modules have mapped tests and docstrings?", "AST docstrings + test import graph", "Coverage percentage", "Declared modules/callables", "Static test mapping only"],
+    ["ADR / SPEC", "Which entities reference architecture decisions?", "Regex refs in code/docs/commits", "Highlight matching refs", "Declared ADR/SPEC docs", "Textual references only"],
+    ["Effects & Purity", "Where do I/O, network, subprocess, or DB effects occur?", "AST call/import markers", "Pure / Mixed / Impure badges", "Functions & modules", "Dynamic dispatch unobserved"],
+    ["Configuration", "Which env vars and config keys are read?", "AST os.getenv/environ/settings", "Source key count", "Discovered config keys", "Static literals only"],
+    ["Persistence", "Which stores are read or written?", "AST file/DB/cache patterns", "Writers vs Readers", "Discovered stores", "Dynamic paths unresolved"],
+    ["Errors", "Where are exceptions raised, caught, or converted?", "AST raise/try + docstrings", "Broad catch / conversion tags", "Functions & handlers", "External callee raises unknown"],
+    ["Concurrency", "Where are async, threads, processes, locks, or shared state?", "AST concurrency markers", "Observational markers", "Scanned modules", "Presence != race-freedom"],
+    ["Ownership", "Who declared ownership vs who committed historically?", "CODEOWNERS/docstrings + git log", "Declared vs commit share", "Period commit count", "Authorship != ownership"],
+    ["Runtime Overlay", "Which static edges appeared in a runtime trace?", "Optional JSON runtime artifact", "Observed / Unobserved / Unmatched", "Artifact edge counts", "Unobserved != dead code"],
+  ];
+
+  const TAB_LABELS_W26 = {
+    "panel-graph": "Blueprint",
+    "panel-treemap": "Treemap",
+    "panel-dsm": "DSM Matrix",
+    "panel-tree": "Forest Tree",
+    "panel-analytics": "Analytics",
+    "panel-investigate": "Investigate",
+  };
+
+  const LENS_LABELS_W26 = {
+    architecture: "Architecture",
+    diff: "Diff",
+    hotspots: "Hotspots",
+    quality: "Quality",
+    adr: "ADR / SPEC",
+    effects: "Effects",
+    config: "Configuration",
+    persistence: "Persistence",
+    errors: "Errors",
+    concurrency: "Concurrency",
+    ownership: "Ownership",
+    runtime: "Runtime Overlay",
+  };
+
+  const SIZE_METRIC_LABELS_W26 = {
+    uniform: "Uniform",
+    loc: "LOC",
+    complexity_max: "Max CC",
+    churn: "Churn",
+    recent_churn: "Recent Churn",
+    symbols: "Symbols",
+    fan_in: "Fan-In",
+    fan_out: "Fan-Out",
+    doc_coverage: "Doc Coverage",
+    mapped_tests: "Mapped Tests",
+  };
+
+  function isProjectDocAvailable(entry) {
+    if (!entry || typeof entry !== "object") return false;
+    return entry.status === "available" || entry.status === "present";
+  }
+
+  function renderLensGuideTable() {
+    const tbody = document.getElementById("lens-guide-tbody");
+    if (!tbody) return;
+    clear(tbody);
+    for (const row of LENS_GUIDE_ROWS) {
+      const tr = el("tr", {});
+      for (const cellText of row) {
+        tr.appendChild(el("td", { text: cellText }));
+      }
+      tbody.appendChild(tr);
+    }
+  }
+
+  function computePlainReadingStatus() {
+    const pill = document.getElementById("project-status-pill");
+    const pillText = pill && !pill.hidden ? String(pill.textContent || "").trim() : "";
+    if (pill && pill.classList.contains("is-error")) {
+      return { label: pillText || "Failed", cls: "is-failed" };
+    }
+    if (pill && pill.classList.contains("is-loading")) {
+      return { label: pillText || "Updating history...", cls: "is-updating" };
+    }
+    if (state.timelineWaitMessage) {
+      return { label: state.timelineWaitMessage, cls: "is-updating" };
+    }
+    const meta = (workspaceState && workspaceState.activeMeta) || null;
+    if (meta && meta.partial) {
+      return { label: "Partial", cls: "is-partial" };
+    }
+    const activeCommit = getActiveCommit();
+    const cacheSha = String((payload && payload.head_sha) || "").slice(0, 7);
+    const activeSha = String((activeCommit && (activeCommit.short_sha || activeCommit.sha)) || "").slice(0, 7);
+    if (meta && meta.stale) {
+      return { label: "Stale", cls: "is-stale" };
+    }
+    if (cacheSha && activeSha && meta && meta.cache_sha && String(meta.cache_sha).slice(0, 7) !== activeSha) {
+      return { label: "Stale", cls: "is-stale" };
+    }
+    return { label: "Ready", cls: "is-ready" };
+  }
+
+  function renderCacheStatusPopover() {
+    const grid = document.getElementById("cache-status-details");
+    const mismatch = document.getElementById("cache-mismatch-note");
+    if (!grid) return;
+    clear(grid);
+    const meta = (workspaceState && workspaceState.activeMeta) || {};
+    const activeCommit = getActiveCommit();
+    const builtAt = String(meta.built_at || meta.updated_at || (payload && payload.generated_at) || "Unknown");
+    const cacheSha = String(meta.cache_sha || (payload && payload.head_sha) || "Unknown").slice(0, 12);
+    const activeSha = String((activeCommit && (activeCommit.short_sha || activeCommit.sha)) || "Unknown").slice(0, 12);
+    const ageStr = builtAt !== "Unknown" ? (formatHumanDate(builtAt, 0) || builtAt) : "Unknown";
+    const approxSize = meta.size_bytes
+      ? `${(Number(meta.size_bytes) / (1024 * 1024)).toFixed(2)} MB`
+      : `${commits.length} snapshots`;
+    const lastCheck = String(meta.last_check || (workspaceState.serverMode ? "Live Workspace Server" : "Static offline bundle"));
+
+    const rows = [
+      ["Mode", workspaceState.serverMode ? "Workspace Server (live)" : "Offline Static Bundle"],
+      ["built_at", builtAt],
+      ["cache_sha", cacheSha],
+      ["active_sha", activeSha],
+      ["Age", ageStr],
+      ["Size", approxSize],
+      ["Last check", lastCheck],
+    ];
+    for (const [k, v] of rows) {
+      grid.appendChild(el("dt", { text: k }));
+      grid.appendChild(el("dd", { text: v }));
+    }
+
+    if (mismatch) {
+      const cShort = cacheSha.slice(0, 7);
+      const aShort = activeSha.slice(0, 7);
+      if (cacheSha !== "Unknown" && activeSha !== "Unknown" && cShort !== aShort) {
+        mismatch.textContent = `Notice: cache_sha (${cShort}) differs from active_sha (${aShort}) because you are inspecting an earlier commit or branch snapshot inside the cached index.`;
+        mismatch.hidden = false;
+      } else {
+        mismatch.textContent = "";
+        mismatch.hidden = true;
+      }
+    }
+  }
+
+  function openStaticModeDialog(reason) {
+    const dialog = document.getElementById("static-mode-dialog");
+    if (!dialog) return;
+    const statusCopy = document.getElementById("static-mode-status-copy");
+    const metaGrid = document.getElementById("static-mode-meta");
+    const cmdEl = document.getElementById("static-mode-cmd");
+    const repoLabel = String((payload && payload.repo_name) || "repo");
+    const activeCommit = getActiveCommit();
+    const shortSha = activeCommit ? (activeCommit.short_sha || String(activeCommit.sha || "").slice(0, 7)) : "—";
+
+    if (statusCopy) {
+      if (workspaceState.serverMode) {
+        statusCopy.textContent = "Connected to the live ATL Workspace Server. Project switching, repository loading, and index rebuilds are enabled.";
+      } else {
+        statusCopy.textContent = reason
+          ? `${reason} Offline static HTML bundles cannot switch repositories or rebuild the Git/AST index. Launch the Workspace Server for live actions.`
+          : "You are viewing an offline static HTML bundle. Live actions such as switching repositories, adding a repository path or Git URL, and rebuilding the Git/AST index require the local Workspace Server.";
+      }
+    }
+    if (cmdEl) {
+      cmdEl.textContent = `atl serve /path/to/${repoLabel}`;
+    }
+    if (metaGrid) {
+      clear(metaGrid);
+      const rows = [
+        ["Viewer", "ATL Code Atlas"],
+        ["Mode", workspaceState.serverMode ? "Workspace Server" : "Static HTML Bundle"],
+        ["Project", repoLabel],
+        ["Active Commit", shortSha],
+      ];
+      for (const [k, v] of rows) {
+        metaGrid.appendChild(el("dt", { text: k }));
+        metaGrid.appendChild(el("dd", { text: v }));
+      }
+    }
+    if (!dialog.open && typeof dialog.showModal === "function") {
+      dialog.showModal();
+    }
+  }
+
+  function syncWave26Chrome() {
+    const repoLabel = String((payload && payload.repo_name) || "atl");
+    const commit = getActiveCommit();
+    const indices = getActiveBranchIndices();
+    const shortSha = commit ? (commit.short_sha || String(commit.sha || "").slice(0, 7) || "—") : "—";
+    const posStr = indices.length ? `${state.branchPos + 1} of ${indices.length}` : "0 of 0";
+    const shortPos = indices.length ? `${state.branchPos + 1}/${indices.length}` : "0/0";
+
+    const commitPill = document.getElementById("header-commit-pill");
+    if (commitPill) {
+      commitPill.textContent = `Commit: ${shortSha} · ${posStr}`;
+      commitPill.title = commit ? `${commit.sha || shortSha} — ${commit.subject || ""}` : "No commit loaded";
+    }
+
+    const branchObj = getActiveBranch();
+    const branchIdx = branchObj ? branches.indexOf(branchObj) : -1;
+    const branchNum = branchIdx >= 0 ? `#b${branchIdx + 1}` : "#b1";
+    const branchName = branchObj ? String(branchObj.name || "HEAD") : "HEAD";
+
+    const tabLabel = TAB_LABELS_W26[state.activeTab] || "Blueprint";
+    const zLabel = state.activeTab === "panel-graph" ? ` Z${state.zoomLevel}` : "";
+    const lensLabel = LENS_LABELS_W26[state.lens] || state.lens;
+    const sizeLabel = SIZE_METRIC_LABELS_W26[state.graphSizeMetric] || state.graphSizeMetric;
+
+    const qReadout = document.getElementById("config-question-readout");
+    if (qReadout) qReadout.textContent = `${tabLabel} · ${lensLabel}`;
+
+    const sReadout = document.getElementById("config-scale-readout");
+    if (sReadout) sReadout.textContent = `Z${state.zoomLevel} · ${sizeLabel}`;
+
+    const collapsed = document.getElementById("config-collapsed-summary");
+    if (collapsed) {
+      collapsed.textContent = `${repoLabel} · ${shortSha} (${shortPos}) · ${branchNum} ${branchName} · ${tabLabel}${zLabel} · ${lensLabel}`;
+    }
+
+    const contentTitle = document.getElementById("content-view-title");
+    if (contentTitle) {
+      contentTitle.textContent = `${repoLabel} · commit ${shortSha} · ${tabLabel}${zLabel} · ${lensLabel} Lens`;
+    }
+
+    const modeChip = document.getElementById("viewer-mode-chip");
+    if (modeChip) {
+      modeChip.textContent = workspaceState.serverMode ? "Server" : "Static";
+      modeChip.classList.toggle("is-server", Boolean(workspaceState.serverMode));
+    }
+
+    const statusBtn = document.getElementById("reading-status-btn");
+    if (statusBtn) {
+      const info = computePlainReadingStatus();
+      statusBtn.textContent = info.label;
+      statusBtn.classList.remove("is-ready", "is-updating", "is-partial", "is-stale", "is-failed");
+      statusBtn.classList.add(info.cls);
+    }
+  }
+
+  function closeAllTopbarPopovers(exceptId) {
+    const ids = [
+      "project-actions-popover",
+      "tools-popover",
+      "exports-popover",
+      "atlas-popover",
+      "cache-status-popover",
+      "lens-guide-popover",
+      "saved-views-popover",
+    ];
+    for (const id of ids) {
+      if (id === exceptId) continue;
+      const pop = document.getElementById(id);
+      if (!pop) continue;
+      if (typeof pop.hidePopover === "function" && "popover" in HTMLElement.prototype) {
+        try { if (pop.matches(":popover-open")) pop.hidePopover(); } catch (_err) { /* ignore */ }
+      }
+      pop.classList.remove("is-open");
+      const trigger = document.querySelector(`[aria-controls="${id}"]`);
+      if (trigger) trigger.setAttribute("aria-expanded", "false");
+    }
+  }
+
+  function bindPopoverMenu(btnId, popId, onOpen) {
+    const btn = document.getElementById(btnId);
+    const pop = document.getElementById(popId);
+    if (!btn || !pop) return;
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const supportsPopover = "popover" in HTMLElement.prototype && typeof pop.showPopover === "function";
+      const isOpen = supportsPopover ? pop.matches(":popover-open") : pop.classList.contains("is-open");
+      if (isOpen) {
+        if (supportsPopover) {
+          try { pop.hidePopover(); } catch (_err) { /* ignore */ }
+        }
+        pop.classList.remove("is-open");
+        btn.setAttribute("aria-expanded", "false");
+        return;
+      }
+      closeAllTopbarPopovers(popId);
+      if (typeof onOpen === "function") onOpen();
+      positionExportsPopover(btn, pop);
+      if (supportsPopover) pop.showPopover();
+      else pop.classList.add("is-open");
+      positionExportsPopover(btn, pop);
+      btn.setAttribute("aria-expanded", "true");
+    });
+    pop.addEventListener("toggle", () => {
+      const open = pop.matches(":popover-open");
+      btn.setAttribute("aria-expanded", String(open));
+    });
+    pop.addEventListener("click", (ev) => {
+      const item = ev.target.closest('[role="menuitem"]');
+      if (item && item.id !== "btn-saved-views") {
+        if (typeof pop.hidePopover === "function" && "popover" in HTMLElement.prototype) {
+          try { if (pop.matches(":popover-open")) pop.hidePopover(); } catch (_err) { /* ignore */ }
+        }
+        pop.classList.remove("is-open");
+        btn.setAttribute("aria-expanded", "false");
+      }
+    });
+  }
+
+  function initWave26Chrome() {
+    renderLensGuideTable();
+
+    bindPopoverMenu("btn-project-actions-menu", "project-actions-popover");
+    bindPopoverMenu("btn-tools-menu", "tools-popover");
+    bindPopoverMenu("btn-atlas-menu", "atlas-popover");
+    bindPopoverMenu("reading-status-btn", "cache-status-popover", renderCacheStatusPopover);
+    bindPopoverMenu("btn-lens-guide", "lens-guide-popover", renderLensGuideTable);
+
+    const viewerBtn = document.getElementById("btn-viewer-identity");
+    if (viewerBtn) {
+      viewerBtn.addEventListener("click", () => {
+        if (workspaceState.serverMode) {
+          const picker = document.getElementById("project-picker-dialog");
+          if (picker && !picker.open) {
+            renderProjectRepertoireModal();
+            picker.showModal();
+          }
+        } else {
+          openStaticModeDialog("Switch Project requires the live Workspace Server.");
+        }
+      });
+    }
+
+    const openProjectsBtn = document.getElementById("btn-open-projects");
+    if (openProjectsBtn) {
+      openProjectsBtn.addEventListener("click", () => {
+        if (!workspaceState.serverMode) {
+          openStaticModeDialog("Project Repertoire switching requires the live Workspace Server.");
+        }
+      });
+    }
+
+    const addRepoBtn = document.getElementById("btn-add-repo");
+    if (addRepoBtn) {
+      addRepoBtn.addEventListener("click", () => {
+        if (!workspaceState.serverMode) {
+          openStaticModeDialog("Adding a repository path or Git URL requires the live Workspace Server.");
+        }
+      });
+    }
+
+    const rebuildBtn = document.getElementById("btn-rebuild-project");
+    if (rebuildBtn) {
+      rebuildBtn.addEventListener("click", () => {
+        if (!workspaceState.serverMode) {
+          openStaticModeDialog("Rebuilding the Git/AST index requires the live Workspace Server.");
+        }
+      });
+    }
+
+    const cacheRebuildBtn = document.getElementById("btn-cache-rebuild");
+    if (cacheRebuildBtn) {
+      cacheRebuildBtn.addEventListener("click", () => {
+        closeAllTopbarPopovers("");
+        if (workspaceState.serverMode && rebuildBtn) {
+          rebuildBtn.click();
+        } else {
+          openStaticModeDialog("Rebuilding the cached snapshot requires the live Workspace Server.");
+        }
+      });
+    }
+
+    const viewerModeInfoBtn = document.getElementById("btn-viewer-mode-info");
+    if (viewerModeInfoBtn) {
+      viewerModeInfoBtn.addEventListener("click", () => openStaticModeDialog(""));
+    }
+
+    const copyServeBtn = document.getElementById("btn-copy-serve-cmd");
+    if (copyServeBtn) {
+      copyServeBtn.addEventListener("click", () => {
+        const cmdEl = document.getElementById("static-mode-cmd");
+        if (cmdEl) void copyTextToClipboard(cmdEl.textContent || "atl serve .");
+        copyServeBtn.textContent = "Copied";
+        setTimeout(() => { copyServeBtn.textContent = "Copy"; }, 1200);
+      });
+    }
+
+    const resetViewBtn = document.getElementById("btn-reset-view");
+    if (resetViewBtn) {
+      resetViewBtn.addEventListener("click", () => {
+        state.selected = null;
+        state.selectedIds = [];
+        state.selectedEdge = null;
+        state.activeDocId = null;
+        state.activeProjectDocKey = null;
+        state.showCyclesInInspector = false;
+        state.showRulesInInspector = false;
+        state.blastRadius = false;
+        state.scope = { context: null, module: null, cls: null };
+        state.lens = "architecture";
+        const lensSel = document.getElementById("lens-select");
+        if (lensSel) lensSel.value = "architecture";
+        const graphTab = document.getElementById("tab-graph");
+        if (graphTab) switchTab(graphTab);
+        setSemanticZoom(0);
+        renderAll();
+      });
+    }
+
+    const toggleConfigBtn = document.getElementById("btn-toggle-config-strip");
+    const configStrip = document.getElementById("config-strip");
+    const collapsedSummary = document.getElementById("config-collapsed-summary");
+    if (toggleConfigBtn && configStrip) {
+      toggleConfigBtn.addEventListener("click", () => {
+        state.configStripCollapsed = !state.configStripCollapsed;
+        configStrip.hidden = state.configStripCollapsed;
+        toggleConfigBtn.setAttribute("aria-expanded", String(!state.configStripCollapsed));
+        toggleConfigBtn.textContent = state.configStripCollapsed ? "Expand config" : "Collapse config";
+        if (collapsedSummary) collapsedSummary.hidden = !state.configStripCollapsed;
+        if (state.activeTab === "panel-graph" && cyInstance && !cyInstance.destroyed()) {
+          setTimeout(() => { if (cyInstance && !cyInstance.destroyed()) cyInstance.resize(); }, 60);
+        }
+      });
+    }
+
+    syncWave26Chrome();
+  }
+
+  function renderProjectDocPreviewPanel(body, docKey, commit) {
+    const projectDocs = (commit && commit.project_docs && typeof commit.project_docs === "object") ? commit.project_docs : null;
+    const labelMap = {
+      readme: "README.md",
+      context_map: "CONTEXT-MAP.md",
+      glossary: "docs/GLOSSARY.md",
+    };
+    const fallbackLabel = labelMap[docKey] || docKey;
+    const shortSha = commit ? (commit.short_sha || String(commit.sha || "").slice(0, 7)) : "—";
+
+    const headerRow = el("div", { className: "ph-card-header" },
+      el("button", {
+        type: "button",
+        className: "btn btn-sm",
+        text: "← Project Home",
+        onClick: () => {
+          state.activeProjectDocKey = null;
+          renderInspector();
+        },
+      }),
+      el("span", { className: "pill pill-slate ph-doc-provenance", text: `${fallbackLabel} @ ${shortSha}` })
+    );
+    body.appendChild(headerRow);
+
+    if (!projectDocs) {
+      body.appendChild(el("div", { className: "ph-card" },
+        el("p", { className: "ph-doc-absent", text: "Document body unavailable in this cached snapshot." }),
+        el("button", {
+          type: "button",
+          className: "btn btn-sm",
+          text: "Rebuild Index",
+          onClick: () => {
+            if (workspaceState.serverMode) {
+              const rb = document.getElementById("btn-rebuild-project");
+              if (rb) rb.click();
+            } else {
+              openStaticModeDialog("Rebuilding the cached snapshot requires the live Workspace Server.");
+            }
+          },
+        })
+      ));
+      return;
+    }
+
+    const entry = projectDocs[docKey];
+    if (!isProjectDocAvailable(entry)) {
+      body.appendChild(el("div", { className: "ph-card" },
+        el("p", { className: "ph-doc-absent", text: `No ${fallbackLabel} found in this commit.` })
+      ));
+      return;
+    }
+
+    const card = el("div", { className: "ph-card" });
+    card.appendChild(el("div", { className: "ph-card-header" },
+      el("h3", { className: "ph-card-title", text: String(entry.title || fallbackLabel) }),
+      el("span", {
+        className: "pill pill-teal ph-doc-provenance",
+        text: `${entry.path || fallbackLabel} @ ${String(entry.commit_sha || shortSha).slice(0, 7)}`,
+      })
+    ));
+    if (entry.truncated) {
+      card.appendChild(el("div", {
+        className: "ph-doc-truncated",
+        text: `Showing first ${String(entry.body || "").length} of ${Number(entry.total_chars || 0)} characters.`,
+      }));
+    }
+    const mdWrap = el("div", { className: "ph-doc-preview" });
+    mdWrap.appendChild(renderSafeMarkdown(String(entry.body || "")));
+    card.appendChild(mdWrap);
+    body.appendChild(card);
+  }
+
+  function renderProjectHomeInspector(body, commit) {
+    const root = el("div", { className: "project-home" });
+    const repoLabel = String((payload && payload.repo_name) || "atl");
+    const shortSha = commit ? (commit.short_sha || String(commit.sha || "").slice(0, 7) || "—") : "—";
+    const branchObj = getActiveBranch();
+    const branchIdx = branchObj ? branches.indexOf(branchObj) : -1;
+    const branchDisplay = branchObj ? `#b${Math.max(1, branchIdx + 1)} ${branchObj.name}` : "HEAD";
+    const langs = detectPayloadLanguages(payload).join(" · ") || "Unknown";
+    const generatedAt = String((payload && payload.generated_at) || "—");
+
+    // Card 1: Snapshot Identity
+    const idCard = el("section", { className: "ph-card", "aria-label": "Snapshot Identity" });
+    idCard.appendChild(el("div", { className: "ph-card-header" },
+      el("h3", { className: "ph-card-title", text: "Snapshot Identity" }),
+      el("span", { className: "pill pill-blue", text: workspaceState.serverMode ? "Live" : "Static" })
+    ));
+    const kv = el("dl", { className: "ph-kv-grid" });
+    for (const [k, v] of [
+      ["Project", repoLabel],
+      ["Commit", shortSha],
+      ["Branch", branchDisplay],
+      ["Languages", langs],
+      ["Generated at", generatedAt],
+    ]) {
+      kv.appendChild(el("dt", { text: k }));
+      kv.appendChild(el("dd", { text: v }));
+    }
+    idCard.appendChild(kv);
+    root.appendChild(idCard);
+
+    // Card 2: Quick Map Denominators
+    const contexts = commit ? getEffectiveContexts(commit) : [];
+    const mods = commit && Array.isArray(commit.modules) ? commit.modules : [];
+    const populatedMods = mods.filter((m) => !isStubModule(m)).length;
+    const metrics = (commit && commit.metrics) || {};
+    const docKeys = Object.keys((payload && payload.documents) || {});
+    const denomCard = el("section", { className: "ph-card", "aria-label": "Quick Map Denominators" });
+    denomCard.appendChild(el("h3", { className: "ph-card-title", text: "Quick Map Denominators" }));
+    const denomGrid = el("div", { className: "ph-denom-grid" });
+    for (const [label, value] of [
+      ["Contexts", String(contexts.length)],
+      ["Populated / Total Modules", `${populatedMods} / ${mods.length}`],
+      ["Symbols", String(metrics.total_symbols || 0)],
+      ["Tests", String(metrics.total_tests || 0)],
+      ["ADRs / SPECs", String(docKeys.length)],
+    ]) {
+      denomGrid.appendChild(el("div", { className: "ph-denom-cell" },
+        el("span", { className: "ph-denom-label", text: label }),
+        el("span", { className: "ph-denom-value", text: value })
+      ));
+    }
+    denomCard.appendChild(denomGrid);
+    root.appendChild(denomCard);
+
+    // Card 3: Commit README.md (Sanitized pure-DOM Markdown)
+    const readmeCard = el("section", { className: "ph-card", "aria-label": "Commit README" });
+    const projectDocs = (commit && commit.project_docs && typeof commit.project_docs === "object") ? commit.project_docs : null;
+    if (!projectDocs) {
+      readmeCard.appendChild(el("div", { className: "ph-card-header" },
+        el("h3", { className: "ph-card-title", text: "README.md" }),
+        el("span", { className: "pill pill-amber ph-doc-provenance", text: "Cache upgrade needed" })
+      ));
+      readmeCard.appendChild(el("p", {
+        className: "ph-doc-absent",
+        text: "Document body unavailable in this cached snapshot.",
+      }));
+      readmeCard.appendChild(el("button", {
+        type: "button",
+        className: "btn btn-sm",
+        text: "Rebuild Index",
+        onClick: () => {
+          if (workspaceState.serverMode) {
+            const rb = document.getElementById("btn-rebuild-project");
+            if (rb) rb.click();
+          } else {
+            openStaticModeDialog("Rebuilding the cached snapshot requires the live Workspace Server.");
+          }
+        },
+      }));
+    } else {
+      const readme = projectDocs.readme;
+      if (!isProjectDocAvailable(readme)) {
+        readmeCard.appendChild(el("div", { className: "ph-card-header" },
+          el("h3", { className: "ph-card-title", text: "README.md" }),
+          el("span", { className: "pill pill-slate ph-doc-provenance", text: `absent @ ${shortSha}` })
+        ));
+        readmeCard.appendChild(el("p", {
+          className: "ph-doc-absent",
+          text: "No README.md found in this commit.",
+        }));
+      } else {
+        readmeCard.appendChild(el("div", { className: "ph-card-header" },
+          el("h3", { className: "ph-card-title", text: String(readme.title || "README.md") }),
+          el("span", {
+            className: "pill pill-teal ph-doc-provenance",
+            text: `${readme.path || "README.md"} @ ${String(readme.commit_sha || shortSha).slice(0, 7)}`,
+          })
+        ));
+        if (readme.truncated) {
+          readmeCard.appendChild(el("div", {
+            className: "ph-doc-truncated",
+            text: `Showing first ${String(readme.body || "").length} of ${Number(readme.total_chars || 0)} characters.`,
+          }));
+        }
+        const mdWrap = el("div", { className: "ph-doc-preview" });
+        mdWrap.appendChild(renderSafeMarkdown(String(readme.body || "")));
+        readmeCard.appendChild(mdWrap);
+      }
+    }
+    root.appendChild(readmeCard);
+
+    // Card 4: Project Documents quick-preview (CONTEXT-MAP.md & docs/GLOSSARY.md)
+    const docsCard = el("section", { className: "ph-card", "aria-label": "Project Documents" });
+    docsCard.appendChild(el("h3", { className: "ph-card-title", text: "Project Documents" }));
+    const quickDocs = el("div", { className: "ph-quick-actions" });
+    for (const [key, label] of [
+      ["context_map", "CONTEXT-MAP.md"],
+      ["glossary", "docs/GLOSSARY.md"],
+    ]) {
+      quickDocs.appendChild(el("button", {
+        type: "button",
+        className: "btn btn-sm",
+        text: `Preview ${label}`,
+        onClick: () => {
+          state.activeProjectDocKey = key;
+          renderInspector();
+        },
+      }));
+    }
+    docsCard.appendChild(quickDocs);
+    root.appendChild(docsCard);
+
+    // Card 5: Recent ADRs & SPECs
+    const adrCard = el("section", { className: "ph-card", "aria-label": "Recent ADRs and SPECs" });
+    adrCard.appendChild(el("h3", { className: "ph-card-title", text: "Recent ADRs & SPECs" }));
+    const recentRefs = docKeys.slice().sort().slice(-6).reverse();
+    if (!recentRefs.length) {
+      adrCard.appendChild(el("p", { className: "ph-doc-absent", text: "No ADRs or SPECs indexed in this snapshot." }));
+    } else {
+      const list = el("div", { className: "ph-adr-list" });
+      for (const ref of recentRefs) {
+        list.appendChild(el("button", {
+          type: "button",
+          className: "btn btn-sm ph-adr-btn",
+          text: normalizeDocId(ref),
+          onClick: () => openDocumentReader(ref),
+        }));
+      }
+      adrCard.appendChild(list);
+    }
+    root.appendChild(adrCard);
+
+    // Card 6: Suggested Next Clicks
+    const nextCard = el("section", { className: "ph-card", "aria-label": "Suggested Next Clicks" });
+    nextCard.appendChild(el("h3", { className: "ph-card-title", text: "Suggested Next Clicks" }));
+    const nextActions = el("div", { className: "ph-next-clicks" });
+    nextActions.appendChild(el("button", {
+      type: "button",
+      className: "btn btn-sm",
+      text: "Open Z0 Contexts",
+      onClick: () => {
+        const graphTab = document.getElementById("tab-graph");
+        if (graphTab) switchTab(graphTab);
+        setSemanticZoom(0);
+      },
+    }));
+    nextActions.appendChild(el("button", {
+      type: "button",
+      className: "btn btn-sm",
+      text: "Explore Hotspots",
+      onClick: () => {
+        state.lens = "hotspots";
+        const lensSel = document.getElementById("lens-select");
+        if (lensSel) lensSel.value = "hotspots";
+        renderAll();
+        syncWave26Chrome();
+      },
+    }));
+    nextActions.appendChild(el("button", {
+      type: "button",
+      className: "btn btn-sm",
+      text: "Inspect Delivery Map",
+      onClick: () => {
+        state.investigateMode = "delivery";
+        const invTab = document.getElementById("tab-investigate");
+        if (invTab) switchTab(invTab);
+        if (typeof setInvestigateMode === "function") setInvestigateMode("delivery");
+      },
+    }));
+    nextActions.appendChild(el("button", {
+      type: "button",
+      className: "btn btn-sm",
+      text: "Open Quick Search",
+      onClick: () => openSearchDialog(),
+    }));
+    nextCard.appendChild(nextActions);
+    root.appendChild(nextCard);
+
+    body.appendChild(root);
   }
 
   function renderProjectSelect() {

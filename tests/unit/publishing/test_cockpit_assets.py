@@ -402,7 +402,6 @@ def test_wave16a_js_identity_markers_exports_and_staged_progress_contract() -> N
         "function startProgressPolling(",
         "function cancelActiveAnalysis(",
         "atl (root pkg)",
-        "Viewing: ",
         "Self-view",
         "/cancel",
         "/api/progress",
@@ -2184,8 +2183,6 @@ def test_wave19b_template_nav_saved_views_help_and_a11y_tables() -> None:
     html = _read_asset(TEMPLATE_PATH)
 
     required_tokens = (
-        'id="btn-nav-back"',
-        'id="btn-nav-fwd"',
         'id="url-restore-notice"',
         'id="btn-saved-views"',
         'id="saved-views-popover"',
@@ -5421,3 +5418,151 @@ assert.strictEqual(skipDecision.targetPos, 2);
         check=False,
     )
     assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave26_template_config_content_header_lens_left_and_permanent_inspector() -> None:
+    """Verify Wave 26 DOM contract: removals, header order, config strip, menus, dialogs."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    # Removed legacy controls (ADR-0022 / SPEC-0022 §3.1)
+    for forbidden_id in (
+        'id="btn-nav-back"',
+        'id="btn-nav-fwd"',
+        'id="btn-close-inspector"',
+        'id="btn-toggle-inspector"',
+    ):
+        assert forbidden_id not in html, f"Legacy control must be removed: {forbidden_id}"
+
+    # Required Wave 26 elements (SPEC-0022 §3.2)
+    required_tokens = (
+        'id="btn-viewer-identity"',
+        'id="header-commit-pill"',
+        'id="reading-status-btn"',
+        'id="cache-status-popover"',
+        'id="btn-project-actions-menu"',
+        'id="project-actions-popover"',
+        'id="btn-tools-menu"',
+        'id="tools-popover"',
+        'id="btn-exports-menu"',
+        'id="exports-popover"',
+        'id="btn-atlas-menu"',
+        'id="atlas-popover"',
+        'id="config-strip"',
+        'id="btn-toggle-config-strip"',
+        'id="config-collapsed-summary"',
+        'id="content-stage"',
+        'id="content-view-header"',
+        'id="btn-lens-guide"',
+        'id="lens-guide-popover"',
+        'id="inspector-resizer"',
+        '<dialog id="static-mode-dialog"',
+        'data-config-group="object"',
+        'data-config-group="time"',
+        'data-config-group="question"',
+        'data-config-group="scale"',
+        'data-config-group="status"',
+        "atl serve",
+    )
+    for token in required_tokens:
+        assert token in html, f"Missing required Wave 26 token: {token}"
+
+    # Strict ordered identity inside Object group: Project -> Commit -> Branch
+    proj_idx = html.index('id="atlas-title"')
+    commit_idx = html.index('id="header-commit-pill"')
+    branch_idx = html.index('id="branch-select"')
+    assert proj_idx < commit_idx < branch_idx, "Header must order Project -> Commit -> Branch"
+
+    # Config strip precedes Content stage
+    assert html.index('id="config-strip"') < html.index('id="content-stage"')
+    assert html.index('id="content-stage"') < html.index('id="content-view-header"')
+
+    # Lens + Guide placed on LEFT of .axis-bar before main .tablist
+    lens_idx = html.index('id="lens-select"')
+    guide_idx = html.index('id="btn-lens-guide"')
+    tablist_idx = html.index('role="tablist"')
+    assert lens_idx < guide_idx < tablist_idx, "Lens and Guide must appear left of .tablist"
+
+    # Native dialog accessibility rule
+    assert 'role="dialog"' not in html
+    assert "aria-modal" not in html
+
+
+def test_wave26_js_project_home_lens_guide_and_security_invariants() -> None:
+    """Verify Wave 26 JS functions, Project Home README contract, and hard invariants."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "function isProjectDocAvailable(",
+        "function renderLensGuideTable(",
+        "function renderCacheStatusPopover(",
+        "function openStaticModeDialog(",
+        "function syncWave26Chrome(",
+        "function initWave26Chrome(",
+        "function renderProjectDocPreviewPanel(",
+        "function renderProjectHomeInspector(",
+        "No README.md found in this commit.",
+        "Document body unavailable in this cached snapshot.",
+        "CONTEXT-MAP.md",
+        "docs/GLOSSARY.md",
+        "Open Z0 Contexts",
+        "Explore Hotspots",
+        "Inspect Delivery Map",
+        "Open Quick Search",
+        "LENS_GUIDE_ROWS",
+        "Showing first ",
+        "cache_sha",
+        "active_sha",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 26 JS token: {token}"
+
+    assert "innerHTML" not in js
+    assert "eval(" not in js
+    assert "new Function(" not in js
+
+    node_bin = shutil.which("node")
+    if node_bin is not None:
+        fn_match = re.search(
+            r"function isProjectDocAvailable\(entry\)\s*\{[^}]*\}",
+            js,
+        )
+        assert fn_match is not None
+        script = (
+            fn_match.group(0)
+            + """
+const assert = require("assert");
+assert.strictEqual(isProjectDocAvailable({ status: "available", body: "# Hi" }), true);
+assert.strictEqual(isProjectDocAvailable({ status: "present", body: "# Hi" }), true);
+assert.strictEqual(isProjectDocAvailable({ status: "absent", body: "" }), false);
+assert.strictEqual(isProjectDocAvailable(null), false);
+assert.strictEqual(isProjectDocAvailable(undefined), false);
+"""
+        )
+        res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+        assert res.returncode == 0, res.stderr or res.stdout
+
+
+def test_wave26_css_config_content_stage_and_permanent_inspector_styles() -> None:
+    """Verify Wave 26 CSS selectors and permanent inspector visibility rule."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".btn-viewer-identity",
+        ".config-strip",
+        ".config-collapsed-summary",
+        ".config-group-object",
+        ".config-group-time",
+        ".config-group-question",
+        ".config-group-scale",
+        ".config-group-status",
+        ".content-stage",
+        ".content-view-header",
+        ".lens-controls-left",
+        ".lens-guide-popover",
+        ".cache-status-popover",
+        ".project-home",
+        ".ph-doc-preview",
+        ".static-mode-dialog",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 26 CSS selector: {sel}"
