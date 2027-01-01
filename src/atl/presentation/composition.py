@@ -5,6 +5,8 @@ Wires all four independent Hexagonal bounded contexts (`git_history`,
 cross-context imports inside bounded contexts.
 """
 
+import json
+import re
 import threading
 import time
 import tomllib
@@ -18,7 +20,7 @@ from atl.atlas_synthesis.domain.metrics import derive_brand_mark
 from atl.atlas_synthesis.infrastructure.json_writer import JsonAtlasWriter
 from atl.code_analysis.application.use_cases import BuildRepoSnapshotUseCase
 from atl.code_analysis.domain.diff_engine import diff_snapshots, update_lineage
-from atl.code_analysis.infrastructure.python_ast_extractor import PythonAstExtractor
+from atl.code_analysis.infrastructure.tree_sitter_extractor import default_language_extractors
 from atl.contracts.ast_types import RepoSnapshot, SymbolDelta
 from atl.contracts.atlas_types import AtlasStats, ZonePolicy
 from atl.contracts.git_types import WORKTREE_REV, CommitRecord
@@ -50,8 +52,12 @@ class RepoLayout:
     tests_root: str
 
 
+_TEST_ROOT_CANDIDATES: tuple[str, ...] = ("tests", "test", "__tests__", "spec")
+_GO_MODULE_RE = re.compile(r"(?m)^\s*module\s+(\S+)")
+
+
 def _scan_package_root(repo_root: Path) -> tuple[str, str]:
-    """Scan `src/<pkg>/__init__.py` or `<pkg>/__init__.py` as fallback layout."""
+    """Scan `src/<pkg>/__init__.py` or `<pkg>/__init__.py`, falling back to `.`."""
     src_dir = repo_root / "src"
     if src_dir.is_dir():
         for child in sorted(src_dir.iterdir()):
@@ -67,7 +73,61 @@ def _scan_package_root(repo_root: Path) -> tuple[str, str]:
         ):
             return ".", child.name
 
-    return "src", repo_root.name.replace("-", "_")
+    return ".", "."
+
+
+def _detect_tests_root(repo_root: Path) -> str:
+    """Return the first existing conventional test root, else `.`."""
+    for candidate in _TEST_ROOT_CANDIDATES:
+        if (repo_root / candidate).is_dir():
+            return candidate
+    return "."
+
+
+def _detect_tests_root_from_paths(file_set: set[str]) -> str:
+    """Return the first matching conventional test root in a git tree, else `.`."""
+    for candidate in _TEST_ROOT_CANDIDATES:
+        prefix = f"{candidate}/"
+        if any(path.startswith(prefix) for path in file_set):
+            return candidate
+    return "."
+
+
+def _parse_package_json_name(text: str) -> str | None:
+    """Extract non-empty `name` field from `package.json` text safely."""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(data, dict):
+        raw_name = data.get("name")
+        if isinstance(raw_name, str) and raw_name.strip():
+            return raw_name.strip()
+    return None
+
+
+def _parse_cargo_toml_name(text: str) -> str | None:
+    """Extract non-empty `[package].name` field from `Cargo.toml` text safely."""
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return None
+    pkg = data.get("package")
+    if isinstance(pkg, dict):
+        raw_name = pkg.get("name")
+        if isinstance(raw_name, str) and raw_name.strip():
+            return raw_name.strip()
+    return None
+
+
+def _parse_go_mod_name(text: str) -> str | None:
+    """Extract module path basename from `go.mod` text safely."""
+    match = _GO_MODULE_RE.search(text)
+    if not match:
+        return None
+    mod_path = match.group(1).strip().strip('"')
+    basename = mod_path.rsplit("/", 1)[-1].strip()
+    return basename or None
 
 
 def _apply_pyproject_overrides(
@@ -127,9 +187,9 @@ def detect_repo_layout_from_git(
     tree_files = git_repo.list_tree_files(rev)
     file_set = set(tree_files)
     repo_name = fallback_name
-    src_root = "src"
-    root_pkg = fallback_name.replace("-", "_")
-    tests_root = "tests" if any(p.startswith("tests/") for p in file_set) else "test"
+    src_root = "."
+    root_pkg = "."
+    tests_root = _detect_tests_root_from_paths(file_set)
 
     # Infer Python package root from `src/<pkg>/__init__.py` or top-level `<pkg>/__init__.py`.
     src_pkgs = sorted(
@@ -152,7 +212,7 @@ def detect_repo_layout_from_git(
         if top_pkgs:
             src_root, root_pkg = ".", top_pkgs[0]
 
-    # Apply optional pyproject.toml metadata read straight from git tree.
+    # Inspect polyglot manifests in deterministic order: pyproject, package.json, Cargo, go.mod.
     brand_mark: str | None = None
     pyproject_text = git_repo.read_file_at_rev(rev, "pyproject.toml")
     if pyproject_text is not None:
@@ -167,6 +227,32 @@ def detect_repo_layout_from_git(
             root_pkg,
             tests_root,
         )
+    elif (package_json := git_repo.read_file_at_rev(rev, "package.json")) is not None:
+        if parsed_name := _parse_package_json_name(package_json):
+            repo_name = parsed_name
+        has_src = any(path.startswith("src/") for path in file_set)
+        has_poly_top = any(
+            path.startswith(prefix)
+            for prefix in ("services/", "pages/", "lib/", "cmd/", "internal/", "crates/")
+            for path in file_set
+        )
+        src_root = "src" if has_src and not has_poly_top else "."
+        root_pkg = "."
+    elif (cargo_toml := git_repo.read_file_at_rev(rev, "Cargo.toml")) is not None:
+        if parsed_name := _parse_cargo_toml_name(cargo_toml):
+            repo_name = parsed_name
+        if any(path.startswith("crates/") for path in file_set):
+            src_root = "crates"
+        elif any(path.startswith("src/") for path in file_set):
+            src_root = "src"
+        else:
+            src_root = "."
+        root_pkg = "."
+    elif (go_mod := git_repo.read_file_at_rev(rev, "go.mod")) is not None:
+        if parsed_name := _parse_go_mod_name(go_mod):
+            repo_name = parsed_name
+        src_root = "."
+        root_pkg = "."
 
     return RepoLayout(
         repo_root=repo_root,
@@ -183,11 +269,15 @@ def detect_repo_layout(repo_root: Path) -> RepoLayout:
     root = repo_root.resolve()
     repo_name = root.name
     src_root, root_pkg = _scan_package_root(root)
-    tests_root = "tests" if (root / "tests").is_dir() else "test"
+    tests_root = _detect_tests_root(root)
     brand_mark: str | None = None
 
-    # Read optional pyproject.toml metadata and [tool.atl] overrides when present.
+    # Inspect polyglot manifests in deterministic order: pyproject, package.json, Cargo, go.mod.
     pyproject_path = root / "pyproject.toml"
+    package_json_path = root / "package.json"
+    cargo_toml_path = root / "Cargo.toml"
+    go_mod_path = root / "go.mod"
+
     if pyproject_path.is_file():
         try:
             data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
@@ -200,6 +290,41 @@ def detect_repo_layout(repo_root: Path) -> RepoLayout:
             root_pkg,
             tests_root,
         )
+    elif package_json_path.is_file():
+        try:
+            pkg_text = package_json_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            pkg_text = ""
+        if parsed_name := _parse_package_json_name(pkg_text):
+            repo_name = parsed_name
+        has_poly_top = any(
+            (root / d).is_dir() for d in ("services", "pages", "lib", "cmd", "internal", "crates")
+        )
+        src_root = "src" if (root / "src").is_dir() and not has_poly_top else "."
+        root_pkg = "."
+    elif cargo_toml_path.is_file():
+        try:
+            cargo_text = cargo_toml_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            cargo_text = ""
+        if parsed_name := _parse_cargo_toml_name(cargo_text):
+            repo_name = parsed_name
+        if (root / "crates").is_dir():
+            src_root = "crates"
+        elif (root / "src").is_dir():
+            src_root = "src"
+        else:
+            src_root = "."
+        root_pkg = "."
+    elif go_mod_path.is_file():
+        try:
+            go_text = go_mod_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            go_text = ""
+        if parsed_name := _parse_go_mod_name(go_text):
+            repo_name = parsed_name
+        src_root = "."
+        root_pkg = "."
 
     return RepoLayout(
         repo_root=root,
@@ -264,7 +389,7 @@ class AtlasOrchestrator:
         # Build AST snapshots and parent-relative symbol deltas for each commit.
         snapshot_builder = BuildRepoSnapshotUseCase(
             file_source=git_repo,
-            extractors=(PythonAstExtractor(),),
+            extractors=default_language_extractors(),
             zone_policy=zone_policy,
         )
         snapshot_by_sha: dict[str, RepoSnapshot] = {}

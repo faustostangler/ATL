@@ -40,6 +40,7 @@ def test_classify_context_and_layer_hexagonal_and_generic(
     ("module_name", "expected_context", "expected_layer"),
     [
         ("services.billing.domain.invoice", "services", "domain"),
+        ("services.domain.invoice", "services", "domain"),
         ("services.auth.application.login", "services", "application"),
         ("services.mail.infrastructure.smtp", "services", "infrastructure"),
         ("services.api.presentation.routes", "services", "presentation"),
@@ -83,7 +84,9 @@ def test_classify_context_and_layer_uses_zone_policy_override() -> None:
 @given(
     segments=st.lists(
         st.text(
-            alphabet=st.characters(whitelist_categories=("Ll", "Lu", "Nd"), whitelist_characters="_"),
+            alphabet=st.characters(
+                whitelist_categories=("Ll", "Lu", "Nd"), whitelist_characters="_"
+            ),
             min_size=1,
             max_size=12,
         ),

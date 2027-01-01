@@ -6,13 +6,13 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
+from atl.git_history.infrastructure.subprocess_git import SubprocessGitAdapter
 from atl.presentation.cli.app import app
 from atl.presentation.composition import (
     AtlasOrchestrator,
     detect_repo_layout,
     detect_repo_layout_from_git,
 )
-from atl.git_history.infrastructure.subprocess_git import SubprocessGitAdapter
 
 runner = CliRunner()
 
@@ -165,7 +165,7 @@ def test_polyglot_layout_detection_and_end_to_end_pipeline(tmp_path: Path) -> No
     )
     (repo / "pytools").mkdir(parents=True)
     (repo / "pytools" / "cli.py").write_text(
-        'def run() -> int:\n    return 0\n',
+        "def run() -> int:\n    return 0\n",
         encoding="utf-8",
     )
     (repo / "node_modules" / "left-pad").mkdir(parents=True)

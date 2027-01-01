@@ -489,7 +489,15 @@ class TestPythonAstExtractorDeep:
 
 
 @pytest.mark.parametrize(
-    ("adapter", "expected_lang", "expected_ext", "repo_path", "sample_src", "test_path", "test_src"),
+    (
+        "adapter",
+        "expected_lang",
+        "expected_ext",
+        "repo_path",
+        "sample_src",
+        "test_path",
+        "test_src",
+    ),
     [
         (
             PythonAstExtractor(),
@@ -514,16 +522,16 @@ class TestPythonAstExtractorDeep:
             "go",
             ".go",
             "cmd/api/app.go",
-            "package api\n\nfunc Greet() string { return \"hi\" }\n",
+            'package api\n\nfunc Greet() string { return "hi" }\n',
             "cmd/api/app_test.go",
-            "package api\n\nimport \"testing\"\n\nfunc TestGreet(t *testing.T) {}\n",
+            'package api\n\nimport "testing"\n\nfunc TestGreet(t *testing.T) {}\n',
         ),
         (
             RustExtractor(),
             "rust",
             ".rs",
             "crates/api/lib.rs",
-            "pub fn greet() -> &'static str { \"hi\" }\n",
+            'pub fn greet() -> &\'static str { "hi" }\n',
             "crates/api/lib.rs",
             "#[test]\nfn greets_user() { assert!(true); }\n",
         ),
