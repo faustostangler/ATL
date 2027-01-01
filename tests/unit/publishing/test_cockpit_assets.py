@@ -2831,3 +2831,406 @@ def test_wave20a_css_selectors() -> None:
     )
     for sel in required_selectors:
         assert sel in css, f"Missing required Wave 20a CSS selector: {sel}"
+
+
+# ── Wave 20b: Path Finder (A6), Cut Simulation (A7), Investigation Notebook (N13) ──
+
+
+def test_wave20b_template_structure_and_ids() -> None:
+    """Verify Wave 20b Path Finder, Cut Simulation, and Notebook HTML structure."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    required_ids = (
+        'id="inv-pane-paths"',
+        'id="path-source-select"',
+        'id="path-target-select"',
+        'id="btn-path-swap"',
+        'id="path-scope-select"',
+        'id="path-mode-select"',
+        'id="path-direction-select"',
+        'id="path-max-depth"',
+        'id="btn-find-paths"',
+        'id="btn-highlight-path"',
+        'id="path-results-list"',
+        'id="inv-pane-simulate"',
+        'id="sim-scope-select"',
+        'id="sim-op-select"',
+        'id="sim-node-select"',
+        'id="sim-edge-source-select"',
+        'id="sim-edge-target-select"',
+        'id="sim-replace-target-select"',
+        'id="btn-run-sim"',
+        'id="btn-discard-sim"',
+        'id="sim-disclaimer"',
+        'id="sim-results-grid"',
+        'id="inv-pane-notebook"',
+        'id="nb-title"',
+        'id="nb-question"',
+        'id="nb-notes"',
+        'id="nb-pins-list"',
+        'id="btn-save-investigation"',
+        'id="btn-export-nb-md"',
+        'id="btn-export-nb-json"',
+        'id="nb-drift-banner"',
+        'id="nb-saved-list"',
+    )
+    for token in required_ids:
+        assert token in html, f"Missing required Wave 20b HTML token: {token}"
+
+
+def test_wave20b_js_find_deterministic_paths_node() -> None:
+    """Execute findDeterministicPaths via Node.js verifying BFS, DFS, direction, and emptyReason."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    fn_match = re.search(
+        r"function findDeterministicPaths\(commit, options\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert fn_match is not None, "findDeterministicPaths not found in atlas.js"
+
+    script = (
+        fn_match.group(0)
+        + """
+const assert = require("assert");
+const commit = {
+  contexts: [{ id: "api" }, { id: "app" }, { id: "dom" }, { id: "iso" }],
+  modules: [{ id: "m.a" }, { id: "m.b" }, { id: "m.c" }],
+  edges: {
+    context_deps: [
+      { source: "api", target: "app", weight: 2, evidences: [{ source_path: "api.py", lineno: 10 }], is_cycle: false },
+      { source: "app", target: "dom", weight: 3, evidences: [{ source_path: "app.py", lineno: 20 }], is_cycle: false },
+      { source: "api", target: "dom", weight: 1, evidences: [{ source_path: "api.py", lineno: 5 }], is_cycle: false },
+      { source: "dom", target: "api", weight: 1, evidences: [{ source_path: "dom.py", lineno: 1 }], is_cycle: true },
+    ],
+    module_deps: [
+      { source: "m.a", target: "m.b", weight: 1, evidences: [{ source_path: "a.py", lineno: 2 }] },
+      { source: "m.b", target: "m.c", weight: 1, evidences: [{ source_path: "b.py", lineno: 4 }] },
+    ],
+    calls: [
+      { source: "fn.1", target: "fn.2", weight: 1, evidences: [] },
+      { source: "fn.2", target: "fn.3", weight: 1, evidences: [] },
+    ],
+  },
+};
+
+// Shortest BFS path api -> dom is direct 1-hop.
+const shortest = findDeterministicPaths(commit, {
+  sourceId: "api",
+  targetId: "dom",
+  scope: "contexts",
+  mode: "shortest",
+  direction: "forward",
+  maxPaths: 10,
+  maxDepth: 5,
+});
+assert.strictEqual(shortest.found, true);
+assert.strictEqual(shortest.paths.length, 1);
+assert.deepStrictEqual(shortest.paths[0].nodes, ["api", "dom"]);
+assert.strictEqual(shortest.paths[0].hops.length, 1);
+assert.strictEqual(shortest.paths[0].hops[0].evidences[0].lineno, 5);
+
+// All simple DFS paths api -> dom finds both api->dom and api->app->dom without cycling.
+const allSimple = findDeterministicPaths(commit, {
+  sourceId: "api",
+  targetId: "dom",
+  scope: "contexts",
+  mode: "all_simple",
+  direction: "forward",
+  maxPaths: 10,
+  maxDepth: 5,
+});
+assert.strictEqual(allSimple.found, true);
+assert.strictEqual(allSimple.paths.length, 2);
+assert.ok(allSimple.paths.every((p) => new Set(p.nodes).size === p.nodes.length));
+
+// Reverse direction from dom -> api follows incoming edges back to api.
+const rev = findDeterministicPaths(commit, {
+  sourceId: "dom",
+  targetId: "api",
+  scope: "contexts",
+  mode: "shortest",
+  direction: "reverse",
+  maxPaths: 5,
+  maxDepth: 4,
+});
+assert.strictEqual(rev.found, true);
+assert.deepStrictEqual(rev.paths[0].nodes, ["dom", "api"]);
+
+// Module scope respects maxDepth cutoff and cites source, target, scope, direction, maxDepth.
+const tooShort = findDeterministicPaths(commit, {
+  sourceId: "m.a",
+  targetId: "m.c",
+  scope: "modules",
+  mode: "shortest",
+  direction: "forward",
+  maxPaths: 5,
+  maxDepth: 1,
+});
+assert.strictEqual(tooShort.found, false);
+assert.strictEqual(tooShort.paths.length, 0);
+assert.ok(tooShort.emptyReason.includes("m.a"));
+assert.ok(tooShort.emptyReason.includes("m.c"));
+assert.ok(tooShort.emptyReason.includes("modules"));
+assert.ok(tooShort.emptyReason.includes("forward"));
+assert.ok(tooShort.emptyReason.includes("1"));
+
+// Disconnected context iso produces explicit emptyReason.
+const noPath = findDeterministicPaths(commit, {
+  sourceId: "api",
+  targetId: "iso",
+  scope: "contexts",
+  mode: "all_simple",
+  direction: "forward",
+  maxPaths: 5,
+  maxDepth: 4,
+});
+assert.strictEqual(noPath.found, false);
+assert.ok(noPath.emptyReason.includes("iso"));
+assert.ok(noPath.emptyReason.includes("contexts"));
+
+// Calls scope works.
+const callsRes = findDeterministicPaths(commit, {
+  sourceId: "fn.1",
+  targetId: "fn.3",
+  scope: "calls",
+  mode: "shortest",
+  direction: "forward",
+  maxPaths: 5,
+  maxDepth: 4,
+});
+assert.strictEqual(callsRes.found, true);
+assert.deepStrictEqual(callsRes.paths[0].nodes, ["fn.1", "fn.2", "fn.3"]);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave20b_js_cut_simulation_and_cycles_node() -> None:
+    """Execute detectJsCycles and simulateStructuralCut via Node.js verifying purity & deltas."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    cyc_fn = re.search(
+        r"function detectJsCycles\(edgePairs\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    sim_fn = re.search(
+        r"function simulateStructuralCut\(commit, simSpec\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert cyc_fn is not None, "detectJsCycles not found in atlas.js"
+    assert sim_fn is not None, "simulateStructuralCut not found in atlas.js"
+
+    script = (
+        cyc_fn.group(0)
+        + "\n"
+        + sim_fn.group(0)
+        + """
+const assert = require("assert");
+const cycles = detectJsCycles([["a", "b"], ["b", "a"], ["c", "d"]]);
+assert.strictEqual(cycles.length, 1);
+assert.deepStrictEqual(cycles[0], ["a", "b"]);
+
+const commit = {
+  contexts: [{ id: "ui" }, { id: "app" }, { id: "dom" }, { id: "util" }],
+  modules: [],
+  edges: {
+    context_deps: [
+      { source: "ui", target: "app" },
+      { source: "app", target: "dom" },
+      { source: "dom", target: "app" },
+      { source: "app", target: "util" },
+    ],
+    module_deps: [],
+  },
+  architecture_rules: {
+    violations: [
+      { source: "dom", target: "app", rule_name: "domain-no-app" },
+    ],
+  },
+};
+const snapshot = JSON.stringify(commit);
+
+// Cut edge dom -> app resolves cycle and violation without mutating commit.
+const cutRes = simulateStructuralCut(commit, {
+  scope: "contexts",
+  op: "cut_edge",
+  edgeSource: "dom",
+  edgeTarget: "app",
+});
+assert.strictEqual(JSON.stringify(commit), snapshot, "simulateStructuralCut must be strictly pure");
+assert.strictEqual(cutRes.cyclesBefore.length, 1);
+assert.strictEqual(cutRes.cyclesAfter.length, 0);
+assert.strictEqual(cutRes.cyclesResolved.length, 1);
+assert.strictEqual(cutRes.cyclesCreated.length, 0);
+assert.strictEqual(cutRes.violationsBefore.length, 1);
+assert.strictEqual(cutRes.violationsAfter.length, 0);
+assert.strictEqual(cutRes.violationsResolved.length, 1);
+assert.strictEqual(
+  cutRes.disclaimer,
+  "Structural impact calculated strictly over collected static relations. Does not prove runtime correctness."
+);
+
+// Remove node app identifies direct dependent (ui, dom) and newly orphaned node (util).
+const rmRes = simulateStructuralCut(commit, {
+  scope: "contexts",
+  op: "remove_node",
+  nodeId: "app",
+});
+assert.strictEqual(JSON.stringify(commit), snapshot);
+assert.ok(rmRes.affectedDirectDependents.includes("ui"));
+assert.ok(rmRes.affectedDirectDependents.includes("dom"));
+assert.ok(rmRes.newOrphans.includes("util"));
+
+// Replace edge ui -> app with ui -> dom keeps dom reachable and stays pure.
+const repRes = simulateStructuralCut(commit, {
+  scope: "contexts",
+  op: "replace_edge",
+  edgeSource: "ui",
+  edgeTarget: "app",
+  replacementTarget: "dom",
+});
+assert.strictEqual(JSON.stringify(commit), snapshot);
+assert.strictEqual(repRes.error, null);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave20b_js_investigation_notebook_and_drift_node() -> None:
+    """Execute buildInvestigationPack, formatInvestigationMarkdown, and checkInvestigationDrift."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    pack_fn = re.search(
+        r"function buildInvestigationPack\(args\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    md_fn = re.search(
+        r"function formatInvestigationMarkdown\(pack\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    drift_fn = re.search(
+        r"function checkInvestigationDrift\(pack, currentCommit\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert pack_fn is not None, "buildInvestigationPack not found in atlas.js"
+    assert md_fn is not None, "formatInvestigationMarkdown not found in atlas.js"
+    assert drift_fn is not None, "checkInvestigationDrift not found in atlas.js"
+
+    script = (
+        pack_fn.group(0)
+        + "\n"
+        + md_fn.group(0)
+        + "\n"
+        + drift_fn.group(0)
+        + """
+const assert = require("assert");
+const commit1 = {
+  sha: "1111111aaaa",
+  short_sha: "1111111",
+  timestamp: "2027-01-01",
+  contexts: [{ id: "core" }],
+  modules: [{ id: "m.old", loc: 120 }, { id: "m.keep", loc: 50 }],
+  edges: {
+    context_deps: [],
+    module_deps: [{ source: "m.keep", target: "m.old" }],
+  },
+};
+const pack = buildInvestigationPack({
+  title: "Cycle review",
+  question: "Why does core couple to billing?",
+  userNotes: "Hypothesis: extract shared port.",
+  pins: [
+    { kind: "entity", id: "m.old", label: "m.old", metrics: { loc: 120 } },
+    { kind: "edge", source: "m.keep", target: "m.old", scope: "modules", label: "m.keep -> m.old" },
+    { kind: "entity", id: "m.keep", label: "m.keep", metrics: { loc: 50 } },
+  ],
+  stateObj: { activeTab: "panel-investigate", zoomLevel: 1, lens: "architecture" },
+  commit: commit1,
+  payloadObj: { repo_name: "atl" },
+});
+assert.strictEqual(pack.author_declared.title, "Cycle review");
+assert.strictEqual(pack.author_declared.question, "Why does core couple to billing?");
+assert.strictEqual(pack.author_declared.user_notes, "Hypothesis: extract shared port.");
+assert.strictEqual(pack.collected_facts.repo_name, "atl");
+assert.strictEqual(pack.collected_facts.commit_sha, "1111111");
+assert.ok(!("user_notes" in pack.collected_facts));
+
+const md = formatInvestigationMarkdown(pack);
+assert.ok(md.includes("## Author-Declared Notes"));
+assert.ok(md.includes("## Collected Facts & Pinned Evidences"));
+assert.ok(md.includes("1111111"));
+assert.ok(md.includes("Hypothesis: extract shared port."));
+
+const noDrift = checkInvestigationDrift(pack, commit1);
+assert.strictEqual(noDrift.hasDrift, false);
+assert.strictEqual(noDrift.commitChanged, false);
+
+const commit2 = {
+  sha: "2222222bbbb",
+  short_sha: "2222222",
+  timestamp: "2027-01-02",
+  contexts: [{ id: "core" }],
+  modules: [{ id: "m.keep", loc: 80 }],
+  edges: { context_deps: [], module_deps: [] },
+};
+const drift = checkInvestigationDrift(pack, commit2);
+assert.strictEqual(drift.hasDrift, true);
+assert.strictEqual(drift.commitChanged, true);
+assert.ok(drift.missingEntities.includes("m.old"));
+assert.ok(drift.removedEdges.some((e) => e.includes("m.keep") && e.includes("m.old")));
+assert.ok(drift.changedMetrics.some((m) => m.id === "m.keep" && m.metric === "loc" && m.before === 50 && m.after === 80));
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave20b_css_selectors() -> None:
+    """Verify Wave 20b CSS selectors for Path Finder, Cut Simulation, and Notebook."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".path-hop-btn",
+        ".path-result-card",
+        ".sim-disclaimer",
+        ".sim-results-grid",
+        ".sim-summary-card",
+        ".nb-section-author",
+        ".nb-section-facts",
+        ".nb-drift-banner",
+        ".nb-saved-card",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 20b CSS selector: {sel}"
