@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -145,7 +145,7 @@ def test_workspace_project_service_remote_ephemeral_clone_and_cache_hit(tmp_path
     clone_calls = 0
 
     @contextmanager
-    def _fake_ephemeral_clone(url: str, *, timeout_seconds: float = 120.0) -> Iterator[Path]:
+    def _fake_ephemeral_clone(url: str, *, timeout_seconds: float = 120.0) -> Generator[Path]:
         nonlocal clone_calls
         clone_calls += 1
         assert url == remote_url
@@ -187,7 +187,8 @@ def test_workspace_project_service_remote_ephemeral_clone_and_cache_hit(tmp_path
     assert second["metadata"]["source_url"] == remote_url
     assert mock_probe.call_count == 2
     assert clone_calls == 1
-    assert bare_dirs and not bare_dirs[0].exists()
+    assert bare_dirs
+    assert not bare_dirs[0].exists()
     assert not (data_dir.resolve() / "clones").exists()
 
 

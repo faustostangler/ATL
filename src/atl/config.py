@@ -27,6 +27,8 @@ class AtlasSettings(BaseSettings):
         max_workers: Upper bound on worker concurrency (1 to 64 inclusive).
         data_dir: Per-user cache directory storing workspace project snapshots.
         workspace_dir: Optional root directory scanned for git repositories.
+        remote_max_commits: Maximum commits fetched per remote branch (0 = unlimited).
+        github_token: Optional GitHub API bearer token loaded from `ATL_GITHUB_TOKEN`.
     """
 
     model_config: ClassVar[SettingsConfigDict] = SettingsConfigDict(
@@ -42,6 +44,8 @@ class AtlasSettings(BaseSettings):
     max_workers: int = Field(default=4, ge=1, le=64)
     data_dir: Path = Field(default_factory=lambda: Path.home() / ".cache" / "atl")
     workspace_dir: Path | None = None
+    remote_max_commits: int = Field(default=100, ge=0, le=10000)
+    github_token: str | None = None
 
 
 __all__: list[str] = ["AtlasSettings", "LogLevel"]

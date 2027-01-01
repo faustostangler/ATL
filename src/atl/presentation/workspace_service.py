@@ -1,23 +1,33 @@
 """Workspace repository discovery and cache-backed project service.
 
 Implements `WorkspaceServicePort` at the Composition Root so the Publishing
-HTTP layer never imports sibling bounded contexts. All synthesized payloads
-and exported HTML artifacts live under `data_dir`, leaving target repositories
-completely untouched.
+HTTP layer never imports sibling bounded contexts. Remote repositories use a
+zero-clone `git ls-remote` freshness check, self-cleaning ephemeral bare clones,
+and optional GitHub REST API fallback. All cached artifacts live under
+`data_dir/projects/<slug>/` with zero persistent clones on disk.
 """
 
-import os
-import re
-import subprocess
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from atl.config import AtlasSettings
 from atl.contracts.atlas_types import ProjectMetadata
+from atl.git_history.domain.errors import GitCommandError
+from atl.git_history.domain.remote import parse_github_owner_repo
+from atl.git_history.infrastructure.github_api_git import GitHubApiRepositoryAdapter
+from atl.git_history.infrastructure.remote_git import (
+    ephemeral_bare_clone,
+    probe_remote_branch_tips,
+)
 from atl.git_history.infrastructure.subprocess_git import SubprocessGitAdapter
-from atl.presentation.composition import AtlasOrchestrator, detect_repo_layout
-from atl.publishing.domain.errors import ProjectStoreError
+from atl.presentation.composition import (
+    AtlasOrchestrator,
+    detect_repo_layout,
+    detect_repo_layout_from_git,
+)
+from atl.publishing.domain.errors import InvalidSlugError, ProjectStoreError
 from atl.publishing.domain.html_escaping import assemble_atlas_document
 from atl.publishing.domain.project_store import (
     build_project_slug,
@@ -94,10 +104,11 @@ class WorkspaceProjectService:
         data_dir: Path,
         workspace_dir: Path | None = None,
         default_repo: Path | None = None,
+        settings: AtlasSettings | None = None,
     ) -> None:
         """Initialize the workspace service with cache directory and optional scan root."""
         self._store = FilesystemProjectCacheStore(data_dir)
-        self._clones_root = (data_dir / "clones").resolve()
+        self._settings = settings or AtlasSettings()
         self._workspace_dir = workspace_dir.resolve() if workspace_dir is not None else None
         self._default_repo = default_repo.resolve() if default_repo is not None else None
         self._asset_loader = PackageAssetLoader()
@@ -106,72 +117,9 @@ class WorkspaceProjectService:
         if self._workspace_dir is not None and self._workspace_dir.is_dir():
             self._store.add_workspace_root(self._workspace_dir.as_posix())
 
-    def _run_git(
-        self, args: list[str], *, cwd: Path | None = None
-    ) -> subprocess.CompletedProcess[str]:
-        """Run a non-interactive git command failing fast on auth prompts."""
-        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-        return subprocess.run(
-            ["git", *args],
-            cwd=cwd,
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-
-    def _materialize_remote_branches(self, clone_dir: Path) -> None:
-        """Create or update local branch refs for every `origin/*` branch."""
-        head_res = self._run_git(["symbolic-ref", "--short", "-q", "HEAD"], cwd=clone_dir)
-        current_branch = head_res.stdout.strip() if head_res.returncode == 0 else ""
-
-        refs_res = self._run_git(
-            ["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/remotes/origin"],
-            cwd=clone_dir,
-        )
-        if refs_res.returncode != 0:
-            return
-
-        for line in refs_res.stdout.splitlines():
-            parts = line.strip().split(maxsplit=1)
-            if len(parts) != 2:
-                continue
-            ref_name, sha = parts
-            if ref_name == "origin" or not ref_name.startswith("origin/"):
-                continue
-            branch = ref_name.removeprefix("origin/")
-            if branch in {"HEAD", current_branch}:
-                continue
-            self._run_git(["branch", "-f", branch, sha], cwd=clone_dir)
-
-    def _sync_remote_repo(self, url: str) -> Path:
-        """Clone or fetch a remote Git URL into the isolated `data_dir/clones` area."""
-        repo_name = derive_repo_name_from_url(url)
-        clone_slug = validate_project_slug(build_project_slug(url, repo_name))
-        safe_folder = re.sub(r"[^A-Za-z0-9._-]+", "-", repo_name).strip(".-") or "repo"
-        clone_dir = (self._clones_root / clone_slug / safe_folder).resolve()
-
-        # Enforce strict containment inside the managed clones directory.
-        if not clone_dir.is_relative_to(self._clones_root):
-            raise ValueError(f"Unsafe clone destination for {url}")
-
-        if (clone_dir / ".git").exists():
-            res = self._run_git(["fetch", "--all", "--prune", "--no-tags"], cwd=clone_dir)
-        else:
-            clone_dir.parent.mkdir(parents=True, exist_ok=True)
-            res = self._run_git(
-                ["clone", "--no-single-branch", "--", url, str(clone_dir)],
-            )
-
-        if res.returncode != 0:
-            detail = (res.stderr or res.stdout).strip().splitlines()
-            summary = detail[-1] if detail else f"exit code {res.returncode}"
-            raise ValueError(f"Failed to clone or fetch {url}: {summary}")
-
-        self._materialize_remote_branches(clone_dir)
-        return clone_dir
+    def _effective_remote_max_commits(self) -> int | None:
+        """Convert configured `remote_max_commits` (0 = unlimited) into optional limit."""
+        return self._settings.remote_max_commits if self._settings.remote_max_commits > 0 else None
 
     def _branch_tips(self, repo_path: Path) -> dict[str, str]:
         """Collect branch tip SHAs for fingerprint computation."""
@@ -185,6 +133,120 @@ class WorkspaceProjectService:
             short_head, is_dirty = git_repo.get_head_info()
             tips["HEAD"] = f"{short_head}:{'dirty' if is_dirty else 'clean'}"
         return tips
+
+    def _probe_remote_tips(self, url: str) -> dict[str, str]:
+        """Probe remote branch tips via `ls-remote`, falling back to GitHub API."""
+        try:
+            return probe_remote_branch_tips(url)
+        except GitCommandError as probe_err:
+            gh_ref = parse_github_owner_repo(url)
+            if gh_ref is None:
+                raise ValueError(f"Failed to probe remote repository {url}: {probe_err}") from (
+                    probe_err
+                )
+            owner, repo = gh_ref
+            adapter = GitHubApiRepositoryAdapter(
+                owner,
+                repo,
+                token=self._settings.github_token,
+                max_commits=self._effective_remote_max_commits() or 40,
+            )
+            return adapter.list_branch_tips()
+
+    def _resolve_cached_remote_url(self, cleaned: str) -> str | None:
+        """Return saved remote URL if `cleaned` matches a cached remote project slug."""
+        try:
+            valid_slug = validate_project_slug(cleaned)
+        except InvalidSlugError:
+            return None
+        cached = self._store.load_metadata(valid_slug)
+        if cached is not None and cached.source_kind == "remote" and cached.source_url:
+            return cached.source_url
+        return None
+
+    def _load_remote_project(self, url: str, *, force_rebuild: bool) -> dict[str, Any]:
+        """Load remote repository via ls-remote probe, ephemeral bare clone, or GitHub API."""
+        repo_name = derive_repo_name_from_url(url)
+        slug = build_project_slug(url, repo_name)
+        tips = self._probe_remote_tips(url)
+        fingerprint = compute_branch_tips_fingerprint(
+            tips,
+            all_branches=True,
+            include_worktree=False,
+        )
+
+        # Return cached payload immediately without cloning when branch tips match.
+        cached_meta = self._store.load_metadata(slug)
+        if cached_meta is not None and is_cache_fresh(
+            cached_meta.branch_tips_fingerprint,
+            fingerprint,
+            force_rebuild=force_rebuild,
+        ):
+            cached_payload = self._store.load_payload(slug)
+            if cached_payload is not None:
+                return {
+                    "metadata": asdict(cached_meta),
+                    "payload": cached_payload,
+                    "cache_hit": True,
+                }
+
+        max_commits = self._effective_remote_max_commits()
+
+        # Prefer self-cleaning ephemeral bare clone; fall back to GitHub REST API if blocked.
+        try:
+            with ephemeral_bare_clone(url) as bare_dir:
+                git_repo = SubprocessGitAdapter(bare_dir)
+                rev = git_repo.get_current_branch() or "HEAD"
+                layout = detect_repo_layout_from_git(git_repo, rev, repo_name, Path(repo_name))
+                payload, _, _, _, _, _ = AtlasOrchestrator(bare_dir).synthesize_payload(
+                    all_branches=True,
+                    include_worktree=False,
+                    git_repo_override=git_repo,
+                    layout_override=layout,
+                    max_commits=max_commits,
+                )
+        except GitCommandError as clone_err:
+            gh_ref = parse_github_owner_repo(url)
+            if gh_ref is None:
+                raise ValueError(f"Failed to analyze remote repository {url}: {clone_err}") from (
+                    clone_err
+                )
+            owner, repo = gh_ref
+            gh_adapter = GitHubApiRepositoryAdapter(
+                owner,
+                repo,
+                token=self._settings.github_token,
+                max_commits=max_commits or 40,
+            )
+            rev = gh_adapter.get_current_branch() or "HEAD"
+            layout = detect_repo_layout_from_git(gh_adapter, rev, repo_name, Path(repo_name))
+            payload, _, _, _, _, _ = AtlasOrchestrator(Path.cwd()).synthesize_payload(
+                all_branches=True,
+                include_worktree=False,
+                git_repo_override=gh_adapter,
+                layout_override=layout,
+                max_commits=max_commits,
+            )
+
+        now_iso = datetime.now(UTC).isoformat()
+        metadata = ProjectMetadata(
+            slug=slug,
+            repo_path=url,
+            repo_name=layout.repo_name,
+            brand_mark=layout.brand_mark,
+            branch_tips_fingerprint=fingerprint,
+            updated_at=now_iso,
+            status="cached",
+            has_offline_html=cached_meta.has_offline_html if cached_meta is not None else False,
+            source_kind="remote",
+            source_url=url,
+        )
+        self._store.save_project(metadata, payload)
+        return {
+            "metadata": asdict(metadata),
+            "payload": payload,
+            "cache_hit": False,
+        }
 
     def list_workspace_roots(self) -> list[str]:
         """Return sorted tracked local workspace roots that currently exist."""
@@ -240,7 +302,7 @@ class WorkspaceProjectService:
         """Load a cached Atlas payload or synthesize and store a fresh one.
 
         Args:
-            repo_path: Local path to a git repository directory.
+            repo_path: Local git repository path, remote git URL, or cached remote slug.
             force_rebuild: When `True`, bypasses the cache fingerprint check.
 
         Returns:
@@ -250,23 +312,14 @@ class WorkspaceProjectService:
             ValueError: If `repo_path` does not point to a valid git repository.
         """
         cleaned = repo_path.strip()
-        is_remote = is_remote_git_url(cleaned)
-        if is_remote:
-            resolved = self._sync_remote_repo(cleaned)
-        else:
-            resolved = Path(cleaned).expanduser().resolve()
-            if (
-                force_rebuild
-                and resolved.is_relative_to(self._clones_root)
-                and (resolved / ".git").exists()
-            ):
-                res = self._run_git(["fetch", "--all", "--prune", "--no-tags"], cwd=resolved)
-                if res.returncode != 0:
-                    detail = (res.stderr or res.stdout).strip().splitlines()
-                    summary = detail[-1] if detail else f"exit code {res.returncode}"
-                    raise ValueError(f"Failed to fetch remote updates for {resolved}: {summary}")
-                self._materialize_remote_branches(resolved)
+        if is_remote_git_url(cleaned):
+            return self._load_remote_project(cleaned, force_rebuild=force_rebuild)
 
+        cached_remote_url = self._resolve_cached_remote_url(cleaned)
+        if cached_remote_url is not None:
+            return self._load_remote_project(cached_remote_url, force_rebuild=force_rebuild)
+
+        resolved = Path(cleaned).expanduser().resolve()
         if not resolved.is_dir() or not (resolved / ".git").exists():
             raise ValueError(f"Not a valid git repository: {resolved}")
 
@@ -294,12 +347,6 @@ class WorkspaceProjectService:
                     "cache_hit": True,
                 }
 
-        # Preserve remote provenance metadata across refreshes and card reloads.
-        source_kind = (
-            "remote" if is_remote else (cached_meta.source_kind if cached_meta else "local")
-        )
-        source_url = cleaned if is_remote else (cached_meta.source_url if cached_meta else "")
-
         # Synthesize payload without writing any artifacts inside the target repo.
         payload, _, _, _, _, _ = AtlasOrchestrator(resolved).synthesize_payload(
             all_branches=True,
@@ -315,8 +362,8 @@ class WorkspaceProjectService:
             updated_at=now_iso,
             status="cached",
             has_offline_html=cached_meta.has_offline_html if cached_meta is not None else False,
-            source_kind=source_kind,
-            source_url=source_url,
+            source_kind="local",
+            source_url="",
         )
         self._store.save_project(metadata, payload)
         return {

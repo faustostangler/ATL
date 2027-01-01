@@ -25,7 +25,7 @@ Launch the live Workspace Server, scan a workspace directory for repositories, a
 atl open --workspace ~/Projects --data-dir ~/.cache/atl
 ```
 
-Configure defaults with `ATL_DATA_DIR` (defaults to `~/.cache/atl`) and `ATL_WORKSPACE_DIR`. When serving in Workspace Server mode, ATL serves a lightweight shell at `/`, exposes packaged assets at `/assets/*`, caches per-project payloads under `<data_dir>/projects/<slug>/` without writing inside target repositories, and activates the Chrome Project Selector (`#project-controls`) with live switching, `+ Path`, `Rebuild`, and `Export HTML`. Static `file://` exports and GitHub Pages keep `#project-controls` hidden automatically.
+Configure defaults with `ATL_DATA_DIR` (defaults to `~/.cache/atl`), `ATL_WORKSPACE_DIR`, `ATL_REMOTE_MAX_COMMITS` (defaults to `100`; `0` = unlimited), and optional `ATL_GITHUB_TOKEN` (increases GitHub REST API quota when falling back from blocked bare clones). When serving in Workspace Server mode, ATL serves a lightweight shell at `/`, exposes packaged assets at `/assets/*`, checks remote repositories via zero-clone `git ls-remote --heads`, analyzes cache misses in a self-cleaning ephemeral bare clone (with automatic GitHub API fallback for GitHub URLs), caches only derived JSON payloads under `<data_dir>/projects/<slug>/` with zero persistent clones, and activates the Chrome Project Selector (`#project-controls`) with live switching, `+ Path`, `Rebuild`, and `Export HTML`. Static `file://` exports and GitHub Pages keep `#project-controls` hidden automatically.
 
 To serve a pre-generated static directory instead:
 

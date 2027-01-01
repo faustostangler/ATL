@@ -9,6 +9,8 @@ from atl.git_history.domain import (
     TimestampFormatError,
     extract_adr_spec_refs,
     format_filename_timestamp,
+    parse_github_owner_repo,
+    parse_ls_remote_heads,
     resolve_default_branch_name,
     toposort_commits,
 )
@@ -25,6 +27,8 @@ __all__: list[str] = [
     "TimestampFormatError",
     "extract_adr_spec_refs",
     "format_filename_timestamp",
+    "parse_github_owner_repo",
+    "parse_ls_remote_heads",
     "resolve_default_branch_name",
     "toposort_commits",
 ]

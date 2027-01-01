@@ -27,6 +27,7 @@ class SubprocessGitAdapter:
     def __init__(self, repo_root: Path) -> None:
         """Initialize adapter targeting `repo_root`."""
         self._repo_root = repo_root
+        self._is_bare: bool | None = None
 
     def _run_git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
         """Execute a read-only git command scoped to `_repo_root`."""
@@ -46,12 +47,12 @@ class SubprocessGitAdapter:
         return proc
 
     def _ensure_repository(self) -> None:
-        """Verify `_repo_root` exists and lies inside a git work tree."""
+        """Verify `_repo_root` exists and is a git work tree or bare repository."""
         if not self._repo_root.exists() or not self._repo_root.is_dir():
             raise RepositoryNotFoundError(f"Repository path does not exist: {self._repo_root}")
 
         probe = subprocess.run(
-            ["git", "rev-parse", "--is-inside-work-tree"],
+            ["git", "rev-parse", "--is-inside-work-tree", "--is-bare-repository"],
             cwd=self._repo_root,
             shell=False,
             capture_output=True,
@@ -60,8 +61,12 @@ class SubprocessGitAdapter:
             errors="replace",
             check=False,
         )
-        if probe.returncode != 0 or probe.stdout.strip() != "true":
+        lines = [line.strip() for line in probe.stdout.splitlines() if line.strip()]
+        is_work_tree = len(lines) >= 1 and lines[0] == "true"
+        is_bare = len(lines) >= 2 and lines[1] == "true"
+        if probe.returncode != 0 or (not is_work_tree and not is_bare):
             raise RepositoryNotFoundError(f"Not a git repository: {self._repo_root}")
+        self._is_bare = is_bare
 
     def _resolve_worktree_path(self, repo_path: str) -> Path | None:
         """Resolve `repo_path` inside `_repo_root`, returning None if unsafe."""
@@ -122,12 +127,17 @@ class SubprocessGitAdapter:
         target: str,
         base: str | None = None,
         commit_cache: dict[str, CommitRecord] | None = None,
+        max_commits: int | None = None,
     ) -> tuple[CommitRecord, ...]:
         """Return commits reachable from `target` (excluding `base` if provided)."""
         target_sha = self.resolve_ref(target)
         rev_range = f"{self.resolve_ref(base)}..{target_sha}" if base else target_sha
         fmt = "%H%x1f%h%x1f%P%x1f%aI%x1f%at%x1f%an%x1f%s%x1f%b%x1e"
-        proc = self._run_git("log", "--reverse", f"--format={fmt}", rev_range)
+        args = ["log", "--reverse", f"--format={fmt}"]
+        if max_commits is not None and max_commits > 0:
+            args.extend(["-n", str(max_commits)])
+        args.append(rev_range)
+        proc = self._run_git(*args)
 
         # Hydrate each raw record while reusing entries stored in commit_cache.
         commits: list[CommitRecord] = []
@@ -170,7 +180,7 @@ class SubprocessGitAdapter:
         # Enumerate live working-tree files safely inside repository root.
         if rev == WORKTREE_REV:
             root_resolved = self._repo_root.resolve()
-            if prefix:
+            if prefix not in ("", "."):
                 target_dir = self._resolve_worktree_path(prefix)
                 if target_dir is None or not target_dir.exists():
                     return ()
@@ -186,7 +196,7 @@ class SubprocessGitAdapter:
 
         # Enumerate tracked files at committed revision with `--` path separator.
         args = ["ls-tree", "-r", "--name-only", rev]
-        if prefix:
+        if prefix not in ("", "."):
             args.extend(["--", prefix])
         proc = self._run_git(*args, check=False)
         if proc.returncode != 0:
@@ -212,6 +222,8 @@ class SubprocessGitAdapter:
     def get_head_info(self) -> tuple[str, bool]:
         """Return `(short_head_sha, is_working_tree_dirty)`."""
         short_sha = self._run_git("rev-parse", "--short", "HEAD").stdout.strip()
+        if self._is_bare:
+            return short_sha, False
         status = self._run_git("status", "--porcelain").stdout
         return short_sha, bool(status.strip())
 

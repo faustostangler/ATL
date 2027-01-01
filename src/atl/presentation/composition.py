@@ -22,6 +22,7 @@ from atl.code_analysis.infrastructure.python_ast_extractor import PythonAstExtra
 from atl.contracts.ast_types import RepoSnapshot, SymbolDelta
 from atl.contracts.atlas_types import AtlasStats, ZonePolicy
 from atl.contracts.git_types import WORKTREE_REV, CommitRecord
+from atl.git_history.application.ports import GitRepositoryPort
 from atl.git_history.application.use_cases import CollectBranchGraphUseCase
 from atl.git_history.infrastructure.subprocess_git import SubprocessGitAdapter
 from atl.publishing.application.use_cases import (
@@ -69,6 +70,114 @@ def _scan_package_root(repo_root: Path) -> tuple[str, str]:
     return "src", repo_root.name.replace("-", "_")
 
 
+def _apply_pyproject_overrides(
+    data: dict[str, Any],
+    repo_name: str,
+    src_root: str,
+    root_pkg: str,
+    tests_root: str,
+) -> tuple[str, str | None, str, str, str]:
+    """Apply optional `pyproject.toml` and `[tool.atl]` metadata overrides."""
+    brand_mark: str | None = None
+    project_tbl = data.get("project")
+    if isinstance(project_tbl, dict) and isinstance(project_tbl.get("name"), str):
+        repo_name = project_tbl["name"]
+
+    hatch_packages = (
+        data.get("tool", {})
+        .get("hatch", {})
+        .get("build", {})
+        .get("targets", {})
+        .get("wheel", {})
+        .get("packages", [])
+    )
+    if isinstance(hatch_packages, list) and hatch_packages:
+        first_pkg = str(hatch_packages[0]).strip("/")
+        parts = first_pkg.split("/")
+        if len(parts) >= 2:
+            src_root = "/".join(parts[:-1])
+            root_pkg = parts[-1]
+        elif len(parts) == 1 and parts[0]:
+            src_root = "."
+            root_pkg = parts[0]
+
+    atl_tbl = data.get("tool", {}).get("atl", {})
+    if isinstance(atl_tbl, dict):
+        if isinstance(atl_tbl.get("repo_name"), str):
+            repo_name = atl_tbl["repo_name"]
+        if isinstance(atl_tbl.get("brand_mark"), str):
+            brand_mark = atl_tbl["brand_mark"]
+        if isinstance(atl_tbl.get("src_root"), str):
+            src_root = atl_tbl["src_root"]
+        if isinstance(atl_tbl.get("root_pkg"), str):
+            root_pkg = atl_tbl["root_pkg"]
+        if isinstance(atl_tbl.get("tests_root"), str):
+            tests_root = atl_tbl["tests_root"]
+
+    return repo_name, brand_mark, src_root, root_pkg, tests_root
+
+
+def detect_repo_layout_from_git(
+    git_repo: GitRepositoryPort,
+    rev: str,
+    fallback_name: str,
+    repo_root: Path,
+) -> RepoLayout:
+    """Detect repository layout directly from a `GitRepositoryPort` revision tree."""
+    tree_files = git_repo.list_tree_files(rev)
+    file_set = set(tree_files)
+    repo_name = fallback_name
+    src_root = "src"
+    root_pkg = fallback_name.replace("-", "_")
+    tests_root = "tests" if any(p.startswith("tests/") for p in file_set) else "test"
+
+    # Infer Python package root from `src/<pkg>/__init__.py` or top-level `<pkg>/__init__.py`.
+    src_pkgs = sorted(
+        parts[1]
+        for path in tree_files
+        if len(parts := path.split("/")) == 3 and parts[0] == "src" and parts[2] == "__init__.py"
+    )
+    if src_pkgs:
+        src_root, root_pkg = "src", src_pkgs[0]
+    else:
+        skip = {"tests", "test", "docs", "sandbox", "dist", "build"}
+        top_pkgs = sorted(
+            parts[0]
+            for path in tree_files
+            if len(parts := path.split("/")) == 2
+            and not parts[0].startswith(".")
+            and parts[0] not in skip
+            and parts[1] == "__init__.py"
+        )
+        if top_pkgs:
+            src_root, root_pkg = ".", top_pkgs[0]
+
+    # Apply optional pyproject.toml metadata read straight from git tree.
+    brand_mark: str | None = None
+    pyproject_text = git_repo.read_file_at_rev(rev, "pyproject.toml")
+    if pyproject_text is not None:
+        try:
+            data = tomllib.loads(pyproject_text)
+        except tomllib.TOMLDecodeError:
+            data = {}
+        repo_name, brand_mark, src_root, root_pkg, tests_root = _apply_pyproject_overrides(
+            data,
+            repo_name,
+            src_root,
+            root_pkg,
+            tests_root,
+        )
+
+    return RepoLayout(
+        repo_root=repo_root,
+        repo_name=repo_name,
+        brand_mark=brand_mark or derive_brand_mark(repo_name),
+        src_root=src_root,
+        root_pkg=root_pkg,
+        tests_root=tests_root,
+    )
+
+
 def detect_repo_layout(repo_root: Path) -> RepoLayout:
     """Detect repository name, brand mark, source root, package, and tests root."""
     root = repo_root.resolve()
@@ -84,40 +193,13 @@ def detect_repo_layout(repo_root: Path) -> RepoLayout:
             data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
         except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
             data = {}
-        project_tbl = data.get("project")
-        if isinstance(project_tbl, dict) and isinstance(project_tbl.get("name"), str):
-            repo_name = project_tbl["name"]
-
-        hatch_packages = (
-            data.get("tool", {})
-            .get("hatch", {})
-            .get("build", {})
-            .get("targets", {})
-            .get("wheel", {})
-            .get("packages", [])
+        repo_name, brand_mark, src_root, root_pkg, tests_root = _apply_pyproject_overrides(
+            data,
+            repo_name,
+            src_root,
+            root_pkg,
+            tests_root,
         )
-        if isinstance(hatch_packages, list) and hatch_packages:
-            first_pkg = str(hatch_packages[0]).strip("/")
-            parts = first_pkg.split("/")
-            if len(parts) >= 2:
-                src_root = "/".join(parts[:-1])
-                root_pkg = parts[-1]
-            elif len(parts) == 1 and parts[0]:
-                src_root = "."
-                root_pkg = parts[0]
-
-        atl_tbl = data.get("tool", {}).get("atl", {})
-        if isinstance(atl_tbl, dict):
-            if isinstance(atl_tbl.get("repo_name"), str):
-                repo_name = atl_tbl["repo_name"]
-            if isinstance(atl_tbl.get("brand_mark"), str):
-                brand_mark = atl_tbl["brand_mark"]
-            if isinstance(atl_tbl.get("src_root"), str):
-                src_root = atl_tbl["src_root"]
-            if isinstance(atl_tbl.get("root_pkg"), str):
-                root_pkg = atl_tbl["root_pkg"]
-            if isinstance(atl_tbl.get("tests_root"), str):
-                tests_root = atl_tbl["tests_root"]
 
     return RepoLayout(
         repo_root=root,
@@ -136,7 +218,7 @@ class AtlasOrchestrator:
         """Bind orchestrator to target repository root (defaults to cwd)."""
         self._repo_root = (repo_root or Path.cwd()).resolve()
 
-    def _resolve_target(self, git_repo: SubprocessGitAdapter, target: str) -> str:
+    def _resolve_target(self, git_repo: GitRepositoryPort, target: str) -> str:
         """Fall back to current branch or HEAD when default 'main' is absent."""
         if target != "main":
             return target
@@ -153,6 +235,9 @@ class AtlasOrchestrator:
         base: str | None = None,
         include_worktree: bool = False,
         out_path: Path | None = None,
+        git_repo_override: GitRepositoryPort | None = None,
+        layout_override: RepoLayout | None = None,
+        max_commits: int | None = None,
     ) -> tuple[
         dict[str, Any],
         RepoLayout,
@@ -162,8 +247,8 @@ class AtlasOrchestrator:
         list[list[SymbolDelta]],
     ]:
         """Collect git history, extract snapshots, and synthesize Atlas JSON payload."""
-        layout = detect_repo_layout(self._repo_root)
-        git_repo = SubprocessGitAdapter(layout.repo_root)
+        layout = layout_override or detect_repo_layout(self._repo_root)
+        git_repo: GitRepositoryPort = git_repo_override or SubprocessGitAdapter(layout.repo_root)
         resolved_target = self._resolve_target(git_repo, target)
         zone_policy = ZonePolicy.default_hexagonal(layout.root_pkg)
 
@@ -172,6 +257,7 @@ class AtlasOrchestrator:
             default_target=resolved_target,
             all_branches=all_branches,
             base=base,
+            max_commits=max_commits,
         )
         commits: list[CommitRecord] = list(commits_tuple)
 
@@ -426,4 +512,9 @@ class AtlasOrchestrator:
         }
 
 
-__all__: list[str] = ["AtlasOrchestrator", "RepoLayout", "detect_repo_layout"]
+__all__: list[str] = [
+    "AtlasOrchestrator",
+    "RepoLayout",
+    "detect_repo_layout",
+    "detect_repo_layout_from_git",
+]

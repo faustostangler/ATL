@@ -24,6 +24,7 @@ class CollectBranchGraphUseCase:
         default_target: str = "HEAD",
         all_branches: bool = True,
         base: str | None = None,
+        max_commits: int | None = None,
     ) -> tuple[tuple[CommitRecord, ...], tuple[BranchRecord, ...]]:
         """Collect unique topologically sorted commits and branch metadata.
 
@@ -31,6 +32,7 @@ class CollectBranchGraphUseCase:
             default_target: Target branch name or ref used as default baseline.
             all_branches: When True, traverse all local branches.
             base: Optional exclusive lower-bound git ref.
+            max_commits: Optional maximum number of commits collected per branch.
 
         Returns:
             Pair `(ordered_commits, branch_records)` with deduplicated commits.
@@ -39,7 +41,11 @@ class CollectBranchGraphUseCase:
         # Handle single-branch mode or repositories without local branch refs.
         local_branches = self._git_repo.list_local_branches() if all_branches else ()
         if not all_branches or not local_branches:
-            commits = self._git_repo.list_commits_for_ref(default_target, base=base)
+            commits = self._git_repo.list_commits_for_ref(
+                default_target,
+                base=base,
+                max_commits=max_commits,
+            )
             ordered = toposort_commits(commits)
             if not ordered:
                 return (), ()
@@ -65,6 +71,7 @@ class CollectBranchGraphUseCase:
                 branch_name,
                 base=base,
                 commit_cache=commit_cache,
+                max_commits=max_commits,
             )
             if not branch_commits:
                 continue

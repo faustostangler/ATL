@@ -137,7 +137,9 @@ def test_github_api_adapter_maps_rate_limit_without_leaking_token(status_code: i
 def test_github_api_adapter_maps_missing_ref_to_invalid_revision() -> None:
     """HTTP 404 on commit lookup raises InvalidRevisionError."""
 
-    def _raise_404(req: Any, timeout: float = 15.0) -> Any:
+    def _stub_urlopen(req: Any, timeout: float = 15.0) -> Any:
+        if "/branches" in req.full_url:
+            return _FakeHttpResponse([])
         raise urllib.error.HTTPError(
             url=req.full_url,
             code=404,
@@ -150,7 +152,7 @@ def test_github_api_adapter_maps_missing_ref_to_invalid_revision() -> None:
     with (
         patch(
             "atl.git_history.infrastructure.github_api_git.urllib.request.urlopen",
-            side_effect=_raise_404,
+            side_effect=_stub_urlopen,
         ),
         pytest.raises(InvalidRevisionError),
     ):

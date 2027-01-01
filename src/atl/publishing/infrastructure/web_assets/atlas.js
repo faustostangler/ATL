@@ -2803,7 +2803,7 @@
         ? `Rebuilding ${displayLabel}...`
         : (isRemote ? `Cloning & analyzing ${displayLabel}...` : `Analyzing ${displayLabel}...`),
       isRemote
-        ? "Cloning/fetching remote Git repository into ATL cache, parsing AST snapshots, and building the 5-axis Atlas."
+        ? "Checking remote refs via ls-remote, using a self-cleaning ephemeral bare clone (or GitHub API fallback), and building the 5-axis Atlas."
         : "Walking Git branches, parsing AST snapshots, and computing 5-axis metrics. First load caches automatically."
     );
     announce(forceRebuild ? `Rebuilding ${targetPath}` : `Loading ${targetPath}`);

@@ -13,6 +13,10 @@ from atl.git_history.domain.errors import (
     RepositoryNotFoundError,
     TimestampFormatError,
 )
+from atl.git_history.domain.remote import (
+    parse_github_owner_repo,
+    parse_ls_remote_heads,
+)
 
 __all__: list[str] = [
     "GitCommandError",
@@ -22,6 +26,8 @@ __all__: list[str] = [
     "TimestampFormatError",
     "extract_adr_spec_refs",
     "format_filename_timestamp",
+    "parse_github_owner_repo",
+    "parse_ls_remote_heads",
     "resolve_default_branch_name",
     "toposort_commits",
 ]

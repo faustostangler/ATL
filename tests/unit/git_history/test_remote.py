@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -53,10 +54,10 @@ def test_atlas_settings_remote_defaults_and_bounds() -> None:
     assert unlimited.github_token == "tok_example"
 
     with pytest.raises(ValidationError):
-        AtlasSettings(remote_max_commits=-1)
+        AtlasSettings.model_validate({"remote_max_commits": -1})
 
     with pytest.raises(ValidationError):
-        AtlasSettings(remote_max_commits=10001)
+        AtlasSettings.model_validate({"remote_max_commits": 10001})
 
 
 def test_parse_ls_remote_heads_filters_valid_head_lines() -> None:
@@ -70,6 +71,8 @@ def test_parse_ls_remote_heads_filters_valid_head_lines() -> None:
             "\trefs/heads/empty-sha",
             "1111111111111111111111111111111111111111\trefs/heads/main",
             "2222222222222222222222222222222222222222\trefs/heads/feature/wave-12",
+            "  4444444444444444444444444444444444444444  \t  refs/heads/trimmed  ",
+            "5555555555555555555555555555555555555555\trefs/heads/with\ttab",
             "3333333333333333333333333333333333333333\tHEAD",
         ]
     )
@@ -77,6 +80,8 @@ def test_parse_ls_remote_heads_filters_valid_head_lines() -> None:
     assert parse_ls_remote_heads(raw) == {
         "main": "1111111111111111111111111111111111111111",
         "feature/wave-12": "2222222222222222222222222222222222222222",
+        "trimmed": "4444444444444444444444444444444444444444",
+        "with\ttab": "5555555555555555555555555555555555555555",
     }
 
 
@@ -207,10 +212,14 @@ def test_ephemeral_bare_clone_cleans_up_on_success_and_error(tmp_path: Path) -> 
 
     assert not seen_dirs[0].exists()
 
-    with pytest.raises(RuntimeError, match="boom"), ephemeral_bare_clone(str(work_repo)) as bare_dir:
-        seen_dirs.append(bare_dir)
-        assert bare_dir.is_dir()
-        raise RuntimeError("boom")
+    def _enter_and_raise() -> None:
+        with ephemeral_bare_clone(str(work_repo)) as bare_dir:
+            seen_dirs.append(bare_dir)
+            assert bare_dir.is_dir()
+            raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        _enter_and_raise()
 
     assert not seen_dirs[1].exists()
 
@@ -221,14 +230,17 @@ def test_ephemeral_bare_clone_falls_back_from_partial_clone(tmp_path: Path) -> N
     calls: list[list[str]] = []
     real_run = subprocess.run
 
-    def _reject_filter(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+    def _reject_filter(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
         calls.append(list(cmd))
         if "--filter=blob:limit=256k" in cmd:
             return subprocess.CompletedProcess(cmd, 128, "", "filter not supported")
-        return real_run(cmd, **kwargs)  # type: ignore[arg-type, return-value]
+        return real_run(cmd, **kwargs)
 
     with (
-        patch("atl.git_history.infrastructure.remote_git.subprocess.run", side_effect=_reject_filter),
+        patch(
+            "atl.git_history.infrastructure.remote_git.subprocess.run",
+            side_effect=_reject_filter,
+        ),
         ephemeral_bare_clone(str(work_repo)) as bare_dir,
     ):
         assert bare_dir.is_dir()
