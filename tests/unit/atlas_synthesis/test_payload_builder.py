@@ -1115,3 +1115,120 @@ def test_build_atlas_payload_wave19_rules_coverage_preview_and_previous_path() -
     assert beta["coverage_pct"] is None
     assert beta["quality_state"] == "missing_both"
     assert beta["source_preview"] is None
+
+
+def test_build_atlas_payload_wave21_effects_and_boundary_paths() -> None:
+    """Attaches module effects, function purity/boundary_paths, context effects, and summary."""
+    c1 = _commit("e" * 40, paths=("src/atl/alpha/svc.py", "src/atl/beta/io.py"))
+    snap = RepoSnapshot(
+        rev="e" * 40,
+        commit_sha="e" * 40,
+        modules=(
+            ModuleSnapshot(
+                module="atl.alpha.svc",
+                path="src/atl/alpha/svc.py",
+                context="alpha",
+                layer="application",
+                loc=12,
+                functions=(
+                    FunctionInfo(
+                        name="handle",
+                        qualified_name="handle",
+                        signature="() -> str",
+                        calls=("load_data",),
+                        lineno=1,
+                        end_lineno=3,
+                    ),
+                    FunctionInfo(
+                        name="compute",
+                        qualified_name="compute",
+                        signature="(x: int) -> int",
+                        lineno=5,
+                        end_lineno=6,
+                    ),
+                ),
+            ),
+            ModuleSnapshot(
+                module="atl.beta.io",
+                path="src/atl/beta/io.py",
+                context="beta",
+                layer="infrastructure",
+                loc=10,
+                functions=(
+                    FunctionInfo(
+                        name="load_data",
+                        qualified_name="load_data",
+                        signature="() -> str",
+                        lineno=1,
+                        end_lineno=3,
+                    ),
+                ),
+            ),
+        ),
+    )
+    sources = {
+        (
+            "e" * 40,
+            "src/atl/alpha/svc.py",
+        ): (
+            "def handle():\n"
+            "    return load_data()\n\n\n"
+            "@pure\n"
+            "def compute(x):\n"
+            "    return x * 2\n"
+        ),
+        (
+            "e" * 40,
+            "src/atl/beta/io.py",
+        ): (
+            "import requests\n\n"
+            "def load_data():\n"
+            "    return requests.get('https://example.test').text\n"
+        ),
+    }
+
+    payload = build_atlas_payload(
+        [c1],
+        [snap],
+        [[]],
+        repo_name="ATL",
+        root_pkg="atl",
+        source_lookup=lambda rev, path: sources.get((rev, path)),
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    commit_entry = payload["commits"][0]
+    summary = commit_entry["effects_summary"]
+    assert summary["table_version"] == "1.0.0"
+    assert summary["analyzed_modules"] == 2
+    assert summary["total_modules"] == 2
+    assert summary["analyzed_functions"] == 3
+    assert summary["total_functions"] == 3
+    assert summary["by_category"]["network"] == 1
+
+    mods = {m["module_name"]: m for m in commit_entry["modules"]}
+    alpha_mod = mods["atl.alpha.svc"]
+    beta_mod = mods["atl.beta.io"]
+
+    assert alpha_mod["effects"]["table_version"] == "1.0.0"
+    assert alpha_mod["effects"]["analyzed"] is True
+    assert beta_mod["effects"]["category_counts"]["network"] == 1
+
+    alpha_fns = {fn["name"]: fn for fn in alpha_mod["functions"]}
+    assert alpha_fns["handle"]["purity_state"] == "no_known_effect_collected"
+    assert alpha_fns["handle"]["effects"] == []
+    assert len(alpha_fns["handle"]["boundary_paths"]) == 1
+    assert alpha_fns["handle"]["boundary_paths"][0]["target"] == "fn:atl.beta.io.load_data"
+    assert alpha_fns["compute"]["purity_state"] == "declared_pure"
+
+    beta_fns = {fn["name"]: fn for fn in beta_mod["functions"]}
+    assert beta_fns["load_data"]["purity_state"] == "has_known_effects"
+    assert beta_fns["load_data"]["effects"][0]["category"] == "network"
+
+    ctxs = {c["name"]: c for c in commit_entry["contexts"]}
+    assert ctxs["alpha"]["effects"]["analyzed_modules"] == 1
+    assert ctxs["alpha"]["effects"]["analyzed_functions"] == 2
+    assert ctxs["beta"]["effects"]["analyzed_modules"] == 1
+    assert ctxs["beta"]["effects"]["analyzed_functions"] == 1
+    assert ctxs["beta"]["effects"]["category_counts"]["network"] == 1
+
