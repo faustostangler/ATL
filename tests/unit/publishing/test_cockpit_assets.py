@@ -2513,7 +2513,7 @@ def test_wave20a_js_contracts_and_security_invariants() -> None:
 
     assert "innerHTML" not in js
     assert re.search(r"\beval\s*\(", js) is None, "eval() is forbidden in atlas.js"
-    assert re.search(r"\bnew\s+Function\s*\(", js) is None, "new Function() is forbidden in atlas.js"
+    assert re.search(r"\bnew\s+Function\s*\(", js) is None, "new Function() forbidden"
     assert "SCX" not in js
 
 
