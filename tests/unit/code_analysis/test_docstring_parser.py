@@ -76,3 +76,82 @@ def test_parse_docstring_totality_property(text: str | None) -> None:
     assert isinstance(result.args, tuple)
     assert isinstance(result.raises, tuple)
     assert isinstance(result.attributes, tuple)
+
+
+def test_parse_docstring_parses_all_structured_context_sections() -> None:
+    """Verify all seven structured context docstring sections parse accurately."""
+    raw = """Bounded context summary.
+
+    Responsibility:
+        Synthesize temporal Atlas payloads
+        from repository snapshots.
+
+    Start here if:
+        You are inspecting edge weights
+        or cycle detection.
+
+    Entry points:
+        - `atl.atlas_synthesis.domain.graph_builder`
+        * `atl.atlas_synthesis.domain.payload_builder.build_atlas_payload`
+        • atl.atlas_synthesis.domain.graph_builder, atl.atlas_synthesis.domain.metrics
+
+    Inputs:
+        RepoSnapshot and CommitRecord streams.
+
+    Outputs:
+        JSON-serializable schema v1.1 Atlas payload.
+
+    Non-responsibilities:
+        Parsing raw Python AST or rendering HTML.
+
+    See also:
+        - ADR-0013, SPEC-0013
+        * `ADR-0011`
+        • ADR-0013
+    """
+
+    doc = parse_docstring(raw)
+
+    assert doc.summary == "Bounded context summary."
+    assert doc.responsibility == "Synthesize temporal Atlas payloads from repository snapshots."
+    assert doc.start_here_if == "You are inspecting edge weights or cycle detection."
+    assert doc.entry_points == (
+        "atl.atlas_synthesis.domain.graph_builder",
+        "atl.atlas_synthesis.domain.payload_builder.build_atlas_payload",
+        "atl.atlas_synthesis.domain.metrics",
+    )
+    assert doc.inputs == "RepoSnapshot and CommitRecord streams."
+    assert doc.outputs == "JSON-serializable schema v1.1 Atlas payload."
+    assert doc.non_responsibilities == "Parsing raw Python AST or rendering HTML."
+    assert doc.see_also == ("ADR-0013", "SPEC-0013", "ADR-0011")
+
+
+def test_parse_docstring_structured_context_sections_default_empty() -> None:
+    """Verify absent structured context sections leave empty strings and tuples."""
+    doc = parse_docstring("Simple summary only.")
+
+    assert doc.summary == "Simple summary only."
+    assert doc.responsibility == ""
+    assert doc.start_here_if == ""
+    assert doc.entry_points == ()
+    assert doc.inputs == ""
+    assert doc.outputs == ""
+    assert doc.non_responsibilities == ""
+    assert doc.see_also == ()
+
+
+def test_parse_docstring_handles_singular_entry_point_and_space_non_responsibilities() -> None:
+    """Verify Entry point: and Non responsibilities: header aliases work."""
+    raw = """Alias test.
+
+    Entry point:
+        - `pkg.mod`
+
+    Non responsibilities:
+        Does not touch disk.
+    """
+
+    doc = parse_docstring(raw)
+
+    assert doc.entry_points == ("pkg.mod",)
+    assert doc.non_responsibilities == "Does not touch disk."
