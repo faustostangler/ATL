@@ -27,6 +27,7 @@ def _commit(
     subject: str = "feat: change",
     paths: tuple[str, ...] = (),
     refs: tuple[str, ...] = (),
+    file_ts: int = 1798718400,
 ) -> CommitRecord:
     """Build a test CommitRecord helper."""
     return CommitRecord(
@@ -35,7 +36,7 @@ def _commit(
         parent=parent,
         parents=parents,
         iso_date="2026-01-01T00:00:00Z",
-        file_ts=1798718400,
+        file_ts=file_ts,
         author="Author",
         subject=subject,
         body="",
@@ -1772,3 +1773,137 @@ def test_build_atlas_payload_attaches_delivery_map_and_runtime_overlay() -> None
     assert overlay["schema_version"] == "1.0"
     assert overlay["commit_match"] == "exact"
     assert overlay["summary"]["observed_module_count"] == 1
+
+
+def test_build_atlas_payload_orders_branches_and_emits_ingestion_state() -> None:
+    """Verify Wave 25 branch numbering, tie-breaking, tip_ts, and commit ingestion_state."""
+    sha_main = "1" * 40
+    sha_alpha = "2" * 40
+    sha_new = "3" * 40
+    c_main = _commit(sha_main, file_ts=100)
+    c_alpha = _commit(sha_alpha, parent=sha_main, parents=(sha_main,), file_ts=100)
+    c_new = _commit(sha_new, parent=sha_main, parents=(sha_main,), file_ts=200)
+    s_main = RepoSnapshot(rev=sha_main, commit_sha=sha_main)
+    s_alpha = RepoSnapshot(rev=sha_alpha, commit_sha=sha_alpha)
+    s_new = RepoSnapshot(rev=sha_new, commit_sha=sha_new)
+
+    branches = (
+        BranchRecord(
+            name="feat/alpha",
+            tip_sha=sha_alpha[:7],
+            full_tip_sha=sha_alpha,
+            is_default=False,
+            is_current=False,
+            commit_shas=(sha_main, sha_alpha),
+        ),
+        BranchRecord(
+            name="main",
+            tip_sha=sha_main[:7],
+            full_tip_sha=sha_main,
+            is_default=True,
+            is_current=False,
+            commit_shas=(sha_main,),
+        ),
+        BranchRecord(
+            name="feat/new",
+            tip_sha=sha_new[:7],
+            full_tip_sha=sha_new,
+            is_default=False,
+            is_current=True,
+            commit_shas=(sha_main, sha_new),
+        ),
+    )
+
+    payload = build_atlas_payload(
+        commits=(c_main, c_alpha, c_new),
+        snapshots=(s_main, s_alpha, s_new),
+        deltas_list=((), (), ()),
+        branches=branches,
+        default_branch="main",
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    # Confirm newest tip is #b1 and tied timestamps break by is_default desc then name asc.
+    assert [
+        (b["name"], b["tip_ts"], b["branch_number"], b["branch_code"]) for b in payload["branches"]
+    ] == [
+        ("feat/new", 200, 1, "#b1"),
+        ("main", 100, 2, "#b2"),
+        ("feat/alpha", 100, 3, "#b3"),
+    ]
+    assert [c["ingestion_state"] for c in payload["commits"]] == ["ready", "ready", "ready"]
+
+
+def test_build_atlas_payload_branch_numbering_fallback_and_empty_branch_tip_ts() -> None:
+    """Verify fallback single branch numbering and tip_ts=0 when commits are absent."""
+    sha1 = "a" * 40
+    c1 = _commit(sha1, file_ts=1735771601)
+    s1 = RepoSnapshot(rev=sha1, commit_sha=sha1)
+
+    single_payload = build_atlas_payload(
+        commits=(c1,),
+        snapshots=(s1,),
+        deltas_list=((),),
+        default_branch="main",
+        generated_at="2027-01-01T00:00:00Z",
+    )
+    branch = single_payload["branches"][0]
+    assert branch["tip_ts"] == 1735771601
+    assert branch["branch_number"] == 1
+    assert branch["branch_code"] == "#b1"
+    assert single_payload["commits"][0]["ingestion_state"] == "ready"
+
+    empty_payload = build_atlas_payload(
+        commits=(),
+        snapshots=(),
+        deltas_list=(),
+        default_branch="main",
+        generated_at="2027-01-01T00:00:00Z",
+    )
+    empty_branch = empty_payload["branches"][0]
+    assert empty_branch["tip_ts"] == 0
+    assert empty_branch["branch_number"] == 1
+    assert empty_branch["branch_code"] == "#b1"
+
+
+def test_build_atlas_payload_branch_tie_break_by_name_ascending() -> None:
+    """Verify branches sharing tip_ts and is_default=False order lexicographically by name."""
+    sha_z = "a" * 40
+    sha_b = "b" * 40
+    c_z = _commit(sha_z, file_ts=500)
+    c_b = _commit(sha_b, file_ts=500)
+    s_z = RepoSnapshot(rev=sha_z, commit_sha=sha_z)
+    s_b = RepoSnapshot(rev=sha_b, commit_sha=sha_b)
+
+    branches = (
+        BranchRecord(
+            name="feat/zeta",
+            tip_sha=sha_z[:7],
+            full_tip_sha=sha_z,
+            is_default=False,
+            is_current=False,
+            commit_shas=(sha_z,),
+        ),
+        BranchRecord(
+            name="feat/beta",
+            tip_sha=sha_b[:7],
+            full_tip_sha=sha_b,
+            is_default=False,
+            is_current=True,
+            commit_shas=(sha_b,),
+        ),
+    )
+
+    payload = build_atlas_payload(
+        commits=(c_z, c_b),
+        snapshots=(s_z, s_b),
+        deltas_list=((), ()),
+        branches=branches,
+        default_branch="main",
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    assert [(b["name"], b["branch_number"], b["branch_code"]) for b in payload["branches"]] == [
+        ("feat/beta", 1, "#b1"),
+        ("feat/zeta", 2, "#b2"),
+    ]

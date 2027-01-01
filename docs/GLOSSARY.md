@@ -363,3 +363,15 @@ _Avoid_: Executed workflow, verified green pipeline
 **Runtime Artifact Overlay**:
 An optional, provenance-stamped `runtime_overlay.json` artifact (`RUNTIME_OVERLAY_SCHEMA_VERSION = "1.0"`) loaded from the repository or client-side via `FileReader` + `JSON.parse` that reconciles static edges and modules into `static_and_observed`, `static_only_unobserved`, and `observed_only_unmatched` with `commit_match` (`exact`, `mismatch`, `undeclared`). Unobserved items never prove dead or unused code.
 _Avoid_: Dead-code proof, estimated runtime graph
+
+**Git-Graph Timeline**:
+The deterministic horizontal SVG timeline (`#timeline-graph-svg` inside `#timeline-graph-viewport`) that replaces the linear range slider (`#time-slider`) to display parallel branch lanes, parent/merge edges, clickable commit nodes, zoom/pan navigation, and hover/focus metadata without overlapping track controls.
+_Avoid_: Time slider, flat commit bar
+
+**Branch Number (#bN)**:
+A deterministic 1-based ordinal (`branch_number`, formatted as `branch_code = "#bN"`) assigned to each entry in `payload.branches[]` ordered by tip commit timestamp (`tip_ts`) descending, `is_default` descending, and branch `name` ascending, enabling compact branch references across timeline lanes and Diff A/B cards.
+_Avoid_: Random branch index, insertion-order id
+
+**Commit Ingestion State**:
+The per-commit readiness field (`ingestion_state`) emitted on `payload.commits[]` with closed domain `"ready"`, `"queued"`, `"partial"`, or `"failed"` (defaulting to `"ready"` on synchronous complete synthesis) that governs node styling and gates auto-play progression with explicit wait-state notices when commits are not yet ready.
+_Avoid_: Unbounded loading flag, silent unready snapshot
