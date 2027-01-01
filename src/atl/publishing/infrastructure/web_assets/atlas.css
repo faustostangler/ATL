@@ -4045,3 +4045,130 @@ mark.tree-match,
 .config-placeholder-card {
   border-left: 3px solid #64748b;
 }
+
+.config-security-banner {
+  border: 1.5px solid #d97706;
+  border-left: 4px solid #b45309;
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: #fffbeb;
+  color: #78350f;
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.config-summary-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.config-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.config-table-wrap {
+  max-height: 520px;
+  overflow: auto;
+}
+
+.config-dynamic-wrap {
+  max-height: 280px;
+  overflow: auto;
+}
+
+.config-versioned-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.config-versioned-card {
+  border: 1px solid var(--border-subtle, #e2e8f0);
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: var(--bg-subtle, #f8fafc);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.config-role-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.config-role-definition {
+  background: #e0e7ff;
+  border: 1.5px solid #4338ca;
+  color: #312e81;
+}
+
+.config-role-secret-reader {
+  background: #ffe4e6;
+  border: 2px solid #be123c;
+  color: #881337;
+}
+
+.config-role-reader {
+  background: #ccfbf1;
+  border: 1.5px solid #0d9488;
+  color: #134e4a;
+}
+
+.config-role-receiver {
+  background: #e0f2fe;
+  border: 1.5px solid #475569;
+  color: #1e293b;
+}
+
+.config-role-none {
+  background: #f8fafc;
+  border: 1.2px solid #cbd5e1;
+  color: #475569;
+}
+
+.config-secret-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: #ffe4e6;
+  border: 1.5px solid #be123c;
+  color: #881337;
+  white-space: nowrap;
+}
+
+.config-doc-gap-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: #fef3c7;
+  border: 1.5px solid #d97706;
+  color: #78350f;
+  white-space: nowrap;
+}
+
+.config-consumer-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}

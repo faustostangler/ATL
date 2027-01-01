@@ -1520,10 +1520,156 @@
     };
   }
 
+  const CONFIG_ROLE_META = {
+    definition: {
+      icon: "⚙",
+      label: "Config Definition",
+      shortLabel: "Config Definition",
+      cssClass: "config-role-definition",
+      fill: "#e0e7ff",
+      stroke: "#4338ca",
+      text: "#312e81",
+      borderStyle: "solid",
+      borderWidth: 2.0,
+      priority: 3,
+    },
+    secret_reader: {
+      icon: "🔑",
+      label: "Secret Reference",
+      shortLabel: "Secret Ref",
+      cssClass: "config-role-secret-reader",
+      fill: "#ffe4e6",
+      stroke: "#be123c",
+      text: "#881337",
+      borderStyle: "solid",
+      borderWidth: 2.8,
+      priority: 4,
+    },
+    reader: {
+      icon: "📥",
+      label: "Config Reader",
+      shortLabel: "Config Reader",
+      cssClass: "config-role-reader",
+      fill: "#ccfbf1",
+      stroke: "#0d9488",
+      text: "#134e4a",
+      borderStyle: "solid",
+      borderWidth: 1.8,
+      priority: 2,
+    },
+    receiver: {
+      icon: "↗",
+      label: "Value Receiver",
+      shortLabel: "Value Receiver",
+      cssClass: "config-role-receiver",
+      fill: "#e0f2fe",
+      stroke: "#475569",
+      text: "#1e293b",
+      borderStyle: "solid",
+      borderWidth: 1.6,
+      priority: 1,
+    },
+    none: {
+      icon: "·",
+      label: "No direct config read",
+      shortLabel: "No config read",
+      cssClass: "config-role-none",
+      fill: "#f8fafc",
+      stroke: "#cbd5e1",
+      text: "#475569",
+      borderStyle: "solid",
+      borderWidth: 1.2,
+      priority: 0,
+    },
+  };
+
+  function classifyEntityConfigVisual(entity, kind, commit) {
+    const obj = entity && typeof entity === "object" ? entity : {};
+    let role = "none";
+    const refsSet = new Set();
+
+    const addRefs = (arr) => {
+      if (!Array.isArray(arr)) return;
+      for (const r of arr) {
+        if (r !== null && r !== undefined && String(r).trim()) refsSet.add(String(r).trim());
+      }
+    };
+
+    if (kind === "context" && commit && Array.isArray(commit.modules)) {
+      const ctxId = String(obj.id || obj.context || "").trim();
+      let bestPriority = -1;
+      for (const m of commit.modules) {
+        if (!m || String(m.context || "").trim() !== ctxId) continue;
+        const mRole = Object.prototype.hasOwnProperty.call(CONFIG_ROLE_META, m.config_role)
+          ? m.config_role
+          : "none";
+        const pri = CONFIG_ROLE_META[mRole].priority;
+        if (pri > bestPriority) {
+          bestPriority = pri;
+          role = mRole;
+        }
+        addRefs(m.config_refs);
+      }
+    } else {
+      const rawRole = String(obj.config_role || "").trim();
+      if (Object.prototype.hasOwnProperty.call(CONFIG_ROLE_META, rawRole)) {
+        role = rawRole;
+      }
+      addRefs(obj.config_refs);
+    }
+
+    const meta = CONFIG_ROLE_META[role] || CONFIG_ROLE_META.none;
+    return {
+      role,
+      icon: meta.icon,
+      label: meta.label,
+      shortLabel: meta.shortLabel,
+      cssClass: meta.cssClass,
+      fill: meta.fill,
+      stroke: meta.stroke,
+      text: meta.text,
+      style: meta.borderStyle,
+      borderStyle: meta.borderStyle,
+      borderWidth: meta.borderWidth,
+      refCount: refsSet.size,
+      refs: Array.from(refsSet),
+    };
+  }
+
+  function collectConfigMapSummary(commit) {
+    const cfg = commit && commit.config_map && typeof commit.config_map === "object"
+      ? commit.config_map
+      : null;
+    const entries = cfg && Array.isArray(cfg.entries) ? cfg.entries : [];
+    const unresolvedDynamic = cfg && Array.isArray(cfg.unresolved_dynamic) ? cfg.unresolved_dynamic : [];
+    const versionedFiles = cfg && Array.isArray(cfg.versioned_config_files) ? cfg.versioned_config_files : [];
+    const rawSum = cfg && cfg.summary && typeof cfg.summary === "object" ? cfg.summary : {};
+
+    return {
+      available: Boolean(cfg),
+      entries,
+      unresolvedDynamic,
+      versionedFiles,
+      securityNotice: cfg && cfg.security_notice
+        ? String(cfg.security_notice)
+        : "Secret References show logical names and code locations only. No secret values or local .env files are ever collected.",
+      summary: {
+        total_entries: Number(rawSum.total_entries ?? entries.length),
+        required_count: Number(rawSum.required_count ?? entries.filter((e) => Boolean(e && e.required)).length),
+        doc_gap_count: Number(rawSum.doc_gap_count ?? entries.filter((e) => Boolean(e && e.doc_gap)).length),
+        secret_ref_count: Number(rawSum.secret_ref_count ?? entries.filter((e) => Boolean(e && e.is_secret_ref)).length),
+        unresolved_dynamic_count: Number(rawSum.unresolved_dynamic_count ?? unresolvedDynamic.length),
+      },
+    };
+  }
+
   function lensStyle(entity, kind, commit, diff) {
     const lens = state.lens;
     if (lens === "effects") {
       return classifyEntityEffectsVisual(entity, kind);
+    }
+    if (lens === "config") {
+      return classifyEntityConfigVisual(entity, kind, commit);
     }
     if (lens === "diff") {
       let st = "unchanged";
@@ -1789,6 +1935,10 @@
     state.effectsSearchQuery = "";
     state.effectsSortKey = "purity";
     state.effectsSortDir = "desc";
+    state.configFilter = "all";
+    state.configSearchQuery = "";
+    state.configSortKey = "name";
+    state.configSortDir = "asc";
     state.dsmSort = "context_layer";
     state.dsmSearch = "";
     state.dsmCyclesOnly = false;
@@ -2987,7 +3137,7 @@
       });
     }
 
-    const validLenses = new Set(["architecture", "diff", "hotspots", "quality", "adr", "effects"]);
+    const validLenses = new Set(["architecture", "diff", "hotspots", "quality", "adr", "effects", "config"]);
     if (parsed.lens && validLenses.has(parsed.lens)) {
       state.lens = parsed.lens;
       const lensSel = document.getElementById("lens-select");
@@ -3485,6 +3635,13 @@
         add(meta.fill, `${meta.icon} ${meta.label}`, false);
       }
       subtitle = `Effects Table v${tableVer} · Non-color icons + borders distinguish purity states; absence of evidence never labeled "Pure"`;
+    } else if (lens === "config") {
+      title = "Which modules define or read configuration and secret references?";
+      const cfgInfo = collectConfigMapSummary(commit);
+      for (const meta of Object.values(CONFIG_ROLE_META)) {
+        add(meta.fill, `${meta.icon} ${meta.label}`, false);
+      }
+      subtitle = `Configs: ${cfgInfo.summary.total_entries} · Required: ${cfgInfo.summary.required_count} · Doc gaps: ${cfgInfo.summary.doc_gap_count} · Secret refs: ${cfgInfo.summary.secret_ref_count} · Dynamic: ${cfgInfo.summary.unresolved_dynamic_count}`;
     } else {
       title = "Architecture Lens · How are responsibilities grouped by architectural layer?";
       add("#fef3c7", "Core / Kernel", false);
@@ -3510,6 +3667,7 @@
         quality: "Test & doc health",
         adr: `ADR link (${state.adrRef || "ref"})`,
         effects: `Effects & Purity (Table v${getEffectsTableVersion(commit)})`,
+        config: "Configuration & Secret References",
       };
       title = `Treemap · Area = ${metricNames[state.treemapMetric] || state.treemapMetric} · Color = ${lensNames[lens] || lens}`;
     } else if (viewKind === "panel-graph") {
@@ -4431,8 +4589,8 @@
       let nodeBorderStyle = style.style || style.borderStyle || "solid";
       let nodeBorderWidth = style.borderWidth || 1.6;
       let nodeStroke = style.stroke;
-      if (state.lens === "effects" && style && style.icon) {
-        const catPart = style.categoryIconsText ? ` ${style.categoryIconsText}` : "";
+      if ((state.lens === "effects" || state.lens === "config") && style && style.icon) {
+        const catPart = state.lens === "effects" && style.categoryIconsText ? ` ${style.categoryIconsText}` : "";
         finalLabel = `${style.icon}${catPart} ${finalLabel}`;
       }
       let sizeUnavailable = false;
@@ -5922,7 +6080,7 @@
         .attr("font-weight", 700)
         .attr("fill", d.data.style.text)
         .text(trunc(
-          state.lens === "effects" && d.data.style && d.data.style.icon
+          (state.lens === "effects" || state.lens === "config") && d.data.style && d.data.style.icon
             ? `${d.data.style.icon} ${d.data.label}`
             : d.data.label,
           maxChars
@@ -8845,6 +9003,10 @@
     }
 
     if (sel.kind === "module" && commit) {
+      renderConfigInspectorSection(body, sel, commit, repoRoot);
+    }
+
+    if (sel.kind === "module" && commit) {
       renderRelationalSummary(body, sel, commit);
       const modById = new Map((commit.modules || []).map((m) => [m.id, m]));
       const modByName = new Map((commit.modules || []).map((m) => [m.module_name, m]));
@@ -11685,6 +11847,270 @@
     }
   }
 
+  function renderConfigInspectorSection(body, sel, commit, repoRoot) {
+    if (!body || !sel || !commit) return;
+    const data = sel.data || {};
+    const visual = classifyEntityConfigVisual(data, sel.kind, commit);
+    const cfgInfo = collectConfigMapSummary(commit);
+    const modPath = String(data.repo_path || data.path || "");
+    const modId = String(sel.id || "");
+
+    const section = el("div", { className: "insp-section" });
+    section.appendChild(el("h4", { className: "insp-section-title", text: "Configuration & Secret References" }));
+    section.appendChild(el("div", { className: "pill-list" },
+      el("span", { className: `config-role-badge ${visual.cssClass}`, text: `${visual.icon} ${visual.label}` }),
+      visual.refCount ? el("span", { className: "pill pill-slate", text: `${visual.refCount} refs` }) : null
+    ));
+
+    // Match config entries defined or consumed by this module.
+    const related = [];
+    for (const entry of cfgInfo.entries) {
+      if (!entry || typeof entry !== "object") continue;
+      const isDef = Boolean(modPath && entry.definition_path === modPath);
+      const consumers = Array.isArray(entry.consumers) ? entry.consumers : [];
+      const isConsumer = consumers.some((c) => c && (c.module === modId || (modPath && c.path === modPath)));
+      if (isDef || isConsumer) {
+        related.push({ entry, role: isDef ? "definition" : "consumer" });
+      }
+    }
+
+    if (!related.length) {
+      if (visual.refs.length) {
+        section.appendChild(el("div", { className: "pill-list" },
+          visual.refs.map((r) => el("span", { className: "pill pill-indigo mono", text: r }))
+        ));
+      } else {
+        section.appendChild(el("div", { className: "insp-meta", text: "No direct configuration keys defined or consumed by this module." }));
+      }
+      body.appendChild(section);
+      return;
+    }
+
+    const listEl = el("div", { className: "effects-ev-list" });
+    for (const item of related) {
+      const e = item.entry;
+      const labelName = String(e.env_name || e.name || "");
+      const defPath = String(e.definition_path || "");
+      const defLine = Number(e.definition_line || 0);
+      const locText = defPath ? (defLine > 0 ? `${defPath}:${defLine}` : defPath) : "";
+      const editorHref = repoRoot && defPath && defLine > 0 ? buildSafeEditorHref(repoRoot, defPath, defLine) : "";
+
+      listEl.appendChild(el("div", { className: "effects-ev-row" },
+        el("span", { className: "mono", text: labelName }),
+        el("span", { className: "pill pill-slate", text: item.role === "definition" ? "defined" : "consumed" }),
+        e.is_secret_ref ? el("span", { className: "config-secret-pill", text: "🔑 Secret Ref" }) : null,
+        e.doc_gap ? el("span", { className: "config-doc-gap-pill", text: "Doc gap" }) : null,
+        locText
+          ? (editorHref
+            ? el("a", { className: "mono", href: editorHref, text: locText, title: "Open definition in editor" })
+            : el("span", { className: "mono insp-meta", text: locText }))
+          : null
+      ));
+    }
+    section.appendChild(listEl);
+    body.appendChild(section);
+  }
+
+  function renderConfigPane() {
+    const commit = activeCommit();
+    const bannerEl = document.getElementById("config-security-banner");
+    const pillsEl = document.getElementById("config-summary-pills");
+    const tbody = document.getElementById("config-tbody");
+    const dynTbody = document.getElementById("config-dynamic-tbody");
+    const verList = document.getElementById("config-versioned-files-list");
+    if (!tbody || !dynTbody || !verList) return;
+
+    const cfgInfo = collectConfigMapSummary(commit);
+    const repoRoot = (payload && payload.repo_root) ? String(payload.repo_root) : "";
+    const modById = new Map(((commit && commit.modules) || []).map((m) => [m.id, m]));
+    const modByPath = new Map(((commit && commit.modules) || []).map((m) => [m.repo_path || m.path || "", m]));
+
+    if (bannerEl) {
+      bannerEl.textContent = "Secret References show logical names and code locations only. No secret values or local .env files are ever collected.";
+    }
+
+    if (pillsEl) {
+      clear(pillsEl);
+      const s = cfgInfo.summary;
+      pillsEl.appendChild(el("span", { className: "pill pill-indigo", text: `Total Configs: ${s.total_entries}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-blue", text: `Required: ${s.required_count}` }));
+      pillsEl.appendChild(el("span", { className: s.doc_gap_count > 0 ? "config-doc-gap-pill" : "pill pill-slate", text: `Doc Gaps: ${s.doc_gap_count}` }));
+      pillsEl.appendChild(el("span", { className: s.secret_ref_count > 0 ? "config-secret-pill" : "pill pill-slate", text: `Secret Refs: ${s.secret_ref_count}` }));
+      pillsEl.appendChild(el("span", { className: s.unresolved_dynamic_count > 0 ? "pill pill-amber" : "pill pill-slate", text: `Unresolved Dynamic: ${s.unresolved_dynamic_count}` }));
+    }
+
+    // Filter configuration entries according to active dropdown and search query.
+    const filterKey = state.configFilter || "all";
+    const q = String(state.configSearchQuery || "").trim().toLowerCase();
+    const filtered = cfgInfo.entries.filter((e) => {
+      if (!e || typeof e !== "object") return false;
+      if (filterKey === "required" && !e.required) return false;
+      if (filterKey === "doc_gaps" && !e.doc_gap) return false;
+      if (filterKey === "secret_only" && !e.is_secret_ref) return false;
+      if (q) {
+        const hay = [
+          e.name || "",
+          e.env_name || "",
+          e.type_annotation || "",
+          e.definition_path || "",
+          e.source_kind || "",
+        ].join(" ").toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    // Sort entries deterministically by selected column.
+    const sortKey = state.configSortKey || "name";
+    const dirMul = state.configSortDir === "desc" ? -1 : 1;
+    filtered.sort((a, b) => {
+      let cmp = 0;
+      if (sortKey === "name") cmp = String(a.env_name || a.name || "").localeCompare(String(b.env_name || b.name || ""));
+      else if (sortKey === "type") cmp = String(a.type_annotation || "").localeCompare(String(b.type_annotation || ""));
+      else if (sortKey === "default") cmp = String(a.default_value || "").localeCompare(String(b.default_value || ""));
+      else if (sortKey === "required") cmp = Number(Boolean(a.required)) - Number(Boolean(b.required));
+      else if (sortKey === "doc") cmp = Number(Boolean(a.doc_gap)) - Number(Boolean(b.doc_gap));
+      else if (sortKey === "secret") cmp = Number(Boolean(a.is_secret_ref)) - Number(Boolean(b.is_secret_ref));
+      else if (sortKey === "definition") cmp = `${a.definition_path || ""}:${a.definition_line || 0}`.localeCompare(`${b.definition_path || ""}:${b.definition_line || 0}`);
+      else if (sortKey === "consumers") cmp = ((a.consumers || []).length) - ((b.consumers || []).length);
+      if (cmp === 0) cmp = String(a.name || "").localeCompare(String(b.name || ""));
+      return cmp * dirMul;
+    });
+
+    clear(tbody);
+    if (!filtered.length) {
+      tbody.appendChild(el("tr", {},
+        el("td", {
+          colspan: "8",
+          className: "empty-copy",
+          text: cfgInfo.available
+            ? "No configuration entries match the current filters."
+            : "No configuration metadata collected for this snapshot.",
+        })
+      ));
+    } else {
+      for (const e of filtered) {
+        const displayName = e.env_name && e.name && e.env_name !== e.name
+          ? `${e.env_name} (${e.name})`
+          : String(e.env_name || e.name || "");
+        const defaultText = e.is_secret_ref && e.default_declared
+          ? "[REDACTED_SECRET_DEFAULT]"
+          : (e.default_declared && e.default_value !== null && e.default_value !== undefined && String(e.default_value) !== ""
+            ? String(e.default_value)
+            : "No default declared");
+        const defPath = String(e.definition_path || "");
+        const defLine = Number(e.definition_line || 0);
+        const defLoc = defPath ? (defLine > 0 ? `${defPath}:${defLine}` : defPath) : "—";
+        const defHref = repoRoot && defPath && defLine > 0 ? buildSafeEditorHref(repoRoot, defPath, defLine) : "";
+        const defMod = modByPath.get(defPath) || null;
+        const consumers = Array.isArray(e.consumers) ? e.consumers : [];
+
+        const consumerCell = el("div", { className: "config-consumer-list" });
+        if (!consumers.length) {
+          consumerCell.appendChild(el("span", { className: "insp-meta", text: "0" }));
+        } else {
+          consumerCell.appendChild(el("span", { className: "pill pill-slate", text: String(consumers.length) }));
+          for (const c of consumers.slice(0, 6)) {
+            if (!c) continue;
+            const cMod = modById.get(c.module) || modByPath.get(c.path) || null;
+            const cLabel = c.path && c.lineno ? `${c.path}:${c.lineno}` : String(c.module || c.path || "");
+            consumerCell.appendChild(el("button", {
+              type: "button",
+              className: "btn btn-sm mono",
+              text: cLabel,
+              title: `Inspect consumer (${c.access_kind || "read"})`,
+              onClick: () => {
+                if (cMod) selectEntity({ kind: "module", id: cMod.id, data: cMod });
+              },
+            }));
+          }
+          if (consumers.length > 6) {
+            consumerCell.appendChild(el("span", { className: "insp-meta", text: `+${consumers.length - 6} more` }));
+          }
+        }
+
+        const defNode = defHref
+          ? el("a", {
+            className: "mono",
+            href: defHref,
+            text: defLoc,
+            title: "Open definition in editor",
+          })
+          : el("button", {
+            type: "button",
+            className: "btn btn-sm mono",
+            text: defLoc,
+            disabled: !defMod,
+            onClick: () => {
+              if (defMod) selectEntity({ kind: "module", id: defMod.id, data: defMod });
+            },
+          });
+
+        tbody.appendChild(el("tr", {},
+          el("td", { className: "mono", text: displayName }),
+          el("td", { className: "mono", text: String(e.type_annotation || "Any") }),
+          el("td", { className: "mono", text: defaultText }),
+          el("td", {}, el("span", {
+            className: e.required ? "pill pill-amber" : "pill pill-slate",
+            text: e.required ? "Required" : "Optional",
+          })),
+          el("td", {}, e.doc_gap
+            ? el("span", { className: "config-doc-gap-pill", text: "Doc gap" })
+            : el("span", { className: "pill pill-green", text: e.has_doc ? "Documented" : "Optional" })),
+          el("td", {}, e.is_secret_ref
+            ? el("span", { className: "config-secret-pill", text: "🔑 Secret Ref" })
+            : el("span", { className: "insp-meta", text: "No" })),
+          el("td", {}, defNode),
+          el("td", {}, consumerCell)
+        ));
+      }
+    }
+
+    // Populate Unresolved Dynamic Lookups table with honest zero-count message.
+    clear(dynTbody);
+    if (!cfgInfo.unresolvedDynamic.length) {
+      dynTbody.appendChild(el("tr", {},
+        el("td", { colspan: "4", className: "empty-copy", text: "0 dynamic configuration lookups detected" })
+      ));
+    } else {
+      for (const d of cfgInfo.unresolvedDynamic) {
+        if (!d || typeof d !== "object") continue;
+        const dPath = String(d.path || "");
+        const dLine = Number(d.lineno || 0);
+        const dLoc = dPath ? (dLine > 0 ? `${dPath}:${dLine}` : dPath) : "—";
+        const dHref = repoRoot && dPath && dLine > 0 ? buildSafeEditorHref(repoRoot, dPath, dLine) : "";
+        dynTbody.appendChild(el("tr", {},
+          el("td", {}, dHref
+            ? el("a", { className: "mono", href: dHref, text: dLoc })
+            : el("span", { className: "mono", text: dLoc })),
+          el("td", { className: "mono", text: String(d.api || "") }),
+          el("td", { className: "mono", text: String(d.expression || "") }),
+          el("td", { text: String(d.reason || "Dynamic configuration key cannot be resolved statically") })
+        ));
+      }
+    }
+
+    // Populate Versioned Configuration Files list (e.g., pyproject.toml sections).
+    clear(verList);
+    if (!cfgInfo.versionedFiles.length) {
+      verList.appendChild(el("div", { className: "empty-copy", text: "No versioned configuration files detected." }));
+    } else {
+      for (const f of cfgInfo.versionedFiles) {
+        if (!f || typeof f !== "object") continue;
+        const sections = Array.isArray(f.sections) ? f.sections : [];
+        verList.appendChild(el("div", { className: "config-versioned-card" },
+          el("div", { className: "effects-context-card-head" },
+            el("span", { className: "mono", text: String(f.path || "") }),
+            el("span", { className: "pill pill-slate", text: String(f.format || "toml") })
+          ),
+          sections.length
+            ? el("div", { className: "pill-list" }, sections.map((sec) => el("span", { className: "pill pill-indigo mono", text: String(sec) })))
+            : el("div", { className: "insp-meta", text: "No sections declared." })
+        ));
+      }
+    }
+  }
+
   function setInvestigateMode(mode) {
     const valid = ["query", "compare", "paths", "simulate", "notebook", "effects", "config"];
     const next = valid.includes(mode) ? mode : "query";
@@ -11703,6 +12129,7 @@
       else if (next === "simulate") renderSimulatePane();
       else if (next === "notebook") renderNotebookPane();
       else if (next === "effects") renderEffectsPane();
+      else if (next === "config") renderConfigPane();
     }
   }
 
@@ -13274,6 +13701,33 @@
           state.effectsSortDir = nextKey === "name" || nextKey === "kind" || nextKey === "context" ? "asc" : "desc";
         }
         renderEffectsPane();
+      });
+    });
+
+    const cfgFilterSel = document.getElementById("config-filter-select");
+    if (cfgFilterSel) {
+      cfgFilterSel.addEventListener("change", () => {
+        state.configFilter = cfgFilterSel.value || "all";
+        renderConfigPane();
+      });
+    }
+    const cfgSearch = document.getElementById("config-search-input");
+    if (cfgSearch) {
+      cfgSearch.addEventListener("input", () => {
+        state.configSearchQuery = cfgSearch.value || "";
+        renderConfigPane();
+      });
+    }
+    document.querySelectorAll(".config-sort-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextKey = btn.dataset.sort || "name";
+        if (state.configSortKey === nextKey) {
+          state.configSortDir = state.configSortDir === "asc" ? "desc" : "asc";
+        } else {
+          state.configSortKey = nextKey;
+          state.configSortDir = nextKey === "required" || nextKey === "doc" || nextKey === "secret" || nextKey === "consumers" ? "desc" : "asc";
+        }
+        renderConfigPane();
       });
     });
   }
