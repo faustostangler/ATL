@@ -1115,3 +1115,198 @@ def test_build_atlas_payload_wave19_rules_coverage_preview_and_previous_path() -
     assert beta["coverage_pct"] is None
     assert beta["quality_state"] == "missing_both"
     assert beta["source_preview"] is None
+
+
+def test_build_atlas_payload_wave21_effects_and_boundary_paths() -> None:
+    """Attaches module effects, function purity/boundary_paths, context effects, and summary."""
+    c1 = _commit("e" * 40, paths=("src/atl/alpha/svc.py", "src/atl/beta/io.py"))
+    snap = RepoSnapshot(
+        rev="e" * 40,
+        commit_sha="e" * 40,
+        modules=(
+            ModuleSnapshot(
+                module="atl.alpha.svc",
+                path="src/atl/alpha/svc.py",
+                context="alpha",
+                layer="application",
+                loc=12,
+                functions=(
+                    FunctionInfo(
+                        name="handle",
+                        qualified_name="handle",
+                        signature="() -> str",
+                        calls=("load_data",),
+                        lineno=1,
+                        end_lineno=3,
+                    ),
+                    FunctionInfo(
+                        name="compute",
+                        qualified_name="compute",
+                        signature="(x: int) -> int",
+                        lineno=5,
+                        end_lineno=6,
+                    ),
+                ),
+            ),
+            ModuleSnapshot(
+                module="atl.beta.io",
+                path="src/atl/beta/io.py",
+                context="beta",
+                layer="infrastructure",
+                loc=10,
+                functions=(
+                    FunctionInfo(
+                        name="load_data",
+                        qualified_name="load_data",
+                        signature="() -> str",
+                        lineno=1,
+                        end_lineno=3,
+                    ),
+                ),
+            ),
+        ),
+    )
+    sources: dict[tuple[str, str], str] = {
+        (
+            "e" * 40,
+            "src/atl/alpha/svc.py",
+        ): (
+            "def handle():\n    return load_data()\n\n\n@pure\ndef compute(x):\n    return x * 2\n"
+        ),
+        (
+            "e" * 40,
+            "src/atl/beta/io.py",
+        ): (
+            "import requests\n\n"
+            "def load_data():\n"
+            "    return requests.get('https://example.test').text\n"
+        ),
+    }
+
+    payload = build_atlas_payload(
+        [c1],
+        [snap],
+        [[]],
+        repo_name="ATL",
+        root_pkg="atl",
+        source_lookup=lambda rev, path: sources.get((rev, path)),
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    commit_entry = payload["commits"][0]
+    summary = commit_entry["effects_summary"]
+    assert summary["table_version"] == "1.0.0"
+    assert summary["analyzed_modules"] == 2
+    assert summary["total_modules"] == 2
+    assert summary["analyzed_functions"] == 3
+    assert summary["total_functions"] == 3
+    assert summary["by_category"]["network"] == 1
+
+    mods = {m["module_name"]: m for m in commit_entry["modules"]}
+    alpha_mod = mods["atl.alpha.svc"]
+    beta_mod = mods["atl.beta.io"]
+
+    assert alpha_mod["effects"]["table_version"] == "1.0.0"
+    assert alpha_mod["effects"]["analyzed"] is True
+    assert beta_mod["effects"]["category_counts"]["network"] == 1
+
+    alpha_fns = {fn["name"]: fn for fn in alpha_mod["functions"]}
+    assert alpha_fns["handle"]["purity_state"] == "no_known_effect_collected"
+    assert alpha_fns["handle"]["effects"] == []
+    assert len(alpha_fns["handle"]["boundary_paths"]) == 1
+    assert alpha_fns["handle"]["boundary_paths"][0]["target"] == "fn:atl.beta.io.load_data"
+    assert alpha_fns["compute"]["purity_state"] == "declared_pure"
+
+    beta_fns = {fn["name"]: fn for fn in beta_mod["functions"]}
+    assert beta_fns["load_data"]["purity_state"] == "has_known_effects"
+    assert beta_fns["load_data"]["effects"][0]["category"] == "network"
+
+    ctxs = {c["name"]: c for c in commit_entry["contexts"]}
+    assert ctxs["alpha"]["effects"]["analyzed_modules"] == 1
+    assert ctxs["alpha"]["effects"]["analyzed_functions"] == 2
+    assert ctxs["beta"]["effects"]["analyzed_modules"] == 1
+    assert ctxs["beta"]["effects"]["analyzed_functions"] == 1
+    assert ctxs["beta"]["effects"]["category_counts"]["network"] == 1
+
+
+def test_build_atlas_payload_wave21b_config_map_and_module_roles() -> None:
+    """Attaches config_map with redacted secrets, versioned pyproject sections, and module roles."""
+    import json
+
+    canary = "sk-live-secret-12345"
+    c1 = _commit("f" * 40, paths=("src/atl/config.py", "src/atl/svc.py", "pyproject.toml"))
+    snap = RepoSnapshot(
+        rev="f" * 40,
+        commit_sha="f" * 40,
+        modules=(
+            ModuleSnapshot(
+                module="atl.config",
+                path="src/atl/config.py",
+                context="config",
+                layer="domain",
+                loc=8,
+            ),
+            ModuleSnapshot(
+                module="atl.svc",
+                path="src/atl/svc.py",
+                context="svc",
+                layer="application",
+                loc=6,
+            ),
+        ),
+    )
+    sources: dict[tuple[str, str], str] = {
+        ("f" * 40, "src/atl/config.py"): (
+            "from pydantic_settings import BaseSettings\n\n"
+            "class AtlasSettings(BaseSettings):\n"
+            '    host: str = "localhost"\n'
+            f'    api_token: str = "{canary}"\n'
+        ),
+        ("f" * 40, "src/atl/svc.py"): (
+            "from atl.config import AtlasSettings\n\n"
+            "def call_api(settings: AtlasSettings) -> str:\n"
+            "    return settings.api_token\n"
+        ),
+        ("f" * 40, "pyproject.toml"): (
+            "[tool.ruff]\nline-length = 100\n[tool.mypy]\nstrict = true\n"
+        ),
+    }
+
+    payload = build_atlas_payload(
+        [c1],
+        [snap],
+        [[]],
+        repo_name="ATL",
+        root_pkg="atl",
+        source_lookup=lambda rev, path: sources.get((rev, path)),
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    commit_entry = payload["commits"][0]
+    cmap = commit_entry["config_map"]
+    assert canary not in json.dumps(cmap)
+    sanitized_commit = {
+        **commit_entry,
+        "modules": [
+            {k: v for k, v in mod.items() if k != "source_preview"}
+            for mod in commit_entry["modules"]
+        ],
+    }
+    assert canary not in json.dumps(sanitized_commit)
+    assert cmap["summary"]["total_entries"] == 2
+    assert cmap["summary"]["secret_ref_count"] == 1
+    assert cmap["summary"]["unresolved_dynamic_count"] == 0
+    assert cmap["versioned_config_files"] == [
+        {"path": "pyproject.toml", "format": "toml", "sections": ["tool.mypy", "tool.ruff"]}
+    ]
+    assert cmap["security_notice"] == (
+        "Logical names and code locations only; zero secret values or unversioned "
+        ".env files are ever collected."
+    )
+    assert cmap["secret_references"][0]["default_value"] == "[REDACTED_SECRET_DEFAULT]"
+
+    mods = {m["module_name"]: m for m in commit_entry["modules"]}
+    assert mods["atl.config"]["config_role"] == "definition"
+    assert "api_token" in mods["atl.config"]["config_refs"]
+    assert mods["atl.svc"]["config_role"] == "secret_reader"
+    assert "api_token" in mods["atl.svc"]["config_refs"]

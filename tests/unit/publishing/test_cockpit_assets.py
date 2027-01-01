@@ -3249,3 +3249,406 @@ def test_wave20b_css_selectors() -> None:
     )
     for sel in required_selectors:
         assert sel in css, f"Missing required Wave 20b CSS selector: {sel}"
+
+
+def test_wave21a_template_effects_lens_and_investigate_modes() -> None:
+    """Confirm Wave 21a template hooks for Effects lens, #inv-pane-effects, and #inv-pane-config."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    assert '<option value="effects">Effects &amp; Purity</option>' in html
+    assert 'data-mode="effects"' in html
+    assert 'data-mode="config"' in html
+
+    required_ids = (
+        'id="inv-pane-effects"',
+        'id="inv-pane-config"',
+        'id="effects-table-version-badge"',
+        'id="effects-repo-summary"',
+        'id="effects-context-summary"',
+        'id="effects-kind-filter"',
+        'id="effects-category-filter"',
+        'id="effects-purity-filter"',
+        'id="effects-search-input"',
+        'id="effects-table"',
+        'id="effects-tbody"',
+    )
+    for token in required_ids:
+        assert token in html, f"Missing required Wave 21a template hook: {token}"
+
+
+def test_wave21a_js_contracts_and_zero_innerhtml() -> None:
+    """Verify Wave 21a JS tokens, honest purity labels, table version, and zero innerHTML."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "const EFFECT_CATEGORY_META =",
+        "const PURITY_STATE_META =",
+        "function getEffectsTableVersion(",
+        "function classifyEntityEffectsVisual(",
+        "function renderEffectsInspectorSection(",
+        "function collectEffectsExplorerRows(",
+        "function renderEffectsPane(",
+        "Effects Table v",
+        "No known effect collected",
+        "Declared Pure",
+        "Unknown dynamic effect",
+        "Purity conflict",
+        "Boundary Call Paths",
+        "📖",
+        "✎",
+        "🌐",
+        "⚙",
+        "⏱",
+        "🎲",
+        "🔧",
+        "🖥",
+        "🗄",
+        "📨",
+        "inv-pane-${id}",
+        '"effects", "config"',
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 21a JS token: {token}"
+
+    assert "innerHTML" not in js
+
+
+def test_wave21a_js_classify_entity_effects_visual_unit() -> None:
+    """Execute `classifyEntityEffectsVisual` via Node.js verifying non-color & honest purity."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    cat_meta = re.search(
+        r"const EFFECT_CATEGORY_META = \{.*?\n  \};",
+        js,
+        re.DOTALL,
+    )
+    pur_meta = re.search(
+        r"const PURITY_STATE_META = \{.*?\n  \};",
+        js,
+        re.DOTALL,
+    )
+    ver_fn = re.search(
+        r"function getEffectsTableVersion\(commit\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    cls_fn = re.search(
+        r"function classifyEntityEffectsVisual\(entity, kind\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert cat_meta is not None, "EFFECT_CATEGORY_META not found in atlas.js"
+    assert pur_meta is not None, "PURITY_STATE_META not found in atlas.js"
+    assert ver_fn is not None, "getEffectsTableVersion not found in atlas.js"
+    assert cls_fn is not None, "classifyEntityEffectsVisual not found in atlas.js"
+
+    script = (
+        cat_meta.group(0)
+        + "\n"
+        + pur_meta.group(0)
+        + "\n"
+        + ver_fn.group(0)
+        + "\n"
+        + cls_fn.group(0)
+        + """
+const assert = require("assert");
+
+// Declared pure -> solid emerald, checkmark icon.
+const dp = classifyEntityEffectsVisual({ purity_state: "declared_pure", effects: [] }, "function");
+assert.strictEqual(dp.state, "declared_pure");
+assert.strictEqual(dp.icon, "✓");
+assert.strictEqual(dp.label, "Declared Pure");
+assert.strictEqual(dp.borderStyle, "solid");
+
+// No known effect collected -> neutral slate, NEVER labeled bare "Pure".
+const nk = classifyEntityEffectsVisual(
+  { purity_state: "no_known_effect_collected", effects: [] },
+  "function"
+);
+assert.strictEqual(nk.state, "no_known_effect_collected");
+assert.strictEqual(nk.icon, "○");
+assert.strictEqual(nk.label, "No known effect collected");
+assert.notStrictEqual(nk.label, "Pure");
+assert.notStrictEqual(nk.shortLabel, "Pure");
+
+// Missing effects metadata defaults honestly to no_known_effect_collected.
+const missing = classifyEntityEffectsVisual({}, "function");
+assert.strictEqual(missing.state, "no_known_effect_collected");
+assert.notStrictEqual(missing.label, "Pure");
+
+// Unknown dynamic effect -> dashed violet.
+const ud = classifyEntityEffectsVisual({
+  purity_state: "unknown_dynamic_effect",
+  unknown_calls: [{ api: "eval", line: 10 }],
+}, "function");
+assert.strictEqual(ud.state, "unknown_dynamic_effect");
+assert.strictEqual(ud.icon, "?");
+assert.strictEqual(ud.borderStyle, "dashed");
+assert.strictEqual(ud.hasUnknown, true);
+
+// Purity conflict -> crimson thick border.
+const cf = classifyEntityEffectsVisual({
+  purity_state: "declared_pure_conflict",
+  effects: [{ api: "requests.get", category: "network", line: 42 }],
+}, "function");
+assert.strictEqual(cf.state, "declared_pure_conflict");
+assert.strictEqual(cf.icon, "⚠");
+assert.strictEqual(cf.label, "Purity conflict");
+assert.ok(cf.borderWidth >= 3);
+assert.ok(cf.categories.includes("network"));
+assert.ok(cf.categoryIconsText.includes("🌐"));
+
+// Module rollup picks up categories and conflict priority.
+const modVis = classifyEntityEffectsVisual({
+  effects: {
+    table_version: "1.0.0",
+    category_counts: { read: 2, db: 1 },
+    purity_summary: {
+      declared_pure: 1,
+      no_known_effect_collected: 3,
+      has_known_effects: 1,
+      unknown_dynamic_effect: 0,
+      declared_pure_conflict: 1,
+    },
+  },
+}, "module");
+assert.strictEqual(modVis.state, "declared_pure_conflict");
+assert.strictEqual(modVis.tableVersion, "1.0.0");
+assert.ok(modVis.categories.includes("read"));
+assert.ok(modVis.categories.includes("db"));
+assert.ok(modVis.categoryIconsText.includes("📖"));
+assert.ok(modVis.categoryIconsText.includes("🗄"));
+
+// Context rollup picks up has_known_effects and categories.
+const ctxVis = classifyEntityEffectsVisual({
+  effects: {
+    table_version: "1.0.0",
+    analyzed_modules: 2,
+    total_modules: 2,
+    analyzed_functions: 5,
+    total_functions: 5,
+    category_counts: { queue: 1, env: 2 },
+    purity_counts: { has_known_effects: 2, no_known_effect_collected: 3 },
+  },
+}, "context");
+assert.strictEqual(ctxVis.state, "has_known_effects");
+assert.ok(ctxVis.categoryIconsText.includes("📨"));
+assert.ok(ctxVis.categoryIconsText.includes("🔧"));
+
+// Table version fallback.
+assert.strictEqual(getEffectsTableVersion({}), "1.0.0");
+assert.strictEqual(
+  getEffectsTableVersion({ effects_summary: { table_version: "1.2.3" } }),
+  "1.2.3"
+);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave21a_css_selectors() -> None:
+    """Verify Wave 21a CSS selectors for Effects lens, purity badges, and explorer."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".effects-version-badge",
+        ".effects-summary-strip",
+        ".effects-context-grid",
+        ".effects-filters",
+        ".effects-ev-row",
+        ".effects-boundary-path",
+        ".purity-badge",
+        ".purity-declared-pure",
+        ".purity-no-known-effect",
+        ".purity-has-known-effects",
+        ".purity-unknown-dynamic",
+        ".purity-conflict",
+        ".effects-cat-chip",
+        ".config-placeholder-card",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 21a CSS selector: {sel}"
+
+
+def test_wave21b_template_config_lens_and_inv_pane_config() -> None:
+    """Confirm Wave 21b template hooks for Configuration lens and #inv-pane-config."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    assert '<option value="config">Configuration</option>' in html
+    assert "Checkpoint 21b" not in html
+    assert (
+        "Secret References show logical names and code locations only. "
+        "No secret values or local .env files are ever collected."
+    ) in html
+
+    required_ids = (
+        'id="config-security-banner"',
+        'id="config-summary-pills"',
+        'id="config-filter-select"',
+        'id="config-search-input"',
+        'id="config-table"',
+        'id="config-tbody"',
+        'id="config-dynamic-section"',
+        'id="config-dynamic-tbody"',
+        'id="config-versioned-files-list"',
+    )
+    for token in required_ids:
+        assert token in html, f"Missing required Wave 21b template hook: {token}"
+
+    filter_values = (
+        'value="all"',
+        'value="required"',
+        'value="doc_gaps"',
+        'value="secret_only"',
+    )
+    for fv in filter_values:
+        assert fv in html, f"Missing required Wave 21b filter option: {fv}"
+
+
+def test_wave21b_js_contracts_and_zero_innerhtml() -> None:
+    """Verify Wave 21b JS tokens, security notices, non-color labels, and zero innerHTML."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "const CONFIG_ROLE_META =",
+        "function classifyEntityConfigVisual(",
+        "function collectConfigMapSummary(",
+        "function renderConfigInspectorSection(",
+        "function renderConfigPane(",
+        "Which modules define or read configuration and secret references?",
+        "No default declared",
+        "Doc gap",
+        "Secret Ref",
+        "0 dynamic configuration lookups detected",
+        "Config Definition",
+        "Secret Reference",
+        "Config Reader",
+        "Value Receiver",
+        "No direct config read",
+        'new Set(["architecture", "diff", "hotspots", "quality", "adr", "effects", "config"])',
+        'else if (next === "config") renderConfigPane();',
+        "[REDACTED_SECRET_DEFAULT]",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 21b JS token: {token}"
+
+    assert "innerHTML" not in js
+
+
+def test_wave21b_js_classify_entity_config_visual_unit() -> None:
+    """Execute `classifyEntityConfigVisual` via Node.js verifying roles and labels."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    role_meta = re.search(
+        r"const CONFIG_ROLE_META = \{.*?\n  \};",
+        js,
+        re.DOTALL,
+    )
+    cls_fn = re.search(
+        r"function classifyEntityConfigVisual\(entity, kind, commit\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert role_meta is not None, "CONFIG_ROLE_META not found in atlas.js"
+    assert cls_fn is not None, "classifyEntityConfigVisual not found in atlas.js"
+
+    script = (
+        role_meta.group(0)
+        + "\n"
+        + cls_fn.group(0)
+        + """
+const assert = require("assert");
+
+const defVis = classifyEntityConfigVisual(
+  { config_role: "definition", config_refs: ["API_URL"] },
+  "module",
+  null
+);
+assert.strictEqual(defVis.role, "definition");
+assert.strictEqual(defVis.icon, "⚙");
+assert.strictEqual(defVis.label, "Config Definition");
+assert.strictEqual(defVis.refCount, 1);
+
+const secVis = classifyEntityConfigVisual(
+  { config_role: "secret_reader", config_refs: ["API_TOKEN"] },
+  "module",
+  null
+);
+assert.strictEqual(secVis.role, "secret_reader");
+assert.strictEqual(secVis.icon, "🔑");
+assert.strictEqual(secVis.label, "Secret Reference");
+assert.ok(secVis.borderWidth >= 2.2);
+
+const readVis = classifyEntityConfigVisual({ config_role: "reader" }, "module", null);
+assert.strictEqual(readVis.role, "reader");
+assert.strictEqual(readVis.icon, "📥");
+assert.strictEqual(readVis.label, "Config Reader");
+
+const recvVis = classifyEntityConfigVisual({ config_role: "receiver" }, "module", null);
+assert.strictEqual(recvVis.role, "receiver");
+assert.strictEqual(recvVis.icon, "↗");
+assert.strictEqual(recvVis.label, "Value Receiver");
+
+const noneVis = classifyEntityConfigVisual({}, "module", null);
+assert.strictEqual(noneVis.role, "none");
+assert.strictEqual(noneVis.icon, "·");
+assert.strictEqual(noneVis.label, "No direct config read");
+
+const ctxVis = classifyEntityConfigVisual(
+  { id: "auth" },
+  "context",
+  {
+    modules: [
+      { id: "auth.a", context: "auth", config_role: "reader", config_refs: ["TIMEOUT"] },
+      { id: "auth.b", context: "auth", config_role: "secret_reader", config_refs: ["API_KEY"] },
+    ],
+  }
+);
+assert.strictEqual(ctxVis.role, "secret_reader");
+assert.strictEqual(ctxVis.icon, "🔑");
+assert.strictEqual(ctxVis.refCount, 2);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave21b_css_selectors() -> None:
+    """Verify Wave 21b CSS selectors for Configuration lens, badges, and explorer."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".config-security-banner",
+        ".config-summary-pills",
+        ".config-filters",
+        ".config-table-wrap",
+        ".config-role-badge",
+        ".config-role-definition",
+        ".config-role-secret-reader",
+        ".config-role-reader",
+        ".config-role-receiver",
+        ".config-role-none",
+        ".config-secret-pill",
+        ".config-doc-gap-pill",
+        ".config-versioned-list",
+        ".config-dynamic-wrap",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 21b CSS selector: {sel}"
