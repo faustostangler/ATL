@@ -76,6 +76,7 @@
           </select>
           <button type="button" class="btn btn-sm" id="btn-return-latest" title="Jump to latest commit on active branch" aria-label="Jump to latest commit on active branch">Latest</button>
           <button type="button" class="btn btn-icon btn-sm" id="btn-next-commit" aria-label="Next commit">→</button>
+          <button type="button" class="btn btn-sm" id="btn-commits-list" title="Jump to Commits &amp; Authorship list">Commits</button>
 
           <div class="slider-track-wrap">
             <label for="time-slider" class="visually-hidden">Commit snapshot</label>
@@ -112,6 +113,10 @@
 
     <!-- Projection Tabs + Axis L (Analytical Lens) -->
     <nav class="axis-bar" aria-label="Projection and lens controls">
+      <div class="nav-history-controls" role="group" aria-label="Navigation history">
+        <button type="button" class="btn btn-icon btn-sm" id="btn-nav-back" disabled title="Navigate back (Alt+←)" aria-label="Navigate back">←</button>
+        <button type="button" class="btn btn-icon btn-sm" id="btn-nav-fwd" disabled title="Navigate forward (Alt+→)" aria-label="Navigate forward">→</button>
+      </div>
       <div class="tablist" role="tablist" aria-label="Atlas projections">
         <button type="button" role="tab" id="tab-graph" aria-selected="true" tabindex="0" data-panel="panel-graph">Blueprint Graph</button>
         <button type="button" role="tab" id="tab-treemap" aria-selected="false" tabindex="-1" data-panel="panel-treemap">Treemap</button>
@@ -139,13 +144,35 @@
           <span id="include-generated-label">Include assets/generated</span>
         </label>
 
-        <button type="button" class="btn btn-sm btn-search" id="btn-open-search" aria-label="Search atlas symbols">
+        <button type="button" class="btn btn-sm" id="btn-open-search" aria-label="Search atlas symbols">
           <span>Search</span>
           <kbd class="kbd">Ctrl+K</kbd>
         </button>
 
+        <div class="saved-views-wrap">
+          <button type="button" class="btn btn-sm" id="btn-saved-views" aria-haspopup="menu" aria-expanded="false" aria-controls="saved-views-popover" title="Save or restore named Atlas views">
+            Views ▾
+          </button>
+          <div id="saved-views-popover" class="saved-views-popover" popover="auto" role="region" aria-labelledby="saved-views-title">
+            <div class="saved-views-header">
+              <strong id="saved-views-title" class="saved-views-title">Saved Views</strong>
+              <button type="button" class="btn btn-sm" id="btn-copy-share-link" title="Copy full URL including hash state">Copy shareable link</button>
+            </div>
+            <div class="saved-views-save-row">
+              <label for="saved-view-name-input" class="visually-hidden">Saved view name</label>
+              <input type="text" id="saved-view-name-input" class="text-input" placeholder="Name current view..." autocomplete="off">
+              <button type="button" class="btn btn-sm btn-active" id="btn-save-current-view">Save</button>
+            </div>
+            <div id="saved-views-list" class="saved-views-list" aria-label="Saved Atlas views"></div>
+          </div>
+        </div>
+
         <button type="button" class="btn btn-sm" id="btn-open-glossary" title="Open Atlas metrics and terms glossary">
           Glossary
+        </button>
+
+        <button type="button" class="btn btn-sm btn-icon" id="btn-open-help" title="Keyboard shortcuts, Editor URI &amp; Help (?)" aria-label="Open Help dialog">
+          ?
         </button>
 
         <button type="button" class="btn btn-sm" id="btn-toggle-inspector" aria-expanded="true" aria-controls="inspector">
@@ -179,6 +206,10 @@
           <progress id="staged-banner-progress" class="stage-progress-bar" max="100" value="0" aria-label="Rebuild progress"></progress>
           <span class="pill pill-slate staged-banner-elapsed" id="staged-banner-elapsed">0.0s</span>
           <button type="button" class="btn btn-sm" id="btn-cancel-banner">Cancel</button>
+        </div>
+        <div id="url-restore-notice" class="url-restore-notice" role="status" aria-live="polite" hidden>
+          <span id="url-restore-notice-text" class="url-restore-notice-text"></span>
+          <button type="button" class="btn btn-sm" id="btn-dismiss-url-notice" aria-label="Dismiss URL restore notice">Dismiss</button>
         </div>
         <div id="lens-notice-banner" class="lens-notice-banner" role="status" hidden></div>
         <div id="universal-legend-bar" class="universal-legend-bar" aria-label="Color and symbol legend"></div>
@@ -217,6 +248,7 @@
               </div>
               <span class="pill pill-slate scope-status-pill" id="scope-status-pill">Scope: All · Z0</span>
               <button type="button" class="pill pill-rose pill-btn cycle-status-pill" id="cycle-status-pill" hidden title="Inspect detected dependency cycles"></button>
+              <button type="button" class="pill pill-slate pill-btn rules-status-pill" id="rules-status-pill" title="Inspect architecture rules evaluation">No rules declared</button>
 
               <div class="z1-controls" id="z1-controls" hidden aria-label="Z1 context grouping controls">
                 <select id="z1-dep-filter" class="select-input" aria-label="Dependency edge filter">
@@ -307,13 +339,33 @@
               </select>
               <input type="search" id="dsm-search" class="text-input dsm-search-input" placeholder="Highlight row/col..." aria-label="Highlight DSM rows and columns">
               <label class="checkbox-label"><input type="checkbox" id="chk-dsm-cycles-only"> Cycles only</label>
+              <label class="checkbox-label"><input type="checkbox" id="chk-dsm-violations-only"> Violations only</label>
               <span id="dsm-cycle-pill" class="pill pill-slate">0 cycles</span>
+              <button type="button" class="pill pill-slate pill-btn rules-status-pill" id="dsm-rules-status-pill" title="Inspect architecture rules evaluation">No rules declared</button>
               <span class="subbar-note" id="dsm-info">Row imports Column · Click cell to inspect imports</span>
             </div>
 
             <div class="scroll-frame blueprint-bg" id="dsm-frame">
               <svg id="dsm-svg" class="atlas-svg dsm-svg" role="img" aria-label="Dependency structure matrix"></svg>
             </div>
+            <details class="a11y-table-fallback" id="dsm-a11y-details">
+              <summary>View DSM Matrix as accessible data table</summary>
+              <div class="table-wrap">
+                <table id="dsm-a11y-table" class="data-table">
+                  <caption class="visually-hidden">Dependency structure matrix edges</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Source</th>
+                      <th scope="col">Target</th>
+                      <th scope="col">Imports</th>
+                      <th scope="col">Cycle</th>
+                      <th scope="col">Rule State</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </details>
           </div>
         </section>
 
@@ -361,6 +413,25 @@
                   </div>
                 </div>
                 <svg id="evolution-svg" class="chart-svg" role="img" aria-label="Repository evolution chart"></svg>
+                <details class="a11y-table-fallback" id="evolution-a11y-details">
+                  <summary>View Evolution Chart as accessible data table</summary>
+                  <div class="table-wrap">
+                    <table id="evolution-a11y-table" class="data-table">
+                      <caption class="visually-hidden">Evolution metrics across commits</caption>
+                      <thead>
+                        <tr>
+                          <th scope="col">#</th>
+                          <th scope="col">SHA</th>
+                          <th scope="col">Subject</th>
+                          <th scope="col">Symbols</th>
+                          <th scope="col">Tests</th>
+                          <th scope="col">LOC</th>
+                        </tr>
+                      </thead>
+                      <tbody></tbody>
+                    </table>
+                  </div>
+                </details>
               </section>
 
               <section class="card analytics-card hotspot-card" aria-labelledby="hotspot-heading">
@@ -398,6 +469,25 @@
                   </div>
                   <div id="hotspot-candidates" class="hotspot-candidates" aria-label="Ranked hotspot and dormancy candidates"></div>
                 </div>
+                <details class="a11y-table-fallback" id="hotspot-a11y-details">
+                  <summary>View Hotspot Map as accessible data table</summary>
+                  <div class="table-wrap">
+                    <table id="hotspot-a11y-table" class="data-table">
+                      <caption class="visually-hidden">Module hotspot and operational dormancy metrics</caption>
+                      <thead>
+                        <tr>
+                          <th scope="col">Module</th>
+                          <th scope="col">Category</th>
+                          <th scope="col">Recent Churn</th>
+                          <th scope="col">Max CC</th>
+                          <th scope="col">LOC</th>
+                          <th scope="col">Dependents</th>
+                        </tr>
+                      </thead>
+                      <tbody></tbody>
+                    </table>
+                  </div>
+                </details>
               </section>
             </div>
 
@@ -439,6 +529,22 @@
               <div id="lineage-pagination" class="lineage-pagination" hidden>
                 <button type="button" class="btn btn-sm" id="btn-lineage-show-more">Show more</button>
               </div>
+            </section>
+
+            <section class="card commits-card" id="commits-panel" aria-labelledby="commits-heading">
+              <div class="card-header">
+                <h2 id="commits-heading" class="card-title">Commits &amp; Authorship</h2>
+                <div class="commits-controls">
+                  <span class="pill pill-slate" id="commits-result-count">0 commits</span>
+                  <label for="commits-filter" class="visually-hidden">Filter commits</label>
+                  <input type="search" id="commits-filter" class="text-input" placeholder="Filter author, SHA, subject, wave/ADR, file...">
+                  <label for="commits-author-filter" class="visually-hidden">Filter commits by author</label>
+                  <select id="commits-author-filter" class="select-input" aria-label="Filter commits by author">
+                    <option value="all">All authors</option>
+                  </select>
+                </div>
+              </div>
+              <div id="commits-list" class="commits-list" aria-label="Repository commit history"></div>
             </section>
           </div>
         </section>
@@ -582,6 +688,77 @@
         <dt>Snapshot Symbols vs Lineage Entries</dt>
         <dd>Snapshot symbols count active callables/types in the selected commit; lineage entries track all symbols including fields and constants across repository history.</dd>
       </dl>
+    </div>
+  </dialog>
+
+  <!-- Native Modal Dialog for Help, Keyboard Shortcuts & Editor URI Configuration -->
+  <dialog id="help-dialog" class="search-dialog help-dialog" closedby="any" aria-labelledby="help-dialog-title">
+    <div class="search-dialog-shell">
+      <div class="search-dialog-header">
+        <h1 id="help-dialog-title" class="search-dialog-title">Code Atlas Help &amp; Shortcuts</h1>
+        <form method="dialog">
+          <button type="submit" class="btn btn-sm" aria-label="Close help dialog">Esc</button>
+        </form>
+      </div>
+
+      <section class="help-section" aria-labelledby="help-shortcuts-heading">
+        <h2 id="help-shortcuts-heading" class="help-section-title">Keyboard Shortcuts</h2>
+        <div class="table-wrap">
+          <table class="data-table shortcuts-table">
+            <thead>
+              <tr>
+                <th scope="col">Shortcut</th>
+                <th scope="col">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><kbd class="kbd">Ctrl/Cmd+K</kbd> or <kbd class="kbd">/</kbd></td><td>Open Quick Search</td></tr>
+              <tr><td><kbd class="kbd">?</kbd></td><td>Open this Help dialog</td></tr>
+              <tr><td><kbd class="kbd">Alt+←</kbd> / <kbd class="kbd">Alt+→</kbd></td><td>Navigate Back / Forward in view history</td></tr>
+              <tr><td><kbd class="kbd">←</kbd> / <kbd class="kbd">→</kbd></td><td>Step to previous / next commit</td></tr>
+              <tr><td><kbd class="kbd">Space</kbd></td><td>Play / pause timeline evolution</td></tr>
+              <tr><td><kbd class="kbd">1</kbd>–<kbd class="kbd">5</kbd></td><td>Switch projection tabs (Blueprint, Treemap, DSM, Tree, Analytics)</td></tr>
+              <tr><td><kbd class="kbd">0</kbd>–<kbd class="kbd">3</kbd></td><td>Set Blueprint semantic zoom level (Z0–Z3)</td></tr>
+              <tr><td><kbd class="kbd">Esc</kbd></td><td>Close active dialog or popover</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="help-section editor-uri-config" aria-labelledby="help-editor-uri-heading">
+        <h2 id="help-editor-uri-heading" class="help-section-title">Editor URI Configuration</h2>
+        <p class="help-copy">Configure the URI template used by &ldquo;Open in Editor&rdquo; links. Only allowlisted editor schemes (<code>vscode://</code>, <code>vscode-insiders://</code>, <code>cursor://</code>, <code>windsurf://</code>, <code>zed://</code>, <code>pycharm://</code>, <code>idea://</code>) are accepted; zero shell commands are executed.</p>
+        <div class="editor-uri-row">
+          <label for="editor-uri-preset" class="inline-label">Preset</label>
+          <select id="editor-uri-preset" class="select-input" aria-label="Editor URI preset">
+            <option value="vscode://file/{path}:{line}">VS Code</option>
+            <option value="cursor://file/{path}:{line}">Cursor</option>
+            <option value="pycharm://open?file={path}&amp;line={line}">PyCharm</option>
+            <option value="zed://file/{path}:{line}">Zed</option>
+            <option value="windsurf://file/{path}:{line}">Windsurf</option>
+            <option value="custom">Custom</option>
+          </select>
+        </div>
+        <div class="editor-uri-row">
+          <label for="editor-uri-custom" class="inline-label">Template</label>
+          <input type="text" id="editor-uri-custom" class="search-input mono" placeholder="vscode://file/{path}:{line}" autocomplete="off" aria-label="Custom editor URI template">
+        </div>
+        <p id="editor-uri-status" class="editor-uri-status" role="status" aria-live="polite"></p>
+      </section>
+
+      <section class="help-section" aria-labelledby="help-concepts-heading">
+        <h2 id="help-concepts-heading" class="help-section-title">Core Concepts</h2>
+        <dl class="glossary-list help-concepts-list">
+          <dt>Projection</dt>
+          <dd>Visual view of the snapshot: Blueprint Graph, Treemap, DSM Matrix, Forest-to-Leaf Tree, or Analytics &amp; Lineage.</dd>
+          <dt>Lens</dt>
+          <dd>Analytical overlay applied to the projection: Architecture, Diff, Hotspots, Quality, or ADR / SPEC.</dd>
+          <dt>Scope</dt>
+          <dd>Active context, module, or class filter shown in the breadcrumb bar.</dd>
+          <dt>Z-level</dt>
+          <dd>Semantic zoom depth in Blueprint Graph: Z0 Contexts, Z1 Modules, Z2 Classes, Z3 Call Graph.</dd>
+        </dl>
+      </section>
     </div>
   </dialog>
 
