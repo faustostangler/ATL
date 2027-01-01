@@ -10,7 +10,7 @@
   --border-strong: #94a3b8;
   --text-primary: #0f172a;
   --text-secondary: #334155;
-  --text-muted: #64748b;
+  --text-muted: #475569;
 
   /* Semantic Pastel Palette */
   --hero-fill: #1e293b;
@@ -90,8 +90,15 @@ body {
 }
 
 :where(button, input, select, a, [tabindex="0"]):focus-visible {
-  outline: 2px solid var(--blue-stroke);
+  outline: 2.5px solid #1d4ed8;
   outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  :where(button, input, select, a, [tabindex="0"]):focus-visible {
+    outline: 2.5px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 
 /* Application Shell */
@@ -100,6 +107,7 @@ body {
   flex-direction: column;
   height: 100vh;
   overflow: hidden;
+  overflow-x: hidden;
 }
 
 /* Top Bar (Axis T) */
@@ -207,6 +215,15 @@ body {
   background: var(--rose-fill);
   color: var(--rose-text);
   border-color: var(--rose-stroke);
+}
+
+.snapshot-age-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .branch-select {
@@ -352,7 +369,8 @@ input[type="range"].time-slider:focus-visible {
 }
 
 .btn-sm {
-  min-block-size: 24px;
+  min-block-size: 26px;
+  min-inline-size: 26px;
   padding: 2px 8px;
   font-size: 11px;
 }
@@ -368,6 +386,28 @@ input[type="range"].time-slider:focus-visible {
   background: var(--hero-fill);
   color: var(--hero-text);
   border-color: var(--hero-stroke);
+}
+
+.btn[aria-pressed="true"]:hover:not(:disabled),
+.btn-active:hover:not(:disabled) {
+  background: #0f172a;
+  color: #ffffff;
+  border-color: #0f172a;
+}
+
+.btn-blast-active,
+[data-blast-toggle="true"][aria-pressed="true"] {
+  background: #1d4ed8;
+  color: #ffffff;
+  border: 2px solid #0f172a;
+  font-weight: 700;
+}
+
+.btn-blast-active:hover:not(:disabled),
+[data-blast-toggle="true"][aria-pressed="true"]:hover:not(:disabled) {
+  background: #1e40af;
+  color: #ffffff;
+  border-color: #0f172a;
 }
 
 .btn-search {
@@ -400,7 +440,7 @@ input[type="range"].time-slider:focus-visible {
   font-family: inherit;
   font-size: 11.5px;
   font-weight: 500;
-  min-block-size: 24px;
+  min-block-size: 26px;
   padding: 2px 9px;
   cursor: pointer;
   white-space: nowrap;
@@ -421,7 +461,7 @@ input[type="range"].time-slider:focus-visible {
 
 .select-input,
 .text-input {
-  min-block-size: 24px;
+  min-block-size: 26px;
   padding: 2px 8px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
@@ -545,9 +585,11 @@ input[type="range"].time-slider:focus-visible {
 /* Axis Bar (Tabs + Lens) */
 .axis-bar {
   display: flex;
+  flex-wrap: wrap;
+  row-gap: 0;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
   padding: 0 14px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border-subtle);
@@ -559,6 +601,9 @@ input[type="range"].time-slider:focus-visible {
   display: flex;
   align-items: stretch;
   gap: 2px;
+  flex: 1 0 auto;
+  min-width: 0;
+  max-width: 100%;
   overflow-x: auto;
   scrollbar-width: thin;
 }
@@ -596,9 +641,61 @@ input[type="range"].time-slider:focus-visible {
 .lens-controls {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 4px 0;
+  flex: 0 1 auto;
+  margin-left: auto;
+  max-width: 100%;
+}
+
+#adr-select {
+  max-width: 240px;
+}
+
+.lens-notice-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 14px;
+  font-size: 12px;
+  font-weight: 500;
+  border-bottom: 1px solid var(--border-subtle);
   flex-shrink: 0;
+}
+
+.lens-notice-banner.is-warning {
+  background: var(--amber-fill);
+  color: var(--amber-text);
+  border-bottom-color: var(--amber-stroke);
+}
+
+.lens-notice-banner.is-info {
+  background: var(--blue-fill);
+  color: var(--blue-text);
+  border-bottom-color: var(--blue-stroke);
+}
+
+.hotspot-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 220px;
+  padding: 24px 20px;
+  text-align: center;
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+}
+
+.hotspot-empty-msg {
+  max-width: 440px;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 
 /* Workspace Layout */
@@ -660,12 +757,13 @@ input[type="range"].time-slider:focus-visible {
 .crumb-btn {
   border: 0;
   background: transparent;
-  padding: 2px 6px;
+  min-block-size: 24px;
+  padding: 3px 7px;
   border-radius: 4px;
   font-family: inherit;
   font-size: 12px;
   font-weight: 600;
-  color: var(--blue-stroke);
+  color: #1d4ed8;
   cursor: pointer;
 }
 
@@ -825,8 +923,10 @@ input[type="range"].time-slider:focus-visible {
   border: 0;
   background: transparent;
   color: var(--text-muted);
-  width: 18px;
-  height: 18px;
+  min-width: 24px;
+  min-height: 24px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   cursor: pointer;
   font-size: 10px;

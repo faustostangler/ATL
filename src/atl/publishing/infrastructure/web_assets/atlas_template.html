@@ -28,6 +28,7 @@
           <button type="button" class="btn btn-sm" id="btn-rebuild-project" title="Force rebuild active project">Rebuild</button>
           <button type="button" class="btn btn-sm" id="btn-export-offline-html" title="Export self-contained offline atlas.html">Export HTML</button>
           <span class="pill pill-slate project-status-pill" id="project-status-pill" hidden></span>
+          <span class="pill pill-slate snapshot-age-pill" id="snapshot-age-pill" hidden></span>
         </div>
 
         <div class="branch-controls" aria-label="Branch navigation">
@@ -129,6 +130,7 @@
       </div>
 
       <main class="stage" id="stage">
+        <div id="lens-notice-banner" class="lens-notice-banner" role="status" hidden></div>
         <!-- Tab 1: Blueprint Graph -->
         <section id="panel-graph" role="tabpanel" aria-labelledby="tab-graph" class="tabpanel">
           <div class="panel-inner">
@@ -228,9 +230,10 @@
               <section class="card analytics-card" aria-labelledby="hotspot-heading">
                 <div class="card-header">
                   <h2 id="hotspot-heading" class="card-title">Hotspot Scatter</h2>
-                  <span class="card-subtitle">Churn (X) vs Max CC (Y) · Bubble size = LOC — click bubble</span>
+                  <span class="card-subtitle">Churn (reachable commits) vs Max CC · Bubble size = LOC — click bubble</span>
                 </div>
                 <svg id="hotspot-svg" class="chart-svg" role="img" aria-label="Module hotspot scatter plot"></svg>
+                <div id="hotspot-empty" class="hotspot-empty" hidden></div>
               </section>
             </div>
 
