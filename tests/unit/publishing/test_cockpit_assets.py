@@ -626,7 +626,10 @@ assert.strictEqual(buildSafeEditorHref("/home/user/repo", "src/bad\\0.py", 1), "
 assert.strictEqual(buildSafeEditorHref("/home/user/repo", "src/bad\\n.py", 1), "");
 assert.strictEqual(buildSafeEditorHref("/home/user/repo", "src/ok.py", 0), "");
 assert.strictEqual(buildSafeEditorHref("/home/user/repo", "src/ok.py", -5), "");
-assert.strictEqual(buildSafeEditorHref("/home/user/repo", "src/ok.py", 1, "javascript:alert(1)"), "");
+assert.strictEqual(
+  buildSafeEditorHref("/home/user/repo", "src/ok.py", 1, "javascript:alert(1)"),
+  ""
+);
 assert.strictEqual(buildSafeEditorHref("", "src/ok.py", 1), "");
 """
     )

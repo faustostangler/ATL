@@ -142,6 +142,10 @@
           <kbd class="kbd">Ctrl+K</kbd>
         </button>
 
+        <button type="button" class="btn btn-sm" id="btn-open-glossary" title="Open Atlas metrics and terms glossary">
+          Glossary
+        </button>
+
         <button type="button" class="btn btn-sm" id="btn-toggle-inspector" aria-expanded="true" aria-controls="inspector">
           Inspector
         </button>
@@ -175,6 +179,7 @@
           <button type="button" class="btn btn-sm" id="btn-cancel-banner">Cancel</button>
         </div>
         <div id="lens-notice-banner" class="lens-notice-banner" role="status" hidden></div>
+        <div id="universal-legend-bar" class="universal-legend-bar" aria-label="Color and symbol legend"></div>
         <aside id="diff-changes-drawer" class="diff-changes-drawer" hidden aria-label="Diff changes list">
           <div class="diff-drawer-header">
             <div class="diff-drawer-title-wrap">
@@ -198,7 +203,7 @@
 
               <label class="checkbox-label">
                 <input type="checkbox" id="chk-show-stubs" checked>
-                <span>Show Stubs</span>
+                <span id="show-stubs-label">Show Stubs</span>
               </label>
 
               <div class="breadcrumb" id="graph-breadcrumb" aria-label="Semantic zoom breadcrumb"></div>
@@ -329,7 +334,8 @@
         </section>
       </main>
 
-      <!-- Axis F: Collapsible Right-Hand Zoom-4 Leaf Inspector -->
+      <!-- Axis F: Resizable Split Handle & Collapsible Right-Hand Zoom-4 Leaf Inspector -->
+      <div id="inspector-resizer" class="inspector-resizer" role="separator" aria-orientation="vertical" aria-label="Resize inspector panel" tabindex="0"></div>
       <aside class="inspector" id="inspector" aria-label="Leaf inspector">
         <div class="inspector-header">
           <h2 class="inspector-title">Leaf Inspector</h2>
@@ -423,6 +429,42 @@
 
       <div id="project-card-grid" class="project-card-grid" role="list" aria-label="Available repositories"></div>
       <p id="project-card-empty" class="repertoire-empty" hidden>No repositories match the current filter.</p>
+    </div>
+  </dialog>
+
+  <!-- Native Modal Dialog for Metrics & Terms Glossary -->
+  <dialog id="glossary-dialog" class="search-dialog glossary-dialog" closedby="any" aria-labelledby="glossary-dialog-title">
+    <div class="search-dialog-shell">
+      <div class="search-dialog-header">
+        <h1 id="glossary-dialog-title" class="search-dialog-title">Code Atlas Glossary</h1>
+        <form method="dialog">
+          <button type="submit" class="btn btn-sm" aria-label="Close glossary dialog">Esc</button>
+        </form>
+      </div>
+      <dl class="glossary-list">
+        <dt>Projection</dt>
+        <dd>Visual representation of the snapshot: Blueprint Graph, Treemap, DSM Matrix, Forest-to-Leaf Tree, or Analytics &amp; Lineage.</dd>
+        <dt>Lens</dt>
+        <dd>Analytical color/highlight overlay applied to the active projection: Architecture, Diff, Hotspots, Quality, or ADR/SPEC.</dd>
+        <dt>Scope</dt>
+        <dd>Active context, module, or class filter shown in the breadcrumb bar.</dd>
+        <dt>Z-Level (Z0–Z3)</dt>
+        <dd>Semantic zoom depth in Blueprint Graph: Z0 Contexts, Z1 Modules, Z2 Classes, and Z3 Call Graph.</dd>
+        <dt>Populated / Total Files (n/m)</dt>
+        <dd>Numerator counts modules with extracted symbols; denominator counts all source files including stubs.</dd>
+        <dt>Stub</dt>
+        <dd>Module containing zero extracted classes, functions, constants, or type aliases (for example, package __init__.py files).</dd>
+        <dt>Churn</dt>
+        <dd>Distinct reachable commits touching an entity up to the selected commit snapshot, merge-aware without double counting.</dd>
+        <dt>CC (Cyclomatic Complexity)</dt>
+        <dd>McCabe branch count (1 + branches). CC sum is module total; Max CC is the highest single callable.</dd>
+        <dt>Blast Radius (↑ / ↓)</dt>
+        <dd>↑ counts upstream dependents affected if this entity changes; ↓ counts downstream dependencies this entity relies on.</dd>
+        <dt>Self-view</dt>
+        <dd>Badge shown when Code Atlas is inspecting its own source repository (root package labeled atl (root pkg)).</dd>
+        <dt>Snapshot Symbols vs Lineage Entries</dt>
+        <dd>Snapshot symbols count active callables/types in the selected commit; lineage entries track all symbols including fields and constants across repository history.</dd>
+      </dl>
     </div>
   </dialog>
 
