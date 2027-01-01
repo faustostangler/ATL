@@ -22,6 +22,8 @@
   let cyInstance = null;
   let graphRenderGen = 0;
   let activeLayout = null;
+  let isProgrammaticViewport = false;
+  let lastGraphViewportKey = null;
 
   function normCtx(value) {
     return String(value || "").replace(/^ctx:/, "");
@@ -286,7 +288,9 @@
     // Axis Z (Semantic Zoom)
     zoomLevel: 0, // 0: Contexts, 1: Modules, 2: Classes, 3: Call Graph
     showStubs: true,
+    includeGenerated: false,
     scope: { context: null, module: null, cls: null },
+    viewportMemory: {},
 
     // Axis L (Analytical Lens)
     lens: "architecture", // architecture | diff | hotspots | quality | adr
@@ -295,6 +299,7 @@
     // Axis F (Focus, Blast Radius & Document Reader)
     selected: null,
     blastRadius: false,
+    blastScope: null, // { entityId: string, zoomLevel: number }
     inspectorOpen: true,
     activeDocId: null,
     docReturnState: null,
@@ -499,6 +504,195 @@
     return map;
   }
 
+  function viewportKey() {
+    return (
+      "graph:z" +
+      state.zoomLevel +
+      ":" +
+      (state.scope.context || "*") +
+      ":" +
+      (state.scope.module || "*") +
+      ":" +
+      (state.scope.cls || "*")
+    );
+  }
+
+  function clearBlastRadiusIfOutOfScope(nextEntityId) {
+    if (!state.blastRadius) return false;
+    const mismatchZoom = !state.blastScope || state.blastScope.zoomLevel !== state.zoomLevel;
+    const mismatchEntity =
+      nextEntityId !== undefined && (!state.blastScope || state.blastScope.entityId !== nextEntityId);
+    if (mismatchZoom || mismatchEntity) {
+      state.blastRadius = false;
+      state.blastScope = null;
+      announce("Blast Radius cleared after changing zoom level or selection.");
+      return true;
+    }
+    return false;
+  }
+
+  function isModuleGenerated(mod) {
+    return Boolean(
+      mod &&
+        (mod.is_generated === true ||
+          /(?:^|\/)(?:web_assets|vendor|dist|build|generated|__generated__)(?:\/|$)/i.test(
+            String(mod.repo_path || "")
+          ) ||
+          /\.(?:min|bundle)\.(?:js|css)$/i.test(String(mod.repo_path || "")))
+    );
+  }
+
+  function getVisibleModules(commit) {
+    return ((commit && commit.modules) || []).filter(
+      (m) => state.includeGenerated || !isModuleGenerated(m)
+    );
+  }
+
+  function getExcludedAssetSummary(commit) {
+    let count = 0;
+    let loc = 0;
+    for (const m of (commit && commit.modules) || []) {
+      if (isModuleGenerated(m)) {
+        count += 1;
+        loc += Number(m.loc || 0);
+      }
+    }
+    return { count, loc };
+  }
+
+  function getEffectiveContexts(commit) {
+    const rawContexts = (commit && commit.contexts) || [];
+    if (state.includeGenerated) return rawContexts;
+    const visibleMods = getVisibleModules(commit);
+    const byCtx = new Map();
+    for (const m of visibleMods) {
+      const key = normCtx(m.context);
+      let agg = byCtx.get(key);
+      if (!agg) {
+        agg = { loc: 0, files: 0, populated_files: 0, complexity_sum: 0 };
+        byCtx.set(key, agg);
+      }
+      agg.loc += Number(m.loc || 0);
+      agg.files += 1;
+      if (m.is_populated) agg.populated_files += 1;
+      agg.complexity_sum += Number(m.complexity_sum || 0);
+    }
+    return rawContexts.map((c) => {
+      const agg = byCtx.get(normCtx(c.id));
+      if (!agg) {
+        return Object.assign({}, c, { loc: 0, files: 0, populated_files: 0, complexity_sum: 0 });
+      }
+      return Object.assign({}, c, agg);
+    });
+  }
+
+  function formatModuleCC(mod) {
+    const hasDeclaredCallables = Boolean(
+      mod &&
+        ((Array.isArray(mod.classes) && mod.classes.some((c) => (c.methods || []).length > 0)) ||
+          (Array.isArray(mod.functions) && mod.functions.length > 0))
+    );
+    const rawSum = Number((mod && mod.complexity_sum) || 0);
+    if (!mod || mod.has_callables === false || (!hasDeclaredCallables && rawSum === 0)) {
+      return { sumText: "CC N/A", maxText: "CC N/A", value: 0, maxValue: 0, available: false };
+    }
+    const max = Number(mod.complexity_max || 0);
+    return {
+      sumText: "CC sum " + rawSum,
+      maxText: "Max CC " + max,
+      value: rawSum,
+      maxValue: max,
+      available: true,
+    };
+  }
+
+  function isEntityPresentInCurrentView(entity, commit) {
+    if (!entity || !commit) return false;
+    if (state.activeTab === "panel-graph") {
+      if (cyInstance && !cyInstance.destroyed() && cyInstance.elements().length > 0) {
+        return cyInstance.getElementById(entity.id).length > 0;
+      }
+      if (state.zoomLevel === 0) return entity.kind === "context";
+      if (state.zoomLevel === 1) {
+        if (entity.kind !== "module") return false;
+        return !state.scope.context || normCtx(entity.context) === normCtx(state.scope.context);
+      }
+      if (state.zoomLevel === 2) {
+        if (entity.kind !== "class") return false;
+        if (state.scope.module) return entity.module === state.scope.module;
+        return !state.scope.context || normCtx(entity.context) === normCtx(state.scope.context);
+      }
+      return entity.kind === "method" || entity.kind === "function";
+    }
+    if (state.activeTab === "panel-treemap") {
+      if (!state.treemapScope.context) return entity.kind === "context";
+      if (!state.treemapScope.module) {
+        return (
+          entity.kind === "module" &&
+          normCtx(entity.context) === normCtx(state.treemapScope.context)
+        );
+      }
+      return (
+        (entity.kind === "class" || entity.kind === "function") &&
+        entity.module === state.treemapScope.module
+      );
+    }
+    if (state.activeTab === "panel-dsm") {
+      return (
+        (state.dsmScope === "contexts" && entity.kind === "context") ||
+        (state.dsmScope === "modules" && entity.kind === "module")
+      );
+    }
+    if (state.activeTab === "panel-tree") {
+      if (entity.kind === "context") {
+        return (commit.contexts || []).some((c) => c.id === entity.id);
+      }
+      const mods = getVisibleModules(commit);
+      if (entity.kind === "module") return mods.some((m) => m.id === entity.id);
+      for (const m of mods) {
+        for (const cls of m.classes || []) {
+          if (entity.kind === "class" && cls.id === entity.id) return true;
+          for (const meth of cls.methods || []) {
+            if (entity.kind === "method" && meth.id === entity.id) return true;
+          }
+        }
+        for (const fn of m.functions || []) {
+          if (entity.kind === "function" && fn.id === entity.id) return true;
+        }
+      }
+      return false;
+    }
+    if (state.activeTab === "panel-analytics") {
+      return (
+        entity.kind === "context" ||
+        entity.kind === "module" ||
+        entity.kind === "class" ||
+        entity.kind === "method" ||
+        entity.kind === "function"
+      );
+    }
+    return true;
+  }
+
+  function renderIncludeGeneratedToggle() {
+    const wrap = document.getElementById("include-generated-wrap");
+    const chk = document.getElementById("chk-include-generated");
+    const label = document.getElementById("include-generated-label");
+    if (!wrap || !chk || !label) return;
+    const commit = getActiveCommit();
+    const excluded = getExcludedAssetSummary(commit);
+    if (!excluded.count) {
+      wrap.hidden = true;
+      return;
+    }
+    wrap.hidden = false;
+    chk.checked = Boolean(state.includeGenerated);
+    const fileWord = excluded.count === 1 ? "file" : "files";
+    const locStr = excluded.loc.toLocaleString("en-US");
+    const stateWord = state.includeGenerated ? "shown" : "hidden";
+    label.textContent = `Include assets/generated (${excluded.count} ${fileWord} · ${locStr} LOC ${stateWord})`;
+  }
+
   function lensStyle(entity, kind, commit, diff) {
     const lens = state.lens;
     if (lens === "diff") {
@@ -514,7 +708,7 @@
     if (lens === "hotspots") {
       const churnState = getCommitChurnState(commit);
       if (!churnState.available) return PALETTE.slate;
-      const mods = (commit && commit.modules) || [];
+      const mods = getVisibleModules(commit);
       let maxHeat = 1;
       for (const m of mods) maxHeat = Math.max(maxHeat, (m.churn || 0) * (m.complexity_max || 1));
       if (kind === "context") {
@@ -660,8 +854,11 @@
     state.branchPos = Math.max(0, indices.length - 1);
     state.commitIndex = indices.length ? indices[state.branchPos] : 0;
     state.scope = { context: null, module: null, cls: null };
+    state.viewportMemory = {};
+    lastGraphViewportKey = null;
     state.treemapScope = { context: null, module: null };
     state.blastRadius = false;
+    state.blastScope = null;
     state.selected = null;
     state.diffCache = null;
 
@@ -724,11 +921,15 @@
     state.activeTab = "panel-graph";
     state.zoomLevel = 0;
     state.showStubs = true;
+    state.includeGenerated = false;
     state.scope = { context: null, module: null, cls: null };
+    state.viewportMemory = {};
+    lastGraphViewportKey = null;
     state.lens = "architecture";
     state.adrRef = "";
     state.selected = null;
     state.blastRadius = false;
+    state.blastScope = null;
     state.activeDocId = null;
     state.docReturnState = null;
     state.diffDrawerOpen = true;
@@ -923,6 +1124,15 @@
       renderBlueprintGraph();
     });
 
+    const genChk = document.getElementById("chk-include-generated");
+    if (genChk) {
+      genChk.checked = Boolean(state.includeGenerated);
+      genChk.addEventListener("change", () => {
+        state.includeGenerated = genChk.checked;
+        renderAll();
+      });
+    }
+
     document.getElementById("btn-zoom-in").addEventListener("click", () => zoomGraphBy(1.2));
     document.getElementById("btn-zoom-out").addEventListener("click", () => zoomGraphBy(1 / 1.2));
     document.getElementById("btn-zoom-fit").addEventListener("click", fitGraph);
@@ -1101,10 +1311,12 @@
     });
     state.activeTab = tab.dataset.panel;
     renderActivePanel();
+    renderInspector();
   }
 
   function setSemanticZoom(z) {
     state.zoomLevel = clamp(z, 0, 3);
+    clearBlastRadiusIfOutOfScope();
     document.querySelectorAll(".zoom-btn").forEach((btn) => {
       btn.setAttribute("aria-pressed", String(Number(btn.dataset.zoom) === state.zoomLevel));
     });
@@ -1112,6 +1324,7 @@
     state.showStubs = state.zoomLevel === 0;
     stubChk.checked = state.showStubs;
     renderBlueprintGraph();
+    renderInspector();
   }
 
   function toggleInspector(force) {
@@ -1119,7 +1332,20 @@
     const panel = document.getElementById("inspector");
     panel.classList.toggle("is-collapsed", !state.inspectorOpen);
     document.getElementById("btn-toggle-inspector").setAttribute("aria-expanded", String(state.inspectorOpen));
-    if (cyInstance) setTimeout(() => cyInstance.resize(), 60);
+    if (state.activeTab === "panel-graph" && cyInstance && !cyInstance.destroyed()) {
+      setTimeout(() => {
+        if (cyInstance && !cyInstance.destroyed()) {
+          isProgrammaticViewport = true;
+          cyInstance.resize();
+          cyInstance.fit(undefined, 32);
+          isProgrammaticViewport = false;
+          const pctEl = document.getElementById("graph-zoom-pct");
+          if (pctEl) pctEl.textContent = `${Math.round(cyInstance.zoom() * 100)}%`;
+        }
+      }, 60);
+    } else if (state.activeTab === "panel-treemap") {
+      setTimeout(() => renderTreemap(), 60);
+    }
   }
 
   // ── ADR / SPEC Canonicalization & Sanitized Reader Helpers ──────────────────
@@ -1598,6 +1824,7 @@
 
   function renderAll() {
     renderTimeBar();
+    renderIncludeGeneratedToggle();
     renderLensNoticeBanner();
     renderDiffDrawer();
     if (state.lens === "adr") populateAdrSelect();
@@ -1649,8 +1876,9 @@
     const m = c.metrics || {};
     const deltaEl = document.getElementById("commit-delta");
     deltaEl.textContent =
-      `+${m.added || 0}/~${m.modified || 0}/-${m.removed || 0} · ${m.total_symbols || 0} sym · ${m.total_tests || 0} tests`;
-    deltaEl.title = "Changes relative to commit parent[0]";
+      `+${m.added || 0}/~${m.modified || 0}/-${m.removed || 0} · ${m.total_symbols || 0} snapshot sym · ${m.total_tests || 0} tests`;
+    deltaEl.title =
+      "Changes relative to commit parent[0] · Active classes, methods, functions, and type aliases in this commit snapshot";
     if (state.mode === "diff") {
       const diffBadge = document.getElementById("diff-summary-badge");
       if (diff.sameCommit || diff.identicalTree) {
@@ -1667,6 +1895,7 @@
   function selectEntity(entity) {
     state.activeDocId = null;
     state.docReturnState = null;
+    clearBlastRadiusIfOutOfScope(entity.id);
     state.selected = entity;
     if (!state.inspectorOpen) toggleInspector(true);
     renderInspector();
@@ -1734,7 +1963,7 @@
     };
 
     if (state.zoomLevel === 0) {
-      const ctxs = (commit.contexts || []).filter((c) => state.showStubs || (c.populated_files || 0) > 0);
+      const ctxs = getEffectiveContexts(commit).filter((c) => state.showStubs || (c.populated_files || 0) > 0);
       for (const c of ctxs) {
         const pid = `zone:${c.zone || "Architecture"}`;
         addParent(pid, c.zone || "Architecture");
@@ -1761,12 +1990,13 @@
         });
       }
     } else if (state.zoomLevel === 1) {
-      let mods = (commit.modules || []).filter((m) => state.showStubs || m.is_populated);
+      let mods = getVisibleModules(commit).filter((m) => state.showStubs || m.is_populated);
       if (state.scope.context) mods = mods.filter((m) => normCtx(m.context) === normCtx(state.scope.context));
       for (const m of mods) {
         const pid = `ctx:${m.context || "root"}`;
         addParent(pid, m.context || "root");
-        const label = `${m.short_name || m.module_name}\n${m.loc || 0} LOC · CC ${m.complexity_max || 0}`;
+        const ccInfo = formatModuleCC(m);
+        const label = `${m.short_name || m.module_name}\n${m.loc || 0} LOC · ${ccInfo.maxText}`;
         addNode(m.id, pid, label, 195, 58, lensStyle(m, "module", commit, diff), {
           kind: "module", id: m.id, name: m.short_name || m.module_name, module: m.id, context: m.context, data: m,
         });
@@ -1789,7 +2019,7 @@
         });
       }
     } else if (state.zoomLevel === 2) {
-      let mods = (commit.modules || []).filter((m) => state.showStubs || m.is_populated);
+      let mods = getVisibleModules(commit).filter((m) => state.showStubs || m.is_populated);
       if (state.scope.module) mods = mods.filter((m) => m.id === state.scope.module);
       else if (state.scope.context) mods = mods.filter((m) => normCtx(m.context) === normCtx(state.scope.context));
       for (const m of mods) {
@@ -1818,7 +2048,7 @@
         });
       }
     } else {
-      let mods = (commit.modules || []).filter((m) => state.showStubs || m.is_populated);
+      let mods = getVisibleModules(commit).filter((m) => state.showStubs || m.is_populated);
       if (state.scope.module) mods = mods.filter((m) => m.id === state.scope.module);
       else if (state.scope.context) mods = mods.filter((m) => normCtx(m.context) === normCtx(state.scope.context));
       let count = 0;
@@ -1991,9 +2221,17 @@
         setSemanticZoom(3);
       }
     });
-    cyInstance.on("zoom", () => {
+    cyInstance.on("zoom pan", () => {
       if (cyInstance && !cyInstance.destroyed()) {
-        document.getElementById("graph-zoom-pct").textContent = `${Math.round(cyInstance.zoom() * 100)}%`;
+        const pctEl = document.getElementById("graph-zoom-pct");
+        if (pctEl) pctEl.textContent = `${Math.round(cyInstance.zoom() * 100)}%`;
+        if (!isProgrammaticViewport) {
+          const pan = cyInstance.pan();
+          state.viewportMemory[viewportKey()] = {
+            zoom: cyInstance.zoom(),
+            pan: { x: pan.x, y: pan.y },
+          };
+        }
       }
     });
     return cyInstance;
@@ -2027,13 +2265,33 @@
     });
 
     // Run ELK layered layout with clean fallback to breadthfirst/grid.
+    const vpKey = viewportKey();
+    const isSameView = vpKey === lastGraphViewportKey;
+    const applyViewportAfterLayout = () => {
+      if (!cyInstance || cyInstance.destroyed()) return;
+      isProgrammaticViewport = true;
+      const saved = isSameView ? state.viewportMemory[vpKey] : null;
+      if (saved && typeof saved.zoom === "number" && saved.pan) {
+        cyInstance.zoom(clamp(saved.zoom, 0.2, 3.0));
+        cyInstance.pan({ x: saved.pan.x, y: saved.pan.y });
+      } else {
+        delete state.viewportMemory[vpKey];
+        cyInstance.fit(undefined, 32);
+      }
+      lastGraphViewportKey = vpKey;
+      isProgrammaticViewport = false;
+      const pctEl = document.getElementById("graph-zoom-pct");
+      if (pctEl) pctEl.textContent = `${Math.round(cyInstance.zoom() * 100)}%`;
+      applyBlastRadiusToCy();
+    };
+
     const leafCount = elements.filter((e) => e.group === "nodes" && !e.data.isGroup).length;
     const runFallbackLayout = () => {
       if (gen !== graphRenderGen || !cyInstance || cyInstance.destroyed()) return;
       const layoutName = leafCount > 1 ? "breadthfirst" : "grid";
       activeLayout = cyInstance.layout({ name: layoutName, directed: true, padding: 36, fit: true, animate: false });
       activeLayout.run();
-      applyBlastRadiusToCy();
+      applyViewportAfterLayout();
     };
 
     if (elkAvailable && leafCount > 1) {
@@ -2054,9 +2312,7 @@
         activeLayout = layout;
         layout.on("layoutstop", () => {
           if (gen !== graphRenderGen || !cyInstance || cyInstance.destroyed()) return;
-          cyInstance.fit(undefined, 32);
-          document.getElementById("graph-zoom-pct").textContent = `${Math.round(cyInstance.zoom() * 100)}%`;
-          applyBlastRadiusToCy();
+          applyViewportAfterLayout();
         });
         layout.run();
       } catch (err) {
@@ -2076,6 +2332,7 @@
     if (!node || !node.length) return;
     node.addClass("is-selected");
     if (!state.blastRadius) return;
+    if (clearBlastRadiusIfOutOfScope(state.selected.id)) return;
 
     const up = node.predecessors();
     const down = node.successors();
@@ -2095,8 +2352,12 @@
 
   function fitGraph() {
     if (!cyInstance) return;
+    delete state.viewportMemory[viewportKey()];
+    isProgrammaticViewport = true;
     cyInstance.fit(undefined, 32);
-    document.getElementById("graph-zoom-pct").textContent = `${Math.round(cyInstance.zoom() * 100)}%`;
+    isProgrammaticViewport = false;
+    const pctEl = document.getElementById("graph-zoom-pct");
+    if (pctEl) pctEl.textContent = `${Math.round(cyInstance.zoom() * 100)}%`;
   }
 
   // ── Tab 2: D3 Zoomable Squarified Treemap ───────────────────────────────────
@@ -2157,25 +2418,34 @@
 
     let children = [];
     if (!state.treemapScope.context) {
-      children = (commit.contexts || []).map((c) => ({
+      children = getEffectiveContexts(commit).map((c) => ({
         label: c.name || c.id,
         sub: `${c.loc || 0} LOC`,
         value: metricValue(c, "context"),
+        titleText: `${c.name || c.id} (${state.treemapMetric}: ${metricValue(c, "context")})`,
         style: lensStyle(c, "context", commit, diff),
         entity: { kind: "context", id: c.id, name: c.name || c.id, context: c.id, data: c },
         drill: () => { state.treemapScope = { context: c.id, module: null }; renderTreemap(); },
       }));
     } else if (!state.treemapScope.module) {
-      children = (commit.modules || []).filter((m) => normCtx(m.context) === normCtx(state.treemapScope.context)).map((m) => ({
-        label: m.short_name || m.module_name,
-        sub: `${m.loc || 0} LOC · CC ${m.complexity_max || 0}`,
-        value: metricValue(m, "module"),
-        style: lensStyle(m, "module", commit, diff),
-        entity: { kind: "module", id: m.id, name: m.short_name || m.module_name, module: m.id, context: m.context, data: m },
-        drill: () => { state.treemapScope.module = m.id; renderTreemap(); },
-      }));
+      children = getVisibleModules(commit)
+        .filter((m) => normCtx(m.context) === normCtx(state.treemapScope.context))
+        .map((m) => {
+          const ccInfo = formatModuleCC(m);
+          const ccSummary = ccInfo.available ? `${ccInfo.sumText} · Max ${ccInfo.maxValue}` : "CC N/A";
+          const val = metricValue(m, "module");
+          return {
+            label: m.short_name || m.module_name,
+            sub: `${m.loc || 0} LOC · ${ccSummary}`,
+            value: val,
+            titleText: `${m.short_name || m.module_name} (${state.treemapMetric}: ${val} · ${ccSummary})`,
+            style: lensStyle(m, "module", commit, diff),
+            entity: { kind: "module", id: m.id, name: m.short_name || m.module_name, module: m.id, context: m.context, data: m },
+            drill: () => { state.treemapScope.module = m.id; renderTreemap(); },
+          };
+        });
     } else {
-      const mod = (commit.modules || []).find((m) => m.id === state.treemapScope.module);
+      const mod = getVisibleModules(commit).find((m) => m.id === state.treemapScope.module);
       if (mod) {
         for (const cls of mod.classes || []) {
           children.push({
@@ -2219,7 +2489,7 @@
       .attr("stroke", (d) => d.data.style.stroke)
       .attr("stroke-width", 1.5);
 
-    cells.append("title").text((d) => `${d.data.label} (${state.treemapMetric}: ${d.data.value})`);
+    cells.append("title").text((d) => d.data.titleText || `${d.data.label} (${state.treemapMetric}: ${d.data.value})`);
 
     cells.filter((d) => (d.x1 - d.x0) > 48 && (d.y1 - d.y0) > 24)
       .append("text")
@@ -2245,7 +2515,7 @@
     const diff = computeDiff(getBaseCommit(), commit);
 
     const isCtx = state.dsmScope === "contexts";
-    const items = isCtx ? (commit.contexts || []) : (commit.modules || []).filter((m) => m.is_populated);
+    const items = isCtx ? getEffectiveContexts(commit) : getVisibleModules(commit).filter((m) => m.is_populated);
     const edges = isCtx ? ((commit.edges && commit.edges.context_deps) || []) : ((commit.edges && commit.edges.module_deps) || []);
     const addedSet = isCtx ? diff.addedContextEdges : diff.addedModuleEdges;
 
@@ -2344,8 +2614,10 @@
     const match = (s) => !q || String(s || "").toLowerCase().includes(q);
     const rootUl = el("ul", { className: "tree-root", role: "tree" });
 
-    for (const ctx of commit.contexts || []) {
-      const ctxMods = (commit.modules || []).filter((m) => normCtx(m.context) === normCtx(ctx.id));
+    const visibleContexts = getEffectiveContexts(commit);
+    const visibleMods = getVisibleModules(commit);
+    for (const ctx of visibleContexts) {
+      const ctxMods = visibleMods.filter((m) => normCtx(m.context) === normCtx(ctx.id));
       const ctxKey = `ctx:${ctx.id}`;
       const ctxHit = match(ctx.id) || match(ctx.name);
       const childLis = [];
@@ -2388,7 +2660,12 @@
           const badges = [];
           if (st === "added") badges.push(el("span", { className: "pill pill-green", text: "+" }));
           else if (st === "modified") badges.push(el("span", { className: "pill pill-amber", text: "~" }));
+          if (state.includeGenerated && isModuleGenerated(mod)) {
+            badges.push(el("span", { className: "pill pill-amber", text: "Asset/Gen" }));
+          }
           badges.push(el("span", { className: "pill pill-slate", text: `${mod.loc || 0} LOC` }));
+          const ccInfo = formatModuleCC(mod);
+          badges.push(el("span", { className: "pill pill-blue", title: ccInfo.sumText, text: ccInfo.maxText }));
           badges.push(el("span", { className: "pill pill-slate", text: `${Math.round((mod.docstring_coverage || 0) * 100)}% doc` }));
           if ((mod.mapped_tests || []).length) {
             badges.push(el("span", { className: "pill pill-green", text: `${mod.mapped_tests.length} tst` }));
@@ -2533,7 +2810,7 @@
     svg.hidden = false;
     if (emptyEl) emptyEl.hidden = true;
 
-    const mods = (commit.modules || []).filter((mod) => mod.is_populated);
+    const mods = getVisibleModules(commit).filter((mod) => mod.is_populated);
     const W = 560;
     const H = 250;
     const m = { top: 28, right: 32, bottom: 38, left: 54 };
@@ -2565,20 +2842,29 @@
       .attr("opacity", 0.88)
       .style("cursor", "pointer")
       .on("click", (_ev, d) => selectEntity({ kind: "module", id: d.id, name: d.short_name || d.module_name, module: d.id, context: d.context, data: d }))
-      .append("title").text((d) => `${d.module_name}: churn ${d.churn || 0} commits, max CC ${d.complexity_max || 0}, ${d.loc || 0} LOC`);
+      .append("title").text((d) => {
+        const ccInfo = formatModuleCC(d);
+        const ccDesc = ccInfo.available ? `${ccInfo.sumText}, ${ccInfo.maxText}` : "CC N/A";
+        return `${d.module_name}: churn ${d.churn || 0} commits, ${ccDesc}, ${d.loc || 0} LOC`;
+      });
   }
 
   function renderLineageTable() {
     const tbody = document.getElementById("lineage-tbody");
+    const summaryEl = document.getElementById("lineage-scope-summary");
     clear(tbody);
     const q = state.lineageFilter;
     const stFilter = state.lineageState;
     const activeIndices = getActiveBranchIndices();
     const activeSet = new Set(activeIndices);
+    const allEntries = Object.values(lineageMap);
+    const allBranchesTotal = allEntries.length;
+    let branchActive = 0;
+    let branchRemoved = 0;
+    let filteredTotal = 0;
     let shown = 0;
 
-    for (const item of Object.values(lineageMap)) {
-      if (shown >= 500) break;
+    for (const item of allEntries) {
       const history = Array.isArray(item.history) ? item.history : [];
       const matching = history.filter((h) => activeSet.has(h.index));
       if (!matching.length) continue;
@@ -2586,10 +2872,16 @@
       const firstEv = matching[0];
       const lastEv = matching[matching.length - 1];
       const st = String(lastEv.change || "").toLowerCase() === "removed" ? "removed" : "active";
+      if (st === "removed") branchRemoved += 1;
+      else branchActive += 1;
+
       if (stFilter !== "all" && st !== stFilter) continue;
 
       const summaryText = lastEv.subject || lastEv.change || item.summary || item.last_subject || "";
       if (q && !`${item.module} ${item.kind} ${item.symbol} ${summaryText}`.toLowerCase().includes(q)) continue;
+
+      filteredTotal += 1;
+      if (shown >= 500) continue;
 
       const badgeCls = st === "removed" ? "pill-rose" : "pill-green";
       const firstDate = formatHumanDate(firstEv.iso_date, firstEv.ts);
@@ -2604,6 +2896,31 @@
         el("td", { className: "mono", title: lastDate || null, text: lastEv.sha ? String(lastEv.sha).slice(0, 7) : "" }),
         el("td", { text: trunc(summaryText, 60) })
       ));
+    }
+
+    if (summaryEl) {
+      clear(summaryEl);
+      const activeCommit = getActiveCommit();
+      const snapshotSym = (activeCommit && activeCommit.metrics && activeCommit.metrics.total_symbols) || 0;
+      const branchTotal = branchActive + branchRemoved;
+      summaryEl.appendChild(el("span", {
+        className: "pill pill-blue",
+        title: "Active classes, methods, functions, and type aliases in this commit snapshot",
+        text: `Snapshot: ${snapshotSym} callables/types`,
+      }));
+      summaryEl.appendChild(el("span", {
+        className: "pill pill-green",
+        title: "Includes classes, methods, functions, fields, and constants across active branch history",
+        text: `Branch (${state.activeBranch}): ${branchTotal} tracked (${branchActive} active · ${branchRemoved} removed)`,
+      }));
+      summaryEl.appendChild(el("span", {
+        className: "pill pill-slate",
+        text: `All branches: ${allBranchesTotal} lineage entries`,
+      }));
+      summaryEl.appendChild(el("span", {
+        className: `pill ${filteredTotal > shown ? "pill-amber" : "pill-slate"}`,
+        text: `Showing ${shown} / ${filteredTotal}`,
+      }));
     }
   }
 
@@ -2799,6 +3116,56 @@
     }
 
     const commit = getActiveCommit();
+    if (!isEntityPresentInCurrentView(sel, commit)) {
+      const zLabels = ["Z0 Contexts", "Z1 Modules", "Z2 Classes", "Z3 Call Graph"];
+      const viewLabel =
+        state.activeTab === "panel-graph"
+          ? `${zLabels[state.zoomLevel] || "Blueprint"} (scoped view)`
+          : state.activeTab === "panel-treemap"
+            ? "current Treemap scope"
+            : state.activeTab === "panel-dsm"
+              ? `DSM (${state.dsmScope})`
+              : "current view";
+      const kindLabel = sel.kind.charAt(0).toUpperCase() + sel.kind.slice(1);
+      const noticeActions = [
+        el("button", {
+          type: "button",
+          className: "btn btn-sm",
+          text: "Clear selection",
+          onClick: () => {
+            state.selected = null;
+            state.blastRadius = false;
+            state.blastScope = null;
+            if (state.activeTab === "panel-graph") applyBlastRadiusToCy();
+            renderInspector();
+          },
+        }),
+      ];
+      if (state.activeTab === "panel-graph" && state.zoomLevel > 0) {
+        noticeActions.unshift(
+          el("button", {
+            type: "button",
+            className: "btn btn-sm",
+            text: "Return to Z0",
+            onClick: () => {
+              state.scope = { context: null, module: null, cls: null };
+              setSemanticZoom(0);
+            },
+          })
+        );
+      }
+      body.appendChild(
+        el(
+          "div",
+          { className: "insp-context-notice", role: "status" },
+          el("div", {
+            text: `${kindLabel} '${sel.name || sel.id}' is not plotted directly in ${viewLabel}. Select another entity or return to its parent view.`,
+          }),
+          el("div", { className: "insp-context-notice-actions" }, noticeActions)
+        )
+      );
+    }
+
     const data = sel.data || {};
     const blast = getBlastCounts(sel.id);
     const modObj = sel.kind === "module" ? data : (commit && (commit.modules || []).find((m) => m.id === sel.module || m.module_name === sel.module)) || null;
@@ -2818,6 +3185,9 @@
           : `Blast Radius (↑${blast.up} / ↓${blast.down})`,
         onClick: () => {
           state.blastRadius = !state.blastRadius;
+          state.blastScope = state.blastRadius
+            ? { entityId: sel.id, zoomLevel: state.zoomLevel }
+            : null;
           renderInspector();
           if (state.activeTab === "panel-graph") applyBlastRadiusToCy();
         },
@@ -2834,7 +3204,10 @@
     body.appendChild(el("div", { className: "insp-head-card" },
       el("div", { className: "pill-list" },
         el("span", { className: "pill pill-dark", text: sel.kind.toUpperCase() }),
-        data.is_async ? el("span", { className: "pill pill-teal", text: "ASYNC" }) : null
+        data.is_async ? el("span", { className: "pill pill-teal", text: "ASYNC" }) : null,
+        state.includeGenerated && sel.kind === "module" && isModuleGenerated(data)
+          ? el("span", { className: "pill pill-amber", text: "Asset/Gen" })
+          : null
       ),
       el("h3", { className: "insp-name", text: data.qualified_name || sel.name || sel.id }),
       repoPath ? el("div", { className: "insp-meta", text: `${repoPath} · ${lineLabel}` }) : null,
@@ -2843,8 +3216,18 @@
 
     const metricPills = [];
     if (data.loc !== undefined) metricPills.push(el("span", { className: "pill pill-slate", text: `LOC ${data.loc}` }));
-    if (data.complexity !== undefined) metricPills.push(el("span", { className: "pill pill-blue", text: `CC ${data.complexity}` }));
-    if (data.complexity_max !== undefined) metricPills.push(el("span", { className: "pill pill-blue", text: `Max CC ${data.complexity_max}` }));
+    if (sel.kind === "module") {
+      const ccInfo = formatModuleCC(data);
+      if (ccInfo.available) {
+        metricPills.push(el("span", { className: "pill pill-blue", text: ccInfo.sumText }));
+        metricPills.push(el("span", { className: "pill pill-blue", text: ccInfo.maxText }));
+      } else {
+        metricPills.push(el("span", { className: "pill pill-slate", text: "CC N/A" }));
+      }
+    } else {
+      if (data.complexity !== undefined) metricPills.push(el("span", { className: "pill pill-blue", text: `CC ${data.complexity}` }));
+      if (data.complexity_max !== undefined) metricPills.push(el("span", { className: "pill pill-blue", text: `Max CC ${data.complexity_max}` }));
+    }
     const churnState = getCommitChurnState(commit);
     if (data.churn !== undefined) {
       if (!churnState.available) {
