@@ -349,3 +349,181 @@ def test_load_project_returns_cached_immediately_and_refreshes_stale_in_backgrou
     assert third["cache_hit"] is True
     assert third["refreshing"] is False
     assert len(third["payload"]["commits"]) == 2
+
+
+def test_synthesize_payload_emits_staged_progress_callbacks() -> None:
+    """AtlasOrchestrator.synthesize_payload reports ordered stages with monotonic percent."""
+    sha1 = "a" * 40
+    sha2 = "b" * 40
+    c1 = CommitRecord(
+        sha=sha1,
+        short_sha=sha1[:7],
+        parent=None,
+        parents=(),
+        iso_date="2026-01-01T00:00:00Z",
+        file_ts=1767225600,
+        author="Dev",
+        subject="feat: one",
+        body="",
+        refs=(),
+        changed_files=(),
+    )
+    c2 = CommitRecord(
+        sha=sha2,
+        short_sha=sha2[:7],
+        parent=sha1,
+        parents=(sha1,),
+        iso_date="2026-01-02T00:00:00Z",
+        file_ts=1767312000,
+        author="Dev",
+        subject="feat: two",
+        body="",
+        refs=(),
+        changed_files=(),
+    )
+    adapter = InMemoryGitRepositoryAdapter(
+        commits_by_ref={"main": (c1, c2)},
+        current_branch="main",
+        files_by_rev={
+            sha1: {"src/demo/__init__.py": "", "src/demo/a.py": "def a() -> int:\n    return 1\n"},
+            sha2: {"src/demo/__init__.py": "", "src/demo/a.py": "def a() -> int:\n    return 2\n"},
+        },
+        head_sha=sha2,
+        is_dirty=False,
+    )
+    events: list[tuple[str, str, int, int, int]] = []
+
+    def _on_progress(stage: str, label: str, current: int, total: int, percent: int) -> None:
+        events.append((stage, label, current, total, percent))
+
+    from atl.presentation.composition import RepoLayout
+
+    layout = RepoLayout(
+        repo_root=Path("/tmp/demo"),
+        repo_name="demo",
+        brand_mark="DM",
+        src_root="src",
+        root_pkg="demo",
+        tests_root=".",
+    )
+    AtlasOrchestrator(Path("/tmp/demo")).synthesize_payload(
+        git_repo_override=adapter,
+        layout_override=layout,
+        progress_callback=_on_progress,
+    )
+
+    stages = [e[0] for e in events]
+    assert "discover" in stages
+    assert "git_history" in stages
+    assert "extract_ast" in stages
+    assert "synthesize" in stages
+    assert stages[-1] == "done"
+
+    percents = [e[4] for e in events]
+    assert percents == sorted(percents)
+    assert percents[-1] == 100
+    for _stage, _label, current, total, percent in events:
+        assert 0 <= current <= max(1, total)
+        assert 0 <= percent <= 100
+
+
+def test_synthesize_payload_raises_on_cancel_event() -> None:
+    """Setting cancel_event causes SynthesisCancelledError cooperatively."""
+    import threading
+
+    import pytest
+
+    from atl.atlas_synthesis.domain.errors import SynthesisCancelledError
+    from atl.presentation.composition import RepoLayout
+
+    sha1 = "a" * 40
+    c1 = CommitRecord(
+        sha=sha1,
+        short_sha=sha1[:7],
+        parent=None,
+        parents=(),
+        iso_date="2026-01-01T00:00:00Z",
+        file_ts=1767225600,
+        author="Dev",
+        subject="feat: one",
+        body="",
+        refs=(),
+        changed_files=(),
+    )
+    adapter = InMemoryGitRepositoryAdapter(
+        commits_by_ref={"main": (c1,)},
+        current_branch="main",
+        files_by_rev={sha1: {"src/demo/__init__.py": ""}},
+        head_sha=sha1,
+        is_dirty=False,
+    )
+    cancel_event = threading.Event()
+    cancel_event.set()
+    layout = RepoLayout(
+        repo_root=Path("/tmp/demo"),
+        repo_name="demo",
+        brand_mark="DM",
+        src_root="src",
+        root_pkg="demo",
+        tests_root=".",
+    )
+
+    with pytest.raises(SynthesisCancelledError):
+        AtlasOrchestrator(Path("/tmp/demo")).synthesize_payload(
+            git_repo_override=adapter,
+            layout_override=layout,
+            cancel_event=cancel_event,
+        )
+
+
+def test_workspace_service_cancel_preserves_cached_payload_and_reports_progress(
+    tmp_path: Path,
+) -> None:
+    """Cancelling rebuild raises InterruptedError and leaves cached atlas_data.json intact."""
+    import pytest
+
+    from atl.atlas_synthesis.domain.errors import SynthesisCancelledError
+    from atl.publishing.domain.errors import InvalidSlugError
+
+    repo = _init_sample_repo(tmp_path / "cancel_repo", "cancel_repo")
+    data_dir = tmp_path / "cache"
+    service = WorkspaceProjectService(data_dir=data_dir, workspace_dir=tmp_path)
+
+    initial = service.load_project(str(repo))
+    slug = initial["metadata"]["slug"]
+    payload_file = data_dir / "projects" / slug / "atlas_data.json"
+    original_bytes = payload_file.read_bytes()
+
+    # Verify idle status includes progress dict and cancel returns was_running=False.
+    status = service.get_project_status(slug)
+    assert "progress" in status
+    assert status["progress"]["stage"] == "done"
+    assert status["progress"]["active"] is False
+
+    idle_cancel = service.cancel_project_refresh(slug)
+    assert idle_cancel == {"slug": slug, "cancelled": False, "was_running": False}
+
+    with pytest.raises(InvalidSlugError):
+        service.cancel_project_refresh("UPPER")
+
+    # Simulate SynthesisCancelledError during force rebuild and confirm cache stays intact.
+    def _cancelled_synthesize(*_args: Any, **_kwargs: Any) -> Any:
+        cancel_ev = _kwargs.get("cancel_event")
+        if cancel_ev is not None:
+            res = service.cancel_project_refresh(slug)
+            assert res == {"slug": slug, "cancelled": True, "was_running": True}
+            assert cancel_ev.is_set()
+        raise SynthesisCancelledError("Synthesis cancelled by user")
+
+    with (
+        patch.object(AtlasOrchestrator, "synthesize_payload", side_effect=_cancelled_synthesize),
+        pytest.raises(InterruptedError, match="cancelled"),
+    ):
+        service.load_project(str(repo), force_rebuild=True)
+
+    assert payload_file.read_bytes() == original_bytes
+    cancelled_status = service.get_project_status(slug)
+    assert cancelled_status["progress"]["cancelled"] is True
+    assert cancelled_status["progress"]["stage"] == "cancelled"
+    assert cancelled_status["progress"]["active"] is False
+    assert service.get_active_progress()["active"] is False

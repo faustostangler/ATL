@@ -17,8 +17,13 @@ class SnapshotMismatchError(AtlasSynthesisError):
     """Raised when commits, snapshots, and deltas_list differ in length."""
 
 
+class SynthesisCancelledError(AtlasSynthesisError):
+    """Raised when an in-flight Atlas synthesis is cancelled via cancel_event."""
+
+
 __all__: list[str] = [
     "AtlasSynthesisError",
     "EmptyHistoryError",
     "SnapshotMismatchError",
+    "SynthesisCancelledError",
 ]

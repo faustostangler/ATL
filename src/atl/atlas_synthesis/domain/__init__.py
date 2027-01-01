@@ -9,6 +9,7 @@ from atl.atlas_synthesis.domain.errors import (
     AtlasSynthesisError,
     EmptyHistoryError,
     SnapshotMismatchError,
+    SynthesisCancelledError,
 )
 from atl.atlas_synthesis.domain.graph_builder import build_edges, slice_snippet
 from atl.atlas_synthesis.domain.metrics import (
@@ -27,6 +28,7 @@ __all__: list[str] = [
     "EmptyHistoryError",
     "SnapshotMismatchError",
     "SourceLookup",
+    "SynthesisCancelledError",
     "build_atlas_payload",
     "build_edges",
     "classify_commit_category",

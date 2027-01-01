@@ -6,6 +6,7 @@ into the JSON-serializable Cockpit payload with strict sibling-branch isolation.
 
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
+from pathlib import PurePosixPath
 from typing import Any
 
 from atl.atlas_synthesis.domain.documents import (
@@ -26,6 +27,33 @@ from atl.contracts.atlas_types import SCHEMA_VERSION, ZonePolicy
 from atl.contracts.git_types import WORKTREE_REV, BranchRecord, CommitRecord
 
 SourceLookup = Callable[[str, str], str | None]
+
+_EXTENSION_LANGUAGE_MAP: dict[str, str] = {
+    ".py": "Python",
+    ".ts": "TypeScript",
+    ".tsx": "TypeScript",
+    ".js": "JavaScript",
+    ".jsx": "JavaScript",
+    ".mjs": "JavaScript",
+    ".cjs": "JavaScript",
+    ".go": "Go",
+    ".rs": "Rust",
+}
+
+
+def _detect_languages(modules: Sequence[dict[str, Any]]) -> list[str]:
+    """Return canonical language names sorted by frequency descending, then alphabetically."""
+    counts: dict[str, int] = {}
+
+    # Tally recognized source extensions across modules in the latest snapshot.
+    for mod in modules:
+        repo_path = str(mod.get("repo_path", ""))
+        ext = PurePosixPath(repo_path).suffix.lower()
+        language = _EXTENSION_LANGUAGE_MAP.get(ext)
+        if language is not None:
+            counts[language] = counts.get(language, 0) + 1
+
+    return [name for name, _count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
 
 
 def _serialize_callable(
@@ -615,9 +643,14 @@ def build_atlas_payload(
         kind = str(item.get("kind", ""))
         lineage_by_kind[kind] = lineage_by_kind.get(kind, 0) + 1
 
+    detected_languages = _detect_languages(
+        commits_payload[-1]["modules"] if commits_payload else ()
+    )
+
     return {
         "schema_version": SCHEMA_VERSION,
         "repo_name": repo_name,
+        "languages": detected_languages,
         "brand_mark": mark,
         "root_pkg": root_pkg,
         "repo_root": repo_root,

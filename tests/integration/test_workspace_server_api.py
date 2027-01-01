@@ -215,3 +215,47 @@ def test_workspace_server_routes_headers_and_clean_repo(
     with pytest.raises(urllib.error.HTTPError) as exc_big:
         urllib.request.urlopen(req_big)
     assert exc_big.value.code == 413
+
+
+def test_workspace_server_progress_and_cancel_endpoints(
+    live_workspace: tuple[str, Path, Path, ThreadingHTTPServer],
+) -> None:
+    """Verify GET /api/progress, status progress field, and POST /api/projects/<slug>/cancel."""
+    base_url, repo, _data_dir, _server = live_workspace
+
+    # Global progress endpoint responds 200 with idle shape before any build starts.
+    with urllib.request.urlopen(f"{base_url}/api/progress") as resp:
+        prog = json.loads(resp.read().decode("utf-8"))
+        assert resp.status == 200
+        assert isinstance(prog["active"], bool)
+        assert prog["active"] is False
+        assert "stage" in prog
+        assert "percent" in prog
+
+    # Load project so we have a valid slug.
+    _, _, loaded = _post_json(f"{base_url}/api/projects/load", {"repo_path": str(repo)})
+    slug = loaded["metadata"]["slug"]
+
+    # Status endpoint includes progress payload.
+    with urllib.request.urlopen(f"{base_url}/api/projects/{slug}/status") as resp:
+        status_data = json.loads(resp.read().decode("utf-8"))
+        assert resp.status == 200
+        assert "progress" in status_data
+        assert status_data["progress"]["stage"] == "done"
+        assert status_data["progress"]["percent"] == 100
+
+    # Cancel endpoint returns 200 with was_running=False when idle.
+    status_cancel, _, cancel_data = _post_json(f"{base_url}/api/projects/{slug}/cancel", {})
+    assert status_cancel == 200
+    assert cancel_data == {"slug": slug, "cancelled": False, "was_running": False}
+
+    # Cancel endpoint rejects invalid slug with HTTP 400.
+    req_bad = urllib.request.Request(
+        f"{base_url}/api/projects/UPPER/cancel",
+        data=b"{}",
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with pytest.raises(urllib.error.HTTPError) as exc_bad:
+        urllib.request.urlopen(req_bad)
+    assert exc_bad.value.code == 400
