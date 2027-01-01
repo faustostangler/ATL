@@ -11912,7 +11912,7 @@
   }
 
   function renderConfigPane() {
-    const commit = activeCommit();
+    const commit = getActiveCommit();
     const bannerEl = document.getElementById("config-security-banner");
     const pillsEl = document.getElementById("config-summary-pills");
     const tbody = document.getElementById("config-tbody");
