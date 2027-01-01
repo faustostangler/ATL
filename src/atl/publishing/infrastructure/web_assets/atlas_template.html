@@ -223,6 +223,16 @@
                 <button type="button" class="btn btn-sm" id="btn-z1-expand-all">Expand All</button>
               </div>
 
+              <label for="attention-filter-select" class="inline-label">Attention</label>
+              <select id="attention-filter-select" class="select-input" aria-label="Attention overlay filter">
+                <option value="all">All entities</option>
+                <option value="hotspots">Hotspots [HOT]</option>
+                <option value="dormant">All Dormant</option>
+                <option value="risk_dormancy">Risk Dormancy [RISK-DORM]</option>
+                <option value="orphans">Structural Orphans [ORPHAN]</option>
+                <option value="hide_frozen">Hide Frozen</option>
+              </select>
+
               <div class="canvas-controls">
                 <span class="pill pill-slate" id="graph-zoom-pct">100%</span>
                 <button type="button" class="btn btn-sm btn-icon" id="btn-zoom-out" aria-label="Zoom out">−</button>
@@ -290,12 +300,27 @@
         <!-- Tab 4: Forest-to-Leaf Tree -->
         <section id="panel-tree" role="tabpanel" aria-labelledby="tab-tree" class="tabpanel" hidden>
           <div class="panel-inner">
-            <div class="subbar">
+            <div class="subbar tree-subbar">
               <label for="tree-filter" class="visually-hidden">Filter tree items</label>
               <input type="search" id="tree-filter" class="text-input" placeholder="Filter contexts, modules, classes, methods...">
+              <div id="tree-kind-chips" class="segmented tree-kind-chips" role="group" aria-label="Filter tree by entity kind">
+                <button type="button" class="seg-btn tree-kind-btn" data-kind="all" aria-pressed="true">All</button>
+                <button type="button" class="seg-btn tree-kind-btn" data-kind="context" aria-pressed="false">Context</button>
+                <button type="button" class="seg-btn tree-kind-btn" data-kind="module" aria-pressed="false">Module</button>
+                <button type="button" class="seg-btn tree-kind-btn" data-kind="class" aria-pressed="false">Class</button>
+                <button type="button" class="seg-btn tree-kind-btn" data-kind="function" aria-pressed="false">Function</button>
+                <button type="button" class="seg-btn tree-kind-btn" data-kind="method" aria-pressed="false">Method</button>
+              </div>
+              <label for="tree-sort-select" class="inline-label">Sort</label>
+              <select id="tree-sort-select" class="select-input" aria-label="Sort tree nodes">
+                <option value="name">Name</option>
+                <option value="loc">LOC</option>
+                <option value="cc">CC</option>
+                <option value="churn">Churn</option>
+              </select>
               <button type="button" class="btn btn-sm" id="btn-tree-expand">Expand All</button>
               <button type="button" class="btn btn-sm" id="btn-tree-collapse">Collapse All</button>
-              <span class="pill pill-slate" id="tree-count">0 items</span>
+              <span class="pill pill-slate" id="tree-count">0 nodes</span>
             </div>
 
             <div class="scroll-frame tree-frame" id="tree-container"></div>
@@ -309,18 +334,50 @@
               <section class="card analytics-card" aria-labelledby="evolution-heading">
                 <div class="card-header">
                   <h2 id="evolution-heading" class="card-title">Evolution Across Commits</h2>
-                  <span class="card-subtitle">Symbols (bars) · Tests (mint) · LOC (blue) — click bar to jump</span>
+                  <div class="evo-legend-badges" aria-label="Evolution chart legend">
+                    <span class="pill pill-slate">Bars: Symbols</span>
+                    <span class="pill pill-green">Green: Tests</span>
+                    <span class="pill pill-blue">Blue dashed: LOC</span>
+                  </div>
                 </div>
                 <svg id="evolution-svg" class="chart-svg" role="img" aria-label="Repository evolution chart"></svg>
               </section>
 
-              <section class="card analytics-card" aria-labelledby="hotspot-heading">
+              <section class="card analytics-card hotspot-card" aria-labelledby="hotspot-heading">
                 <div class="card-header">
-                  <h2 id="hotspot-heading" class="card-title">Hotspot Scatter</h2>
-                  <span class="card-subtitle">Churn (reachable commits) vs Max CC · Bubble size = LOC — click bubble</span>
+                  <h2 id="hotspot-heading" class="card-title">Hotspots &amp; Operational Dormancy Map</h2>
+                  <span class="card-subtitle">Recent Churn vs Max CC · Bubble size = LOC · Dashed stroke = missing tests/docs</span>
                 </div>
-                <svg id="hotspot-svg" class="chart-svg" role="img" aria-label="Module hotspot scatter plot"></svg>
-                <div id="hotspot-empty" class="hotspot-empty" hidden></div>
+                <div class="hotspot-controls">
+                  <label for="hotspot-window-select" class="inline-label">Window</label>
+                  <select id="hotspot-window-select" class="select-input" aria-label="Recency window">
+                    <option value="commits:20">Last 20 commits</option>
+                    <option value="commits:10">Last 10 commits</option>
+                    <option value="commits:50">Last 50 commits</option>
+                    <option value="days:30">Last 30 days</option>
+                    <option value="days:90">Last 90 days</option>
+                  </select>
+                  <div id="hotspot-category-filters" class="segmented hotspot-category-filters" role="group" aria-label="Filter by operational category">
+                    <button type="button" class="seg-btn hotspot-cat-btn" data-category="all" aria-pressed="true">All</button>
+                    <button type="button" class="seg-btn hotspot-cat-btn" data-category="hotspot_candidate" aria-pressed="false">Hotspots</button>
+                    <button type="button" class="seg-btn hotspot-cat-btn" data-category="risk_dormancy_candidate" aria-pressed="false">Risk Dormancy</button>
+                    <button type="button" class="seg-btn hotspot-cat-btn" data-category="stable_foundation_candidate" aria-pressed="false">Stable Foundation</button>
+                    <button type="button" class="seg-btn hotspot-cat-btn" data-category="structural_orphan_candidate" aria-pressed="false">Structural Orphans</button>
+                    <button type="button" class="seg-btn hotspot-cat-btn" data-category="declared_frozen" aria-pressed="false">Declared Frozen</button>
+                  </div>
+                  <label class="checkbox-label">
+                    <input type="checkbox" id="chk-hotspot-hide-frozen">
+                    <span>Hide frozen</span>
+                  </label>
+                </div>
+                <div id="hotspot-rule-summary" class="hotspot-rule-summary"></div>
+                <div class="hotspot-map-layout">
+                  <div class="hotspot-scatter-pane">
+                    <svg id="hotspot-svg" class="chart-svg" role="img" aria-label="Module hotspot and operational dormancy scatter plot"></svg>
+                    <div id="hotspot-empty" class="hotspot-empty" hidden></div>
+                  </div>
+                  <div id="hotspot-candidates" class="hotspot-candidates" aria-label="Ranked hotspot and dormancy candidates"></div>
+                </div>
               </section>
             </div>
 
@@ -329,6 +386,7 @@
                 <h2 id="lineage-heading" class="card-title">Symbol Lineage Ledger</h2>
                 <div id="lineage-scope-summary" class="lineage-scope-summary"></div>
                 <div class="lineage-filters">
+                  <span class="pill pill-slate" id="lineage-result-count">Showing 0 of 0 matches</span>
                   <label for="lineage-filter" class="visually-hidden">Filter symbol lineage</label>
                   <input type="search" id="lineage-filter" class="text-input" placeholder="Filter module, symbol, summary...">
                   <label for="lineage-state-filter" class="visually-hidden">Filter by lineage state</label>
@@ -336,6 +394,7 @@
                     <option value="all">All states</option>
                     <option value="active">Active</option>
                     <option value="modified">Modified</option>
+                    <option value="renamed">Renamed</option>
                     <option value="removed">Removed</option>
                   </select>
                 </div>
@@ -345,17 +404,20 @@
                   <caption class="visually-hidden">Tracked symbol lineage across repository commits</caption>
                   <thead>
                     <tr>
-                      <th scope="col">Module</th>
-                      <th scope="col">Kind</th>
-                      <th scope="col">Symbol</th>
-                      <th scope="col">State</th>
-                      <th scope="col">Created</th>
-                      <th scope="col">Last Change</th>
+                      <th scope="col" data-sort="module"><button type="button" class="lineage-sort-btn" data-sort="module">Module</button></th>
+                      <th scope="col" data-sort="kind"><button type="button" class="lineage-sort-btn" data-sort="kind">Kind</button></th>
+                      <th scope="col" data-sort="symbol"><button type="button" class="lineage-sort-btn" data-sort="symbol">Symbol</button></th>
+                      <th scope="col" data-sort="state"><button type="button" class="lineage-sort-btn" data-sort="state">State</button></th>
+                      <th scope="col" data-sort="created"><button type="button" class="lineage-sort-btn" data-sort="created">Created</button></th>
+                      <th scope="col" data-sort="last"><button type="button" class="lineage-sort-btn" data-sort="last">Last Change</button></th>
                       <th scope="col">Summary</th>
                     </tr>
                   </thead>
                   <tbody id="lineage-tbody"></tbody>
                 </table>
+              </div>
+              <div id="lineage-pagination" class="lineage-pagination" hidden>
+                <button type="button" class="btn btn-sm" id="btn-lineage-show-more">Show more</button>
               </div>
             </section>
           </div>

@@ -1199,3 +1199,368 @@ def test_wave17c_css_treemap_and_dsm_styles() -> None:
     )
     for sel in required_selectors:
         assert sel in css, f"Missing required Wave 17c CSS selector: {sel}"
+
+
+def test_wave18a_template_forest_evolution_hotspots_attention_and_lineage() -> None:
+    """Confirm Wave 18a template hooks for Forest, Evolution, Hotspots, Attention, and Lineage."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    forest_tokens = (
+        'id="tree-kind-chips"',
+        'data-kind="all"',
+        'data-kind="context"',
+        'data-kind="module"',
+        'data-kind="class"',
+        'data-kind="function"',
+        'data-kind="method"',
+        'id="tree-sort-select"',
+        'value="name"',
+        'value="loc"',
+        'value="cc"',
+        'value="churn"',
+    )
+    for token in forest_tokens:
+        assert token in html, f"Missing required Wave 18a Forest hook: {token}"
+
+    evolution_tokens = (
+        "Bars: Symbols",
+        "Green: Tests",
+        "Blue dashed: LOC",
+    )
+    for token in evolution_tokens:
+        assert token in html, f"Missing required Wave 18a Evolution hook: {token}"
+
+    hotspot_tokens = (
+        "Hotspots &amp; Operational Dormancy Map",
+        'id="hotspot-window-select"',
+        "Last 20 commits",
+        "Last 10 commits",
+        "Last 50 commits",
+        "Last 30 days",
+        "Last 90 days",
+        'id="hotspot-category-filters"',
+        'id="chk-hotspot-hide-frozen"',
+        'id="hotspot-rule-summary"',
+        'id="hotspot-candidates"',
+        'id="attention-filter-select"',
+        'value="hotspots"',
+        'value="dormant"',
+        'value="risk_dormancy"',
+        'value="orphans"',
+        'value="hide_frozen"',
+    )
+    for token in hotspot_tokens:
+        assert token in html, f"Missing required Wave 18a Hotspot/Attention hook: {token}"
+
+    lineage_tokens = (
+        'data-sort="module"',
+        'data-sort="kind"',
+        'data-sort="symbol"',
+        'data-sort="state"',
+        'data-sort="created"',
+        'data-sort="last"',
+        'id="lineage-result-count"',
+        'id="lineage-pagination"',
+        'id="btn-lineage-show-more"',
+        'value="renamed"',
+    )
+    for token in lineage_tokens:
+        assert token in html, f"Missing required Wave 18a Lineage hook: {token}"
+
+
+def test_wave18a_js_contracts_and_zero_innerhtml() -> None:
+    """Verify Wave 18a JS helper names, labels, caveats, and zero innerHTML."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "function appendHighlightedText(",
+        "function classifyModuleHotspotDormancy(",
+        "function moduleMatchesAttentionFilter(",
+        "tree-match",
+        "visible (incl. ancestors)",
+        "All-time churn fallback (rebuild for recency)",
+        (
+            "No resolved static dependents; does not prove dead code "
+            "(dynamic, CLI, or external entry points may exist)."
+        ),
+        "[HOT]",
+        "[RISK-DORM]",
+        "[STABLE]",
+        "[ORPHAN]",
+        "[FROZEN]",
+        "View in Blueprint",
+        "Commit #",
+        "Showing ",
+        " of ",
+        " matches",
+        "Show more",
+        "treeKindFilter",
+        "treeSort",
+        "attentionFilter",
+        "hotspotWindow",
+        "hotspotCategoryFilter",
+        "hotspotHideFrozen",
+        "lineageSortCol",
+        "lineageSortDir",
+        "lineageLimit",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 18a JS token: {token}"
+
+    assert "innerHTML" not in js
+
+
+def test_wave18a_js_append_highlighted_text_unit() -> None:
+    """Execute `appendHighlightedText` via Node.js verifying safe `<mark>` DOM creation."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    fn_match = re.search(
+        r"function appendHighlightedText\(parent, text, query\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert fn_match is not None, "appendHighlightedText not found in atlas.js"
+
+    script = (
+        fn_match.group(0)
+        + """
+const assert = require("assert");
+global.document = {
+  createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+  createElement: (tag) => ({
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    className: "",
+    textContent: "",
+    children: [],
+    appendChild(c) { this.children.push(c); return c; },
+  }),
+};
+
+const parent = {
+  children: [],
+  appendChild(c) { this.children.push(c); return c; },
+};
+appendHighlightedText(parent, "AtlasEngineModule", "engine");
+assert.strictEqual(parent.children.length, 3);
+assert.strictEqual(parent.children[0].textContent, "Atlas");
+assert.strictEqual(parent.children[1].tagName, "MARK");
+assert.strictEqual(parent.children[1].className, "tree-match");
+assert.strictEqual(parent.children[1].textContent, "Engine");
+assert.strictEqual(parent.children[2].textContent, "Module");
+
+const emptyParent = {
+  children: [],
+  appendChild(c) { this.children.push(c); return c; },
+};
+appendHighlightedText(emptyParent, "PlainName", "");
+assert.strictEqual(emptyParent.children.length, 1);
+assert.strictEqual(emptyParent.children[0].nodeType, 3);
+assert.strictEqual(emptyParent.children[0].textContent, "PlainName");
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave18a_js_classify_module_hotspot_dormancy_unit() -> None:
+    """Execute `classifyModuleHotspotDormancy` via Node.js verifying all 7 categories and guards."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    fn_match = re.search(
+        (
+            r"function classifyModuleHotspotDormancy"
+            r"\(mod, commit, dependentsCount, rules\)\s*\{.*?\n  \}"
+        ),
+        js,
+        re.DOTALL,
+    )
+    assert fn_match is not None, "classifyModuleHotspotDormancy not found in atlas.js"
+
+    script = (
+        fn_match.group(0)
+        + """
+const assert = require("assert");
+const commit = { index: 40, ts: 1800000000 };
+const rules = {
+  windowMode: "commits",
+  windowValue: 20,
+  minAgeCommits: 5,
+  hotspotMinRecentChurn: 3,
+  highCC: 10,
+  highLoc: 200,
+  goodDocCov: 0.5,
+};
+
+// 1. Declared frozen
+const frozen = classifyModuleHotspotDormancy(
+  {
+    declared_frozen: true,
+    age_commits: 30,
+    last_touch_index: 5,
+    touch_indices: [5],
+    complexity_max: 2,
+    loc: 50,
+  },
+  commit,
+  1,
+  rules
+);
+assert.strictEqual(frozen.category, "declared_frozen");
+assert.strictEqual(frozen.badge, "[FROZEN]");
+
+// 2. Hotspot candidate
+const hotspot = classifyModuleHotspotDormancy(
+  {
+    age_commits: 25,
+    last_touch_index: 40,
+    touch_indices: [25, 30, 35, 40],
+    complexity_max: 14,
+    loc: 240,
+    docstring_coverage: 0.2,
+  },
+  commit,
+  2,
+  rules
+);
+assert.strictEqual(hotspot.category, "hotspot_candidate");
+assert.strictEqual(hotspot.badge, "[HOT]");
+assert.strictEqual(hotspot.recentChurn, 4);
+
+// 3. New module guard: never dormant even with 0 dependents and 0 recent touches
+const brandNew = classifyModuleHotspotDormancy(
+  {
+    age_commits: 2,
+    last_touch_index: 39,
+    touch_indices: [39],
+    complexity_max: 15,
+    loc: 250,
+    docstring_coverage: 0.0,
+  },
+  commit,
+  0,
+  rules
+);
+assert.strictEqual(brandNew.category, "active_normal");
+
+// 4. Risk dormancy candidate (mature, untouched, high CC/LOC)
+const riskDorm = classifyModuleHotspotDormancy(
+  {
+    age_commits: 30,
+    last_touch_index: 5,
+    touch_indices: [2, 5],
+    complexity_max: 15,
+    loc: 260,
+    docstring_coverage: 0.1,
+  },
+  commit,
+  2,
+  rules
+);
+assert.strictEqual(riskDorm.category, "risk_dormancy_candidate");
+assert.strictEqual(riskDorm.badge, "[RISK-DORM]");
+
+// 5. Stable foundation candidate (mature, untouched, dependents > 0, low CC, good doc coverage)
+const stable = classifyModuleHotspotDormancy(
+  {
+    age_commits: 30,
+    last_touch_index: 5,
+    touch_indices: [2, 5],
+    complexity_max: 4,
+    loc: 120,
+    docstring_coverage: 0.8,
+  },
+  commit,
+  4,
+  rules
+);
+assert.strictEqual(stable.category, "stable_foundation_candidate");
+assert.strictEqual(stable.badge, "[STABLE]");
+
+// 6. Structural orphan candidate (mature, untouched, 0 dependents) ALWAYS has caveat
+const orphan = classifyModuleHotspotDormancy(
+  {
+    age_commits: 30,
+    last_touch_index: 5,
+    touch_indices: [2, 5],
+    complexity_max: 3,
+    loc: 80,
+    docstring_coverage: 0.7,
+  },
+  commit,
+  0,
+  rules
+);
+assert.strictEqual(orphan.category, "structural_orphan_candidate");
+assert.strictEqual(orphan.badge, "[ORPHAN]");
+assert.strictEqual(
+  orphan.caveat,
+  "No resolved static dependents; does not prove dead code " +
+    "(dynamic, CLI, or external entry points may exist)."
+);
+
+// 7. Dormant other (mature, untouched, dependents > 0, low doc coverage, low CC)
+const dormOther = classifyModuleHotspotDormancy(
+  {
+    age_commits: 30,
+    last_touch_index: 5,
+    touch_indices: [2, 5],
+    complexity_max: 3,
+    loc: 80,
+    docstring_coverage: 0.1,
+  },
+  commit,
+  2,
+  rules
+);
+assert.strictEqual(dormOther.category, "dormant_other");
+
+// 8. Fallback payload lacking touch_indices & last_touch_index/age_commits refuses dormancy
+const legacyFallback = classifyModuleHotspotDormancy(
+  { churn: 2, complexity_max: 12, loc: 220, docstring_coverage: 0.1 },
+  commit,
+  0,
+  rules
+);
+assert.strictEqual(legacyFallback.category, "active_normal");
+assert.ok(legacyFallback.caveat.includes("All-time churn fallback (rebuild for recency)"));
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave18a_css_selectors() -> None:
+    """Verify Wave 18a CSS selectors for Forest, Hotspots & Dormancy, Attention, and Lineage."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".tree-match",
+        ".tree-kind-chips",
+        ".hotspot-map-layout",
+        ".hotspot-candidates",
+        ".hotspot-candidate-card",
+        ".hotspot-controls",
+        ".lineage-sort-btn",
+        ".lineage-pagination",
+        ".attention-badge",
+        ".is-dimmed-attention",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 18a CSS selector: {sel}"
