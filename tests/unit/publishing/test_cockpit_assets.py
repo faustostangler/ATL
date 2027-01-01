@@ -2181,7 +2181,7 @@ def test_wave19a_css_selectors() -> None:
 
 
 def test_wave19b_template_nav_saved_views_help_and_a11y_tables() -> None:
-    """Verify Wave 19b template controls for nav history, URL notice, saved views, help, and tables."""
+    """Verify Wave 19b template controls for nav history, notice, saved views, help, tables."""
     html = _read_asset(TEMPLATE_PATH)
 
     required_tokens = (
@@ -2422,7 +2422,7 @@ assert.strictEqual(parseAtlasHashState(""), null);
 
 
 def test_wave19b_css_selectors() -> None:
-    """Verify Wave 19b CSS selectors for source preview, notice banner, saved views, help, and tables."""
+    """Verify Wave 19b CSS selectors for preview, notice, saved views, help, and tables."""
     css = _read_asset(CSS_PATH)
 
     required_selectors = (

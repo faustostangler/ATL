@@ -2090,29 +2090,82 @@
     const cancelBannerBtn = document.getElementById("btn-cancel-banner");
     if (cancelBannerBtn) cancelBannerBtn.addEventListener("click", () => { void cancelActiveAnalysis(); });
 
+    const navBackBtn = document.getElementById("btn-nav-back");
+    if (navBackBtn) navBackBtn.addEventListener("click", () => stepNavHistory(-1));
+    const navFwdBtn = document.getElementById("btn-nav-fwd");
+    if (navFwdBtn) navFwdBtn.addEventListener("click", () => stepNavHistory(1));
+
+    const dismissUrlNoticeBtn = document.getElementById("btn-dismiss-url-notice");
+    if (dismissUrlNoticeBtn) {
+      dismissUrlNoticeBtn.addEventListener("click", () => {
+        const notice = document.getElementById("url-restore-notice");
+        if (notice) notice.hidden = true;
+      });
+    }
+
     initSearchDialog();
     initInspectorResizer();
     initGlossaryDialog();
+    initHelpDialog();
+    initSavedViewsMenu();
 
     document.addEventListener("keydown", (e) => {
       const tag = (e.target && e.target.tagName) || "";
-      const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+      const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(e.target && e.target.isContentEditable);
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         openSearchDialog();
       } else if (!inInput && e.key === "/") {
         e.preventDefault();
         openSearchDialog();
+      } else if (!inInput && e.key === "?") {
+        e.preventDefault();
+        openHelpDialog();
+      } else if (!inInput && e.altKey && e.key === "ArrowLeft") {
+        e.preventDefault();
+        stepNavHistory(-1);
+      } else if (!inInput && e.altKey && e.key === "ArrowRight") {
+        e.preventDefault();
+        stepNavHistory(1);
       } else if (!inInput && e.key === "ArrowLeft" && !e.altKey && !e.metaKey) {
         if (document.activeElement && document.activeElement.getAttribute("role") === "tab") return;
         stepCommit(-1);
       } else if (!inInput && e.key === "ArrowRight" && !e.altKey && !e.metaKey) {
         if (document.activeElement && document.activeElement.getAttribute("role") === "tab") return;
         stepCommit(1);
+      } else if (!inInput && e.key === " " && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (tag === "BUTTON" || tag === "A") return;
+        e.preventDefault();
+        togglePlay();
+      } else if (!inInput && !e.ctrlKey && !e.metaKey && !e.altKey && /^[1-5]$/.test(e.key)) {
+        const panelMap = ["panel-graph", "panel-treemap", "panel-dsm", "panel-tree", "panel-analytics"];
+        const targetPanel = panelMap[Number(e.key) - 1];
+        const tabBtn = document.querySelector(`[role="tab"][data-panel="${targetPanel}"]`);
+        if (tabBtn) {
+          e.preventDefault();
+          activateTab(tabBtn);
+        }
+      } else if (!inInput && !e.ctrlKey && !e.metaKey && !e.altKey && /^[0-3]$/.test(e.key)) {
+        if (state.activeTab === "panel-graph") {
+          e.preventDefault();
+          setSemanticZoom(Number(e.key));
+        }
+      }
+    });
+
+    window.addEventListener("hashchange", () => {
+      if (isSyncingHash) return;
+      if (window.location.hash && window.location.hash.startsWith("#v=1")) {
+        restoreAtlasHashState(window.location.hash);
       }
     });
 
     hydratePayload(initialPayload);
+    if (window.location.hash && window.location.hash.startsWith("#v=1")) {
+      restoreAtlasHashState(window.location.hash);
+    } else {
+      pushNavHistory(true);
+    }
     initWorkspaceServerMode();
   }
 
@@ -2218,6 +2271,8 @@
     state.activeTab = tab.dataset.panel;
     renderActivePanel();
     renderInspector();
+    syncAtlasHashState();
+    pushNavHistory(false);
   }
 
   function setSemanticZoom(z) {
@@ -2231,6 +2286,8 @@
     stubChk.checked = state.showStubs;
     renderBlueprintGraph();
     renderInspector();
+    syncAtlasHashState();
+    pushNavHistory(false);
   }
 
   function toggleInspector(force) {
@@ -2270,15 +2327,49 @@
     return !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed);
   }
 
+  const EDITOR_URI_STORAGE_KEY = "atl_editor_uri_template";
+  const SAVED_VIEWS_STORAGE_KEY = "atl_saved_views_v1";
   const SAFE_EDITOR_URI_TEMPLATES = [
     "vscode://file/{path}:{line}",
     "vscode-insiders://file/{path}:{line}",
     "cursor://file/{path}:{line}",
+    "windsurf://file/{path}:{line}",
     "zed://file/{path}:{line}",
-    "idea://open?file={path}&line={line}",
     "pycharm://open?file={path}&line={line}",
+    "idea://open?file={path}&line={line}",
     "subl://open?url=file://{path}&line={line}",
   ];
+
+  function validateEditorUriTemplate(rawTemplate) {
+    const chosen = String(rawTemplate || "").trim();
+    if (!chosen) return { valid: false, reason: "Template cannot be empty." };
+    if (/[\x00-\x1f\x7f\s"'<>`\\]/.test(chosen)) {
+      return { valid: false, reason: "Template contains disallowed characters or whitespace." };
+    }
+    if (!/^(vscode|vscode-insiders|cursor|windsurf|zed|pycharm|idea):\/\//i.test(chosen)) {
+      return {
+        valid: false,
+        reason: "Scheme not allowlisted. Use vscode://, vscode-insiders://, cursor://, windsurf://, zed://, pycharm://, or idea://.",
+      };
+    }
+    if (!chosen.includes("{path}")) {
+      return { valid: false, reason: "Template must include the {path} placeholder." };
+    }
+    return { valid: true, template: chosen };
+  }
+
+  function getConfiguredEditorUriTemplate() {
+    try {
+      const stored = window.localStorage.getItem(EDITOR_URI_STORAGE_KEY);
+      if (stored) {
+        const check = validateEditorUriTemplate(stored);
+        if (check.valid) return check.template;
+      }
+    } catch (_err) {
+      // Ignore sandboxed storage access errors.
+    }
+    return SAFE_EDITOR_URI_TEMPLATES[0];
+  }
 
   function isSafeRepoRelativePath(rawPath) {
     const p = String(rawPath || "").trim();
@@ -2295,7 +2386,9 @@
     const parsedLine = Number(lineno);
     if (!Number.isInteger(parsedLine) || parsedLine < 1) return "";
     const chosen = template ? String(template).trim() : SAFE_EDITOR_URI_TEMPLATES[0];
-    if (!SAFE_EDITOR_URI_TEMPLATES.includes(chosen)) return "";
+    if (/[\x00-\x1f\x7f\s"'<>`\\]/.test(chosen)) return "";
+    if (!/^(vscode|vscode-insiders|cursor|windsurf|zed|pycharm|idea):\/\//i.test(chosen)) return "";
+    if (!chosen.includes("{path}")) return "";
     const fullPath = `${root}/${String(repoPath).trim()}`;
     return chosen.replace("{path}", fullPath).replace("{line}", String(parsedLine));
   }
@@ -2436,6 +2529,637 @@
       if (!dialog.open) dialog.showModal();
     });
     installDialogLightDismissFallback(dialog);
+  }
+
+  // ── Wave 19b: Navigation History Stack (P2-02 / ATLAS-D02) ─────────────────
+  const NAV_HISTORY_MAX = 100;
+  let navHistory = [];
+  let navCursor = -1;
+  let isRestoringHistory = false;
+  let isRestoringHash = false;
+  let isSyncingHash = false;
+
+  function makeNavEntry(commit) {
+    const c = commit || getActiveCommit();
+    const sha = c ? String(c.short_sha || (c.sha ? String(c.sha).slice(0, 7) : "")) : "";
+    return {
+      tab: state.activeTab,
+      lens: state.lens,
+      z: state.zoomLevel,
+      branch: state.activeBranch,
+      sha,
+      ctx: (state.scope && state.scope.context) || "",
+      mod: (state.scope && state.scope.module) || "",
+      cls: (state.scope && state.scope.cls) || "",
+      sel: (state.selected && state.selected.id) || "",
+      size: state.graphSizeMetric || "uniform",
+      attn: state.attentionFilter || "all",
+      gen: Boolean(state.includeGenerated),
+      stubs: Boolean(state.showStubs),
+    };
+  }
+
+  function navEntryKey(entry) {
+    return JSON.stringify(entry);
+  }
+
+  function updateNavHistoryButtons() {
+    const backBtn = document.getElementById("btn-nav-back");
+    const fwdBtn = document.getElementById("btn-nav-fwd");
+    if (backBtn) backBtn.disabled = navCursor <= 0;
+    if (fwdBtn) fwdBtn.disabled = navCursor < 0 || navCursor >= navHistory.length - 1;
+  }
+
+  function pushNavHistory(forceReplace) {
+    if (isRestoringHistory || isRestoringHash) return;
+    const entry = makeNavEntry();
+    const key = navEntryKey(entry);
+    if (navCursor >= 0 && navHistory[navCursor] && navEntryKey(navHistory[navCursor]) === key) {
+      return;
+    }
+    if (forceReplace && navHistory.length === 0) {
+      navHistory = [entry];
+      navCursor = 0;
+      updateNavHistoryButtons();
+      return;
+    }
+    if (navCursor < navHistory.length - 1) {
+      navHistory = navHistory.slice(0, navCursor + 1);
+    }
+    navHistory.push(entry);
+    if (navHistory.length > NAV_HISTORY_MAX) {
+      navHistory.shift();
+    }
+    navCursor = navHistory.length - 1;
+    updateNavHistoryButtons();
+  }
+
+  function stepNavHistory(delta) {
+    const nextIdx = navCursor + delta;
+    if (nextIdx < 0 || nextIdx >= navHistory.length) return;
+    navCursor = nextIdx;
+    const entry = navHistory[navCursor];
+    updateNavHistoryButtons();
+    if (!entry) return;
+    isRestoringHistory = true;
+    try {
+      applyParsedStateFields(entry, false);
+    } finally {
+      isRestoringHistory = false;
+    }
+    syncAtlasHashState();
+  }
+
+  // ── Wave 19b: URL Hash State Serialization & Saved Views (P2-03 / ATLAS-D03) ─
+  function serializeAtlasHashState(stateObj, commit) {
+    const s = stateObj && typeof stateObj === "object" ? stateObj : {};
+    const scope = s.scope && typeof s.scope === "object" ? s.scope : {};
+    const sha = commit && (commit.short_sha || (commit.sha ? String(commit.sha).slice(0, 7) : ""));
+    const params = [
+      ["v", "1"],
+      ["tab", s.activeTab || "panel-graph"],
+      ["lens", s.lens || "architecture"],
+      ["z", String(Number.isFinite(Number(s.zoomLevel)) ? Number(s.zoomLevel) : 0)],
+      ["ctx", scope.context || ""],
+      ["mod", scope.module || ""],
+      ["cls", scope.cls || ""],
+      ["branch", s.activeBranch || ""],
+      ["sha", sha ? String(sha) : ""],
+      ["sel", (s.selected && s.selected.id) || ""],
+      ["size", s.graphSizeMetric || "uniform"],
+      ["attn", s.attentionFilter || "all"],
+      ["gen", s.includeGenerated ? "1" : "0"],
+      ["stubs", s.showStubs === false ? "0" : "1"],
+    ];
+    return "#" + params.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`).join("&");
+  }
+
+  function parseAtlasHashState(hashStr) {
+    const raw = String(hashStr || "").trim().replace(/^#/, "");
+    if (!raw) return null;
+    const out = {};
+    for (const pair of raw.split("&")) {
+      if (!pair) continue;
+      const eq = pair.indexOf("=");
+      if (eq <= 0) continue;
+      let k = "";
+      let v = "";
+      try {
+        k = decodeURIComponent(pair.slice(0, eq));
+        v = decodeURIComponent(pair.slice(eq + 1));
+      } catch (_err) {
+        continue;
+      }
+      if (k === "z") {
+        const num = Number(v);
+        out.z = Number.isFinite(num) ? Math.max(0, Math.min(3, Math.trunc(num))) : 0;
+      } else if (k === "gen") {
+        out.gen = v === "1" || v === "true";
+      } else if (k === "stubs") {
+        out.stubs = !(v === "0" || v === "false");
+      } else if (
+        k === "v" || k === "tab" || k === "lens" || k === "ctx" ||
+        k === "mod" || k === "cls" || k === "branch" || k === "sha" ||
+        k === "sel" || k === "size" || k === "attn"
+      ) {
+        out[k] = v;
+      }
+    }
+    return out;
+  }
+
+  function syncAtlasHashState() {
+    if (isRestoringHash) return;
+    if (typeof window === "undefined" || !window.history || typeof window.history.replaceState !== "function") return;
+    const hash = serializeAtlasHashState(state, getActiveCommit());
+    if (window.location.hash === hash) return;
+    isSyncingHash = true;
+    try {
+      window.history.replaceState(null, "", hash);
+    } catch (_err) {
+      // Ignore restricted history state environments.
+    } finally {
+      isSyncingHash = false;
+    }
+  }
+
+  function showUrlRestoreNotice(missingItems) {
+    const notice = document.getElementById("url-restore-notice");
+    const textEl = document.getElementById("url-restore-notice-text");
+    if (!notice || !textEl) return;
+    if (!missingItems || !missingItems.length) {
+      notice.hidden = true;
+      textEl.textContent = "";
+      return;
+    }
+    textEl.textContent = `Some shared view items could not be restored: ${missingItems.join(", ")}. Showing closest valid view.`;
+    notice.hidden = false;
+  }
+
+  function findEntityByIdInCommit(commit, entityId) {
+    if (!commit || !entityId) return null;
+    for (const c of commit.contexts || []) {
+      if (c.id === entityId || c.name === entityId) {
+        return { kind: "context", id: c.id, name: c.name || c.id, context: c.id, data: c };
+      }
+    }
+    for (const m of commit.modules || []) {
+      if (m.id === entityId || m.module_name === entityId || m.path === entityId) {
+        return { kind: "module", id: m.id, name: m.short_name || m.module_name || m.id, module: m.id, context: m.context, data: m };
+      }
+      for (const cls of m.classes || []) {
+        if (cls.id === entityId || cls.qualified_name === entityId) {
+          return { kind: "class", id: cls.id, name: cls.name || cls.id, module: m.id, context: m.context, data: cls };
+        }
+        for (const meth of cls.methods || []) {
+          if (meth.id === entityId || meth.qualified_name === entityId) {
+            return { kind: "method", id: meth.id, name: meth.name || meth.id, module: m.id, context: m.context, data: meth };
+          }
+        }
+      }
+      for (const fn of m.functions || []) {
+        if (fn.id === entityId || fn.qualified_name === entityId) {
+          return { kind: "function", id: fn.id, name: fn.name || fn.id, module: m.id, context: m.context, data: fn };
+        }
+      }
+    }
+    return null;
+  }
+
+  function applyParsedStateFields(parsed, reportMissing) {
+    const missing = [];
+    if (!parsed) return missing;
+
+    const validTabs = new Set(["panel-graph", "panel-treemap", "panel-dsm", "panel-tree", "panel-analytics"]);
+    if (parsed.tab && validTabs.has(parsed.tab)) {
+      state.activeTab = parsed.tab;
+      document.querySelectorAll('[role="tab"]').forEach((t) => {
+        const isSel = t.dataset.panel === parsed.tab;
+        t.setAttribute("aria-selected", String(isSel));
+        t.setAttribute("tabindex", isSel ? "0" : "-1");
+        const panel = document.getElementById(t.dataset.panel);
+        if (panel) panel.hidden = !isSel;
+      });
+    }
+
+    const validLenses = new Set(["architecture", "diff", "hotspots", "quality", "adr"]);
+    if (parsed.lens && validLenses.has(parsed.lens)) {
+      state.lens = parsed.lens;
+      const lensSel = document.getElementById("lens-select");
+      if (lensSel) lensSel.value = parsed.lens;
+    }
+
+    if (typeof parsed.z === "number" && Number.isFinite(parsed.z)) {
+      state.zoomLevel = clamp(parsed.z, 0, 3);
+      document.querySelectorAll(".zoom-btn").forEach((b) => {
+        b.setAttribute("aria-pressed", String(Number(b.dataset.zoom) === state.zoomLevel));
+      });
+    }
+
+    if (parsed.size) {
+      state.graphSizeMetric = parsed.size;
+      const sizeSel = document.getElementById("graph-size-metric");
+      if (sizeSel) sizeSel.value = parsed.size;
+    }
+
+    if (parsed.attn) {
+      state.attentionFilter = parsed.attn;
+      const attSel = document.getElementById("attention-filter-select");
+      if (attSel) attSel.value = parsed.attn;
+    }
+
+    if (typeof parsed.gen === "boolean") {
+      state.includeGenerated = parsed.gen;
+      const genChk = document.getElementById("chk-include-generated");
+      if (genChk) genChk.checked = parsed.gen;
+    }
+
+    if (typeof parsed.stubs === "boolean") {
+      state.showStubs = parsed.stubs;
+      const stubChk = document.getElementById("chk-show-stubs");
+      if (stubChk) stubChk.checked = parsed.stubs;
+    }
+
+    if (parsed.branch) {
+      const targetBranch = branches.find((b) => b.name === parsed.branch);
+      if (targetBranch) {
+        state.activeBranch = targetBranch.name;
+        const bSel = document.getElementById("branch-select");
+        if (bSel) bSel.value = targetBranch.name;
+        syncSliderBounds();
+      } else {
+        missing.push(`branch "${parsed.branch}"`);
+      }
+    }
+
+    if (parsed.sha) {
+      const wanted = String(parsed.sha).toLowerCase();
+      const matchCommit = commits.find((c) => {
+        const s = String(c.sha || "").toLowerCase();
+        const ss = String(c.short_sha || "").toLowerCase();
+        return ss === wanted || (s && s.startsWith(wanted));
+      });
+      if (matchCommit) {
+        const indices = getActiveBranchIndices();
+        const pos = indices.indexOf(matchCommit.index);
+        if (pos >= 0) {
+          state.branchPos = pos;
+          state.commitIndex = matchCommit.index;
+          const slider = document.getElementById("time-slider");
+          if (slider) {
+            slider.value = String(pos);
+            syncSliderProgress(slider);
+          }
+        } else {
+          state.commitIndex = matchCommit.index;
+        }
+      } else {
+        missing.push(`commit "${parsed.sha}"`);
+      }
+    }
+
+    const commit = getActiveCommit();
+    const nextScope = { context: null, module: null, cls: null };
+    if (parsed.ctx && commit) {
+      const ctxOk = (commit.contexts || []).some((c) => c.id === parsed.ctx || c.name === parsed.ctx);
+      if (ctxOk) nextScope.context = parsed.ctx;
+      else missing.push(`context "${parsed.ctx}"`);
+    }
+    if (parsed.mod && commit) {
+      const modOk = (commit.modules || []).some((m) => m.id === parsed.mod || m.module_name === parsed.mod);
+      if (modOk) nextScope.module = parsed.mod;
+      else missing.push(`module "${parsed.mod}"`);
+    }
+    if (parsed.cls && commit) {
+      let clsOk = false;
+      for (const m of commit.modules || []) {
+        if ((m.classes || []).some((cl) => cl.id === parsed.cls || cl.name === parsed.cls)) {
+          clsOk = true;
+          break;
+        }
+      }
+      if (clsOk) nextScope.cls = parsed.cls;
+      else missing.push(`class "${parsed.cls}"`);
+    }
+    state.scope = nextScope;
+
+    if (parsed.sel && commit) {
+      const found = findEntityByIdInCommit(commit, parsed.sel);
+      if (found) {
+        state.selected = found;
+        state.selectedIds = [found.id];
+      } else {
+        state.selected = null;
+        state.selectedIds = [];
+        missing.push(`symbol "${parsed.sel}"`);
+      }
+    } else if (!parsed.sel) {
+      state.selected = null;
+      state.selectedIds = [];
+    }
+
+    state.diffCache = null;
+    if (reportMissing) showUrlRestoreNotice(missing);
+    renderScopeControls();
+    renderAll();
+    return missing;
+  }
+
+  function restoreAtlasHashState(hashStr) {
+    const parsed = parseAtlasHashState(hashStr);
+    if (!parsed) return;
+    isRestoringHash = true;
+    try {
+      applyParsedStateFields(parsed, true);
+    } finally {
+      isRestoringHash = false;
+    }
+    pushNavHistory(true);
+  }
+
+  function loadSavedViewsFromStorage() {
+    try {
+      const raw = window.localStorage.getItem(SAVED_VIEWS_STORAGE_KEY);
+      if (!raw) return [];
+      const arr = JSON.parse(raw);
+      return Array.isArray(arr) ? arr.filter((v) => v && typeof v.name === "string" && typeof v.hash === "string") : [];
+    } catch (_err) {
+      return [];
+    }
+  }
+
+  function saveViewsToStorage(views) {
+    try {
+      window.localStorage.setItem(SAVED_VIEWS_STORAGE_KEY, JSON.stringify(views));
+    } catch (_err) {
+      // Ignore quota or sandboxed storage errors.
+    }
+  }
+
+  function renderSavedViewsList() {
+    const listEl = document.getElementById("saved-views-list");
+    if (!listEl) return;
+    clear(listEl);
+    const views = loadSavedViewsFromStorage();
+    if (!views.length) {
+      listEl.appendChild(el("div", {
+        className: "saved-view-hint",
+        text: "No saved views yet. Enter a name above and click Save.",
+      }));
+      return;
+    }
+    views.forEach((view, idx) => {
+      const copyBtn = el("button", {
+        type: "button",
+        className: "btn btn-sm",
+        text: "Copy",
+        title: "Copy shareable link",
+        onClick: () => {
+          const fullUrl = `${window.location.origin}${window.location.pathname}${window.location.search}${view.hash}`;
+          copyTextToClipboard(fullUrl, copyBtn);
+        },
+      });
+      listEl.appendChild(el("div", { className: "saved-view-row" },
+        el("div", { className: "saved-view-meta" },
+          el("span", { className: "saved-view-name", text: view.name }),
+          el("span", { className: "saved-view-hint mono", text: view.hash.slice(0, 42) })
+        ),
+        el("div", { className: "saved-view-actions" },
+          el("button", {
+            type: "button",
+            className: "btn btn-sm btn-active",
+            text: "Open",
+            onClick: () => {
+              restoreAtlasHashState(view.hash);
+              syncAtlasHashState();
+              const pop = document.getElementById("saved-views-popover");
+              if (pop && typeof pop.hidePopover === "function") pop.hidePopover();
+            },
+          }),
+          copyBtn,
+          el("button", {
+            type: "button",
+            className: "btn btn-sm btn-icon",
+            text: "×",
+            "aria-label": `Delete saved view ${view.name}`,
+            onClick: () => {
+              const next = loadSavedViewsFromStorage().filter((_, i) => i !== idx);
+              saveViewsToStorage(next);
+              renderSavedViewsList();
+            },
+          })
+        )
+      ));
+    });
+  }
+
+  function initSavedViewsMenu() {
+    const trigger = document.getElementById("btn-saved-views");
+    const pop = document.getElementById("saved-views-popover");
+    const saveBtn = document.getElementById("btn-save-current-view");
+    const nameInput = document.getElementById("saved-view-name-input");
+    const copyCurrentBtn = document.getElementById("btn-copy-share-link");
+    if (!trigger || !pop) return;
+
+    trigger.addEventListener("click", () => {
+      renderSavedViewsList();
+      if (typeof pop.togglePopover === "function") pop.togglePopover();
+      else pop.hidden = !pop.hidden;
+    });
+    pop.addEventListener("toggle", (ev) => {
+      trigger.setAttribute("aria-expanded", String(ev.newState === "open"));
+    });
+
+    if (saveBtn && nameInput) {
+      saveBtn.addEventListener("click", () => {
+        const name = nameInput.value.trim();
+        if (!name) return;
+        const hash = serializeAtlasHashState(state, getActiveCommit());
+        const views = loadSavedViewsFromStorage();
+        views.unshift({ name, hash, savedAt: new Date().toISOString() });
+        saveViewsToStorage(views.slice(0, 50));
+        nameInput.value = "";
+        renderSavedViewsList();
+        announce(`Saved view ${name}`);
+      });
+    }
+
+    if (copyCurrentBtn) {
+      copyCurrentBtn.addEventListener("click", () => {
+        syncAtlasHashState();
+        const hash = serializeAtlasHashState(state, getActiveCommit());
+        const fullUrl = `${window.location.origin}${window.location.pathname}${window.location.search}${hash}`;
+        copyTextToClipboard(fullUrl, copyCurrentBtn);
+      });
+    }
+  }
+
+  // ── Wave 19b: Help Dialog & Editor URI Config (P2-06 / ATLAS-D06) ──────────
+  function openHelpDialog() {
+    const dialog = document.getElementById("help-dialog");
+    if (!dialog) return;
+    if (!dialog.open) dialog.showModal();
+  }
+
+  function initHelpDialog() {
+    const btn = document.getElementById("btn-open-help");
+    const dialog = document.getElementById("help-dialog");
+    if (btn && dialog) {
+      btn.addEventListener("click", openHelpDialog);
+      installDialogLightDismissFallback(dialog);
+    }
+
+    const presetSel = document.getElementById("editor-uri-preset");
+    const customInput = document.getElementById("editor-uri-custom");
+    const statusEl = document.getElementById("editor-uri-status");
+    if (!presetSel || !customInput || !statusEl) return;
+
+    const updateStatus = (rawVal) => {
+      const check = validateEditorUriTemplate(rawVal);
+      if (check.valid) {
+        statusEl.textContent = `Active template: ${check.template}`;
+        statusEl.className = "editor-uri-status is-valid";
+        try { window.localStorage.setItem(EDITOR_URI_STORAGE_KEY, check.template); } catch (_err) { /* ignore */ }
+      } else {
+        statusEl.textContent = `Invalid template: ${check.reason} Falling back to default.`;
+        statusEl.className = "editor-uri-status is-invalid";
+      }
+      renderInspector();
+    };
+
+    const current = getConfiguredEditorUriTemplate();
+    customInput.value = current;
+    const presetValues = Array.from(presetSel.options).map((o) => o.value);
+    presetSel.value = presetValues.includes(current) ? current : "custom";
+    statusEl.textContent = `Active template: ${current}`;
+    statusEl.className = "editor-uri-status is-valid";
+
+    presetSel.addEventListener("change", () => {
+      if (presetSel.value !== "custom") {
+        customInput.value = presetSel.value;
+        updateStatus(presetSel.value);
+      } else {
+        customInput.focus();
+      }
+    });
+
+    customInput.addEventListener("input", () => {
+      const val = customInput.value.trim();
+      presetSel.value = presetValues.includes(val) ? val : "custom";
+      updateStatus(val);
+    });
+  }
+
+  // ── Wave 19b: Module Source Preview Renderer (P2-02 / ATLAS-D02) ───────────
+  function renderSourcePreview(parent, modObj, repoPath) {
+    if (!modObj || !modObj.source_preview) return;
+    const preview = modObj.source_preview;
+    const lines = Array.isArray(preview.lines)
+      ? preview.lines
+      : (typeof preview === "string" ? preview.split(/\r?\n/).slice(0, 80) : []);
+    if (!lines.length) return;
+
+    const total = Number(preview.total_lines || lines.length);
+    const truncated = Boolean(preview.truncated || total > lines.length);
+    const subtitle = truncated
+      ? `Source Preview (first ${lines.length} of ${total} lines, truncated)`
+      : `Source Preview (${lines.length} lines)`;
+
+    const headerActions = el("div", { className: "pill-list" });
+    if (repoPath) {
+      const copyBtn = el("button", {
+        type: "button",
+        className: "btn btn-sm",
+        text: "Copy path",
+        onClick: () => copyTextToClipboard(`${repoPath}:1`, copyBtn),
+      });
+      headerActions.appendChild(copyBtn);
+      const href = buildSafeEditorHref(repoRoot, repoPath, 1, getConfiguredEditorUriTemplate());
+      if (href) {
+        headerActions.appendChild(el("a", {
+          className: "btn btn-sm insp-link",
+          href,
+          text: "Open in Editor",
+        }));
+      }
+    }
+
+    const linesWrap = el("div", { className: "source-preview-lines", role: "region", "aria-label": subtitle });
+    lines.forEach((lineText, idx) => {
+      linesWrap.appendChild(el("div", { className: "source-preview-line" },
+        el("span", { className: "source-preview-lineno", text: String(idx + 1) }),
+        el("code", { className: "source-preview-code", text: String(lineText) })
+      ));
+    });
+
+    parent.appendChild(el("div", { className: "insp-section" },
+      el("h4", { className: "insp-section-title", text: subtitle }),
+      headerActions,
+      linesWrap
+    ));
+  }
+
+  // ── Wave 19b: Accessible <details> Table Fallbacks (P2-06 / ATLAS-D06) ─────
+  function renderEvolutionA11yTable(branchCommits, activeIndices) {
+    const table = document.getElementById("evolution-a11y-table");
+    if (!table) return;
+    const tbody = table.querySelector("tbody");
+    if (!tbody) return;
+    clear(tbody);
+    for (const c of branchCommits || []) {
+      const pos = activeIndices ? activeIndices.indexOf(c.index) + 1 : c.index + 1;
+      const m = c.metrics || {};
+      tbody.appendChild(el("tr", {},
+        el("td", { text: String(pos) }),
+        el("td", { className: "mono", text: String(c.short_sha || "") }),
+        el("td", { text: trunc(String(c.subject || ""), 60) }),
+        el("td", { text: String(m.total_symbols || 0) }),
+        el("td", { text: String(m.total_tests || 0) }),
+        el("td", { text: String(m.total_loc || 0) })
+      ));
+    }
+  }
+
+  function renderHotspotA11yTable(classified) {
+    const table = document.getElementById("hotspot-a11y-table");
+    if (!table) return;
+    const tbody = table.querySelector("tbody");
+    if (!tbody) return;
+    clear(tbody);
+    for (const item of classified || []) {
+      const mod = item.mod || {};
+      const cls = item.cls || {};
+      tbody.appendChild(el("tr", {},
+        el("td", { className: "mono", text: String(mod.module_name || mod.short_name || mod.id || "") }),
+        el("td", { text: String(cls.label || cls.category || "") }),
+        el("td", { text: String(cls.recentChurn !== undefined ? cls.recentChurn : 0) }),
+        el("td", { text: String(mod.complexity_max || 0) }),
+        el("td", { text: String(mod.loc || 0) }),
+        el("td", { text: String(cls.dependentsCount || 0) })
+      ));
+    }
+  }
+
+  function renderDsmA11yTable(model, itemName) {
+    const table = document.getElementById("dsm-a11y-table");
+    if (!table) return;
+    const tbody = table.querySelector("tbody");
+    if (!tbody) return;
+    clear(tbody);
+    if (!model || !model.items || !model.edgeMap) return;
+    const byId = new Map(model.items.map((it) => [it.id, it]));
+    for (const edge of model.edgeMap.values()) {
+      const src = byId.get(edge.source);
+      const tgt = byId.get(edge.target);
+      const ruleState = edge.isViolation ? "forbidden" : (edge.ruleState || "undeclared");
+      tbody.appendChild(el("tr", {},
+        el("td", { text: src ? itemName(src) : String(edge.source) }),
+        el("td", { text: tgt ? itemName(tgt) : String(edge.target) }),
+        el("td", { text: String(edge.weight || 0) }),
+        el("td", { text: edge.isCycle ? "Yes" : "No" }),
+        el("td", { text: ruleState })
+      ));
+    }
   }
 
   function renderShowStubsLabel(commit) {
@@ -3046,6 +3770,8 @@
     renderUniversalLegend(document.getElementById("universal-legend-bar"), state.activeTab, getActiveCommit());
     renderActivePanel();
     renderInspector();
+    syncAtlasHashState();
+    pushNavHistory(false);
   }
 
   function renderActivePanel() {
@@ -3144,6 +3870,8 @@
     renderInspector();
     if (state.activeTab === "panel-graph") applyBlastRadiusToCy();
     if (state.activeTab === "panel-tree") renderTree();
+    syncAtlasHashState();
+    pushNavHistory(false);
     announce(`Selected ${entity.kind} ${entity.name}`);
   }
 
@@ -5531,6 +6259,8 @@
       crossRow.style("visibility", "hidden");
       crossCol.style("visibility", "hidden");
     });
+
+    renderDsmA11yTable(model, itemName);
   }
 
   // ── Pure Wave 18a Helpers: Highlighting & Operational Dormancy ──────────────
@@ -6289,6 +7019,7 @@
     const locLine = d3Lib.line().x((c) => (x(String(c.index)) || 0) + x.bandwidth() / 2).y((c) => yLoc((c.metrics && c.metrics.total_loc) || 0));
     g.append("path").datum(branchCommits).attr("fill", "none").attr("stroke", "#22c55e").attr("stroke-width", 2.2).attr("d", tstLine);
     g.append("path").datum(branchCommits).attr("fill", "none").attr("stroke", "#3b82f6").attr("stroke-width", 2.0).attr("stroke-dasharray", "5 3").attr("d", locLine);
+    renderEvolutionA11yTable(branchCommits, activeIndices);
   }
 
   function renderHotspotScatter() {
@@ -6338,6 +7069,7 @@
         if (catFilter !== "all" && item.cls.category !== catFilter) return false;
         return true;
       });
+    renderHotspotA11yTable(classified);
 
     const W = 560;
     const H = 260;
@@ -6664,7 +7396,7 @@
       })
     );
 
-    const safeDocHref = buildSafeEditorHref(repoRoot, doc && doc.path, 1);
+    const safeDocHref = buildSafeEditorHref(repoRoot, doc && doc.path, 1, getConfiguredEditorUriTemplate());
     if (safeDocHref) {
       headerActions.appendChild(el("a", {
         className: "btn btn-sm insp-link",
@@ -6982,7 +7714,7 @@
       for (const ev of evidences) {
         const sp = String(ev.source_path || "");
         const ln = Number(ev.lineno || 1);
-        const safeHref = buildSafeEditorHref(repoRoot, sp, ln);
+        const safeHref = buildSafeEditorHref(repoRoot, sp, ln, getConfiguredEditorUriTemplate());
         const pathLabel = sp ? `${sp}:${ln}` : `${ev.source_module || ""}:${ln}`;
         const copyBtn = el("button", {
           type: "button",
@@ -7381,7 +8113,7 @@
           const sp = String(ev.source_path || "");
           const ln = Number(ev.lineno || 1);
           const lbl = sp ? `${sp}:${ln}` : `${ev.source_module || ""}:${ln}`;
-          const safeHref = buildSafeEditorHref(repoRoot, sp, ln);
+          const safeHref = buildSafeEditorHref(repoRoot, sp, ln, getConfiguredEditorUriTemplate());
           return safeHref
             ? el("a", { className: "edge-evidence-path", href: safeHref, text: lbl })
             : el("span", { className: "mono", text: lbl });
@@ -7553,7 +8285,7 @@
       });
       actions.appendChild(copyBtn);
     }
-    const safeEditorHref = buildSafeEditorHref(repoRoot, repoPath, lineno);
+    const safeEditorHref = buildSafeEditorHref(repoRoot, repoPath, lineno, getConfiguredEditorUriTemplate());
     if (safeEditorHref) {
       actions.appendChild(el("a", {
         className: "btn btn-sm insp-link",
@@ -7956,6 +8688,10 @@
         codeSection.appendChild(renderHighlightedPython(snippet));
       }
       body.appendChild(codeSection);
+    }
+
+    if (sel.kind === "module") {
+      renderSourcePreview(body, data, repoPath);
     }
   }
 
