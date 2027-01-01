@@ -66,47 +66,72 @@
       </div>
 
       <div class="topbar-row timeline-strip" id="timeline-strip" aria-label="Commit timeline strip">
-        <div class="time-controls" aria-label="Commit timeline navigation">
-          <button type="button" class="btn btn-icon btn-sm" id="btn-prev-commit" aria-label="Previous commit">←</button>
-          <button type="button" class="btn btn-icon btn-sm" id="btn-play-toggle" aria-pressed="false" aria-label="Play commit evolution">▶</button>
-          <select id="play-speed-select" class="select-input play-speed-select" aria-label="Playback speed">
-            <option value="0.5">0.5x</option>
-            <option value="1" selected>1x</option>
-            <option value="2">2x</option>
-          </select>
-          <button type="button" class="btn btn-sm" id="btn-return-latest" title="Jump to latest commit on active branch" aria-label="Jump to latest commit on active branch">Latest</button>
-          <button type="button" class="btn btn-icon btn-sm" id="btn-next-commit" aria-label="Next commit">→</button>
-          <button type="button" class="btn btn-sm" id="btn-commits-list" title="Jump to Commits &amp; Authorship list">Commits</button>
+        <!-- Row A: Horizontal Git-Graph SVG Timeline (zero controls overlapping the track) -->
+        <div class="timeline-graph-shell" id="timeline-graph-shell" aria-label="Git commit graph track">
+          <button type="button" class="btn btn-icon btn-sm timeline-endpoint-btn" id="btn-timeline-first" aria-label="First commit (Home)" title="First commit (Home)">⏮</button>
 
-          <div class="slider-track-wrap">
-            <label for="time-slider" class="visually-hidden">Commit snapshot</label>
-            <input type="range" id="time-slider" class="time-slider" min="0" max="0" step="1" value="0">
-            <div id="timeline-markers" class="timeline-markers" aria-hidden="true"></div>
+          <div class="timeline-graph-viewport" id="timeline-graph-viewport" aria-label="Scrollable and zoomable Git commit graph">
+            <svg id="timeline-graph-svg" class="timeline-graph-svg" role="img" aria-label="Horizontal Git commit graph timeline"></svg>
+          </div>
+
+          <button type="button" class="btn btn-icon btn-sm timeline-endpoint-btn" id="btn-timeline-last" aria-label="Last commit (End)" title="Last commit (End)">⏭</button>
+
+          <div class="timeline-zoom-controls" id="timeline-zoom-controls" role="group" aria-label="Timeline zoom controls">
+            <button type="button" class="btn btn-icon btn-sm" id="btn-timeline-zoom-out" aria-label="Zoom out timeline" title="Zoom out timeline">−</button>
+            <button type="button" class="btn btn-icon btn-sm" id="btn-timeline-zoom-in" aria-label="Zoom in timeline" title="Zoom in timeline">+</button>
+            <button type="button" class="btn btn-sm" id="btn-timeline-zoom-reset" aria-label="Reset timeline zoom" title="Reset timeline zoom (1:1)">1:1</button>
+          </div>
+
+          <div id="timeline-node-tooltip" class="timeline-node-tooltip" role="tooltip" hidden></div>
+        </div>
+
+        <!-- Row B: Minimal Transport + Active Commit Readout + Single Diff Toggle -->
+        <div class="timeline-controls-row" id="timeline-controls-row">
+          <div class="timeline-transport" id="timeline-transport" role="group" aria-label="Commit playback transport">
+            <button type="button" class="btn btn-icon btn-sm" id="btn-prev-commit" aria-label="Previous commit" title="Previous commit (←)">←</button>
+            <button type="button" class="btn btn-icon btn-sm" id="btn-next-commit" aria-label="Next commit" title="Next commit (→)">→</button>
+            <button type="button" class="btn btn-icon btn-sm" id="btn-play-toggle" aria-pressed="false" aria-label="Play commit evolution" title="Play / Pause commit evolution (Space)">▶</button>
+            <select id="play-speed-select" class="select-input play-speed-select" aria-label="Playback speed">
+              <option value="0.5">0.5x</option>
+              <option value="1" selected>1x</option>
+              <option value="2">2x</option>
+            </select>
+          </div>
+
+          <span class="pill pill-amber timeline-playback-status" id="timeline-playback-status" role="status" aria-live="polite" hidden></span>
+
+          <div class="commit-summary" id="commit-summary" aria-label="Active commit summary">
+            <span class="pill pill-dark" id="commit-index-badge">Commit 0 of 0</span>
+            <span class="pill pill-blue" id="commit-wave-badge" hidden></span>
+            <span class="commit-ts" id="commit-ts"></span>
+            <span class="commit-sha-wrap">
+              <code class="pill pill-slate commit-sha-trigger" id="commit-sha" tabindex="0" aria-describedby="commit-hash-popover"></code>
+              <div id="commit-hash-popover" class="commit-hash-popover" role="tooltip" hidden></div>
+            </span>
+            <span class="commit-subject" id="commit-subject"></span>
+            <span class="commit-refs" id="commit-refs"></span>
+            <span class="commit-delta" id="commit-delta"></span>
+          </div>
+
+          <div class="timeline-mode-wrap">
+            <button type="button" class="btn btn-sm btn-diff-toggle" id="btn-diff-toggle" aria-pressed="false" title="Toggle Diff A → B comparison mode">Diff</button>
           </div>
         </div>
 
-        <div class="segmented" role="group" aria-label="Comparison mode">
-          <button type="button" class="seg-btn" id="mode-snapshot" aria-pressed="true">Snapshot</button>
-          <button type="button" class="seg-btn" id="mode-diff" aria-pressed="false">Diff A ↔ B</button>
-        </div>
-
-        <div class="commit-summary" id="commit-summary" aria-label="Active commit summary">
-          <span class="pill pill-dark" id="commit-index-badge">0 / 0</span>
-          <span class="pill pill-blue" id="commit-wave-badge" hidden></span>
-          <span class="commit-ts" id="commit-ts"></span>
-          <code class="pill pill-slate" id="commit-sha"></code>
-          <span class="commit-subject" id="commit-subject"></span>
-          <span class="commit-refs" id="commit-refs"></span>
-          <span class="commit-delta" id="commit-delta"></span>
-        </div>
-
-        <div class="diff-pickers" id="diff-pickers" hidden>
-          <label for="diff-base-select" class="inline-label">Base A</label>
-          <select id="diff-base-select" class="select-input" aria-label="Base A commit or branch tip"></select>
+        <!-- Compact Diff A & B Cards (visible only when Diff toggle is ON) -->
+        <div class="diff-pickers" id="diff-pickers" hidden aria-label="Diff A and B comparison selectors">
+          <div class="diff-card diff-card-a" id="diff-card-a">
+            <span class="pill pill-amber diff-card-badge">Base A</span>
+            <label for="diff-base-select" class="visually-hidden">Base A commit or branch tip</label>
+            <select id="diff-base-select" class="select-input diff-card-select" aria-label="Base A commit or branch tip"></select>
+          </div>
           <button type="button" class="btn btn-sm btn-icon" id="btn-diff-swap" aria-label="Swap Base A and Target B" title="Swap Base A and Target B">⇄</button>
-          <label for="diff-target-select" class="inline-label">Target B</label>
-          <select id="diff-target-select" class="select-input" aria-label="Target B commit or branch tip"></select>
-          <span class="pill pill-amber" id="diff-summary-badge">+0 / ~0 / -0</span>
+          <div class="diff-card diff-card-b" id="diff-card-b">
+            <span class="pill pill-indigo diff-card-badge">Target B</span>
+            <label for="diff-target-select" class="visually-hidden">Target B commit or branch tip</label>
+            <select id="diff-target-select" class="select-input diff-card-select" aria-label="Target B commit or branch tip"></select>
+          </div>
+          <span class="pill pill-amber diff-summary-badge" id="diff-summary-badge">Delta A → B: +0 added · ~0 modified · -0 removed</span>
         </div>
       </div>
     </header>
