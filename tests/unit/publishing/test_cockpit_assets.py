@@ -494,3 +494,176 @@ def test_wave16a_css_identity_exports_timeline_and_progress_styles() -> None:
     )
     for sel in required_selectors:
         assert sel in css, f"Missing required Wave 16a CSS selector: {sel}"
+
+
+def test_wave16b_template_resizer_legend_stubs_and_glossary_hooks() -> None:
+    """Confirm Wave 16b HTML hooks for resizer, universal legend, stub count, and glossary."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    required_tokens = (
+        'id="inspector-resizer"',
+        'role="separator"',
+        'aria-orientation="vertical"',
+        'id="universal-legend-bar"',
+        'id="btn-open-glossary"',
+        'id="glossary-dialog"',
+        'id="glossary-dialog-title"',
+        'class="glossary-list"',
+        'id="show-stubs-label"',
+    )
+    for token in required_tokens:
+        assert token in html, f"Missing required Wave 16b template hook: {token}"
+
+    glossary_terms = (
+        "Projection",
+        "Lens",
+        "Scope",
+        "Z-Level",
+        "Populated / Total Files",
+        "Stub",
+        "Churn",
+        "Cyclomatic Complexity",
+        "Blast Radius",
+        "Self-view",
+        "Snapshot Symbols vs Lineage Entries",
+    )
+    for term in glossary_terms:
+        assert term in html, f"Missing glossary term in template: {term}"
+
+    # Resizer must appear immediately before the inspector aside.
+    resizer_idx = html.index('id="inspector-resizer"')
+    inspector_idx = html.index('<aside class="inspector" id="inspector"')
+    assert resizer_idx < inspector_idx
+
+
+def test_wave16b_js_inspector_legend_glossary_and_safe_helpers() -> None:
+    """Verify Wave 16b JS helpers, safe DOM invariants, and zero innerHTML."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "function buildSafeEditorHref(",
+        "function copyTextToClipboard(",
+        "function collectCallersForSymbol(",
+        "function classifySymbolCalls(",
+        "function renderUniversalLegend(",
+        "function initInspectorResizer(",
+        "function initGlossaryDialog(",
+        "atl.inspectorWidth",
+        "SAFE_EDITOR_URI_TEMPLATES",
+        "vscode://file/{path}:{line}",
+        "cursor://file/{path}:{line}",
+        "zed://file/{path}:{line}",
+        "idea://open?file={path}&line={line}",
+        "pycharm://open?file={path}&line={line}",
+        "subl://open?url=file://{path}&line={line}",
+        "Depends On (Outgoing",
+        "Used By (Incoming",
+        "Internal Imports",
+        "External Imports",
+        "Imported By",
+        "Declared Symbols",
+        "External & Builtin Calls",
+        "Callers (",
+        "visible nodes",
+        "Hotspot scale unavailable (no churn data)",
+        "Show Stubs (",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 16b JS token: {token}"
+
+    assert "innerHTML" not in js
+
+
+def test_wave16b_js_build_safe_editor_href_validation() -> None:
+    """Execute `buildSafeEditorHref` and `isSafeRepoRelativePath` via Node.js."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    path_fn = re.search(
+        r"function isSafeRepoRelativePath\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    templates_decl = re.search(
+        r"const SAFE_EDITOR_URI_TEMPLATES = \[.*?\];",
+        js,
+        re.DOTALL,
+    )
+    href_fn = re.search(
+        r"function buildSafeEditorHref\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert path_fn is not None, "isSafeRepoRelativePath not found in atlas.js"
+    assert templates_decl is not None, "SAFE_EDITOR_URI_TEMPLATES not found in atlas.js"
+    assert href_fn is not None, "buildSafeEditorHref not found in atlas.js"
+
+    script = (
+        path_fn.group(0)
+        + "\n"
+        + templates_decl.group(0)
+        + "\n"
+        + href_fn.group(0)
+        + """
+const assert = require("assert");
+assert.strictEqual(
+  buildSafeEditorHref("/home/user/repo", "src/atl/app.py", 42),
+  "vscode://file//home/user/repo/src/atl/app.py:42"
+);
+assert.strictEqual(
+  buildSafeEditorHref("/home/user/repo", "src/atl/app.py", 7, "cursor://file/{path}:{line}"),
+  "cursor://file//home/user/repo/src/atl/app.py:7"
+);
+assert.strictEqual(
+  buildSafeEditorHref("/home/user/repo", "src/atl/app.py", 12, "idea://open?file={path}&line={line}"),
+  "idea://open?file=/home/user/repo/src/atl/app.py&line=12"
+);
+assert.strictEqual(buildSafeEditorHref("/home/user/repo", "../etc/passwd", 1), "");
+assert.strictEqual(buildSafeEditorHref("/home/user/repo", "/abs/path.py", 1), "");
+assert.strictEqual(buildSafeEditorHref("/home/user/repo", "src/bad\\0.py", 1), "");
+assert.strictEqual(buildSafeEditorHref("/home/user/repo", "src/bad\\n.py", 1), "");
+assert.strictEqual(buildSafeEditorHref("/home/user/repo", "src/ok.py", 0), "");
+assert.strictEqual(buildSafeEditorHref("/home/user/repo", "src/ok.py", -5), "");
+assert.strictEqual(
+  buildSafeEditorHref("/home/user/repo", "src/ok.py", 1, "javascript:alert(1)"),
+  ""
+);
+assert.strictEqual(buildSafeEditorHref("", "src/ok.py", 1), "");
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave16b_css_resizer_legend_inspector_and_glossary_styles() -> None:
+    """Verify Wave 16b CSS rules for resizer, legend bar, dense inspector, and glossary."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".inspector-resizer",
+        ".universal-legend-bar",
+        ".legend-question",
+        ".legend-swatches",
+        ".legend-swatch-dashed",
+        ".insp-sig-strip",
+        ".insp-details",
+        ".insp-module-list",
+        ".insp-module-row",
+        ".glossary-dialog",
+        ".glossary-list",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 16b CSS selector: {sel}"
+
+    inspector_match = re.search(r"\.inspector\s*\{[^}]*\}", css)
+    assert inspector_match is not None
+    inspector_block = inspector_match.group(0)
+    assert "min-width: 280px;" in inspector_block
+    assert "max-width: 56vw;" in inspector_block
