@@ -171,8 +171,114 @@
     loading: false,
     projectPollTimer: null,
     workspacePollTimer: null,
+    progressPollTimer: null,
+    activeAbortController: null,
+    activeBuildSlug: "",
     lastLoadMeta: null,
   };
+
+  function detectPayloadLanguages(rawPayload) {
+    if (rawPayload && Array.isArray(rawPayload.languages) && rawPayload.languages.length > 0) {
+      return rawPayload.languages.slice();
+    }
+    const extMap = {
+      ".py": "Python",
+      ".ts": "TypeScript",
+      ".tsx": "TypeScript",
+      ".js": "JavaScript",
+      ".jsx": "JavaScript",
+      ".go": "Go",
+      ".rs": "Rust",
+    };
+    const counts = new Map();
+    const commitList = (rawPayload && Array.isArray(rawPayload.commits)) ? rawPayload.commits : [];
+    const latest = commitList.length > 0 ? commitList[commitList.length - 1] : null;
+    const mods = (latest && Array.isArray(latest.modules)) ? latest.modules : [];
+    for (const mod of mods) {
+      const rp = String((mod && mod.repo_path) || "");
+      const dotIdx = rp.lastIndexOf(".");
+      if (dotIdx < 0) continue;
+      const ext = rp.slice(dotIdx).toLowerCase();
+      const lang = extMap[ext];
+      if (lang) {
+        counts.set(lang, (counts.get(lang) || 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map((entry) => entry[0]);
+  }
+
+  function isSelfViewPayload(rawPayload) {
+    if (!rawPayload || typeof rawPayload !== "object") return false;
+    return (
+      String(rawPayload.root_pkg || "").toLowerCase() === "atl" ||
+      String(rawPayload.repo_name || "").toLowerCase() === "atl"
+    );
+  }
+
+  function detectCommitWave(commit) {
+    if (!commit) return "";
+    const subject = String(commit.subject || "");
+    const waveMatch = subject.match(/\bwave[- ]?(\d+)\b/i);
+    if (waveMatch) return `W${waveMatch[1]}`;
+    if (/^merge\b/i.test(subject)) return "M";
+    return "";
+  }
+
+  function renderTimelineMarkers() {
+    const container = document.getElementById("timeline-markers");
+    if (!container) return;
+    clear(container);
+    const indices = getActiveBranchIndices();
+    if (!indices.length) return;
+
+    const candidates = [];
+    indices.forEach((globalIdx, pos) => {
+      const c = commits[globalIdx];
+      if (!c) return;
+      const wave = detectCommitWave(c);
+      const isEdge = pos === 0 || pos === indices.length - 1;
+      if (wave || isEdge) {
+        const shortDate = formatHumanDate(c.iso_date, c.file_ts).slice(5, 10) || String(c.iso_date || "").slice(5, 10);
+        candidates.push({
+          pos,
+          commit: c,
+          label: wave && wave !== "M" ? wave : (shortDate || `#${pos + 1}`),
+        });
+      }
+    });
+
+    if (!candidates.length) return;
+    const maxMarkers = 7;
+    let picked = candidates;
+    if (candidates.length > maxMarkers) {
+      picked = [];
+      for (let i = 0; i < maxMarkers; i++) {
+        const idx = Math.round((i * (candidates.length - 1)) / (maxMarkers - 1));
+        picked.push(candidates[idx]);
+      }
+    }
+
+    const seenPos = new Set();
+    for (const item of picked) {
+      if (seenPos.has(item.pos)) continue;
+      seenPos.add(item.pos);
+      const c = item.commit;
+      const dateStr = formatHumanDate(c.iso_date, c.file_ts) || String(c.iso_date || "");
+      const sha = c.short_sha || String(c.sha || "").slice(0, 7);
+      container.appendChild(el("button", {
+        type: "button",
+        className: `timeline-marker-btn${item.pos === state.branchPos ? " is-active" : ""}`,
+        title: `${dateStr} · ${sha} · ${c.subject || ""}`,
+        text: item.label,
+        onClick: () => {
+          const step = item.pos - state.branchPos;
+          if (step !== 0) stepCommit(step);
+        },
+      }));
+    }
+  }
 
   function normalizeBranchesForPayload(rawPayload, commitList) {
     if (Array.isArray(rawPayload.branches) && rawPayload.branches.length > 0) {
@@ -780,6 +886,7 @@
     state.commitIndex = indices.length ? indices[state.branchPos] : 0;
     slider.value = String(state.branchPos);
     syncSliderProgress(slider);
+    renderTimelineMarkers();
   }
 
   function populateCommitSelectWithGroups(sel, activeBranchName, activeSet) {
@@ -945,13 +1052,19 @@
     state.diffCacheKey = "";
     searchItems = [];
 
-    // Update branding header and document title safely via textContent.
+    // Update identity strip and document title safely via textContent.
     const repoLabel = String(payload.repo_name || "ATL");
+    const selfView = isSelfViewPayload(payload);
+    const detectedLangs = detectPayloadLanguages(payload);
     const brandNode = document.getElementById("brand-mark");
     if (brandNode) brandNode.textContent = String(payload.brand_mark || "ATL");
     const titleNode = document.getElementById("atlas-title");
-    if (titleNode) titleNode.textContent = `${repoLabel} Code Atlas`;
-    document.title = `${repoLabel} | ATL 5-Axis Code Atlas`;
+    if (titleNode) titleNode.textContent = `Viewing: ${repoLabel}`;
+    const selfBadge = document.getElementById("identity-self-badge");
+    if (selfBadge) selfBadge.hidden = !selfView;
+    const langPill = document.getElementById("identity-languages-pill");
+    if (langPill) langPill.textContent = detectedLangs.join(" · ") || "Unknown";
+    document.title = `${repoLabel}${selfView ? " (Self-view)" : ""} | Code Atlas`;
 
     // Sync controls to reset state without duplicating listeners.
     const modeSnapBtn = document.getElementById("mode-snapshot");
@@ -1185,8 +1298,32 @@
     document.getElementById("btn-toggle-inspector").addEventListener("click", () => toggleInspector());
     document.getElementById("btn-close-inspector").addEventListener("click", () => toggleInspector(false));
 
-    document.getElementById("btn-export-svg").addEventListener("click", exportCurrentSVG);
-    document.getElementById("btn-export-png").addEventListener("click", exportCurrentPNG);
+    const toggleTimelineBtn = document.getElementById("btn-toggle-timeline");
+    const timelineStrip = document.getElementById("timeline-strip");
+    if (toggleTimelineBtn && timelineStrip) {
+      toggleTimelineBtn.addEventListener("click", () => {
+        const nextHidden = !timelineStrip.hidden;
+        timelineStrip.hidden = nextHidden;
+        toggleTimelineBtn.setAttribute("aria-expanded", String(!nextHidden));
+        if (state.activeTab === "panel-graph" && cyInstance && !cyInstance.destroyed()) {
+          setTimeout(() => {
+            if (cyInstance && !cyInstance.destroyed()) {
+              isProgrammaticViewport = true;
+              cyInstance.resize();
+              cyInstance.fit(undefined, 32);
+              isProgrammaticViewport = false;
+            }
+          }, 50);
+        }
+      });
+    }
+
+    initExportsMenu();
+
+    const cancelLoadingBtn = document.getElementById("btn-cancel-loading");
+    if (cancelLoadingBtn) cancelLoadingBtn.addEventListener("click", () => { void cancelActiveAnalysis(); });
+    const cancelBannerBtn = document.getElementById("btn-cancel-banner");
+    if (cancelBannerBtn) cancelBannerBtn.addEventListener("click", () => { void cancelActiveAnalysis(); });
 
     initSearchDialog();
 
@@ -1856,6 +1993,18 @@
       return;
     }
     document.getElementById("commit-index-badge").textContent = `${state.branchPos + 1} / ${indices.length}`;
+    const waveBadge = document.getElementById("commit-wave-badge");
+    if (waveBadge) {
+      const waveTag = detectCommitWave(c);
+      if (waveTag && waveTag !== "M") {
+        waveBadge.textContent = waveTag;
+        waveBadge.hidden = false;
+      } else {
+        waveBadge.textContent = "";
+        waveBadge.hidden = true;
+      }
+    }
+    renderTimelineMarkers();
     const tsEl = document.getElementById("commit-ts");
     tsEl.textContent = formatHumanDate(c.iso_date, c.file_ts);
     tsEl.title = c.iso_date || "";
@@ -1964,12 +2113,15 @@
 
     if (state.zoomLevel === 0) {
       const ctxs = getEffectiveContexts(commit).filter((c) => state.showStubs || (c.populated_files || 0) > 0);
+      const selfView = isSelfViewPayload(payload);
       for (const c of ctxs) {
         const pid = `zone:${c.zone || "Architecture"}`;
         addParent(pid, c.zone || "Architecture");
-        const label = `${c.name || c.id}\n${c.populated_files || 0}/${c.files || 0} files · ${c.loc || 0} LOC`;
+        const rawCtxName = c.name || c.id;
+        const displayCtxName = selfView && rawCtxName === "atl" ? "atl (root pkg)" : rawCtxName;
+        const label = `${displayCtxName}\n${c.populated_files || 0}/${c.files || 0} files · ${c.loc || 0} LOC`;
         addNode(c.id, pid, label, 210, 62, lensStyle(c, "context", commit, diff), {
-          kind: "context", id: c.id, name: c.name || c.id, context: c.id, data: c,
+          kind: "context", id: c.id, name: displayCtxName, context: c.id, data: c,
         });
       }
       for (const e of ((commit.edges && commit.edges.context_deps) || [])) {
@@ -3523,6 +3675,122 @@
     });
   }
 
+  // ── Unified Exports Popover Menu ────────────────────────────────────────────
+  function updateExportsContextSummary() {
+    const summaryEl = document.getElementById("exports-context-summary");
+    if (!summaryEl) return;
+    const c = getActiveCommit();
+    const repo = String(payload.repo_name || "ATL");
+    const sha = c ? (c.short_sha || String(c.sha || "").slice(0, 7)) : "n/a";
+    const dateStr = c ? (formatHumanDate(c.iso_date, c.file_ts) || "") : "";
+    const activeTabBtn = document.querySelector(`[role="tab"][data-panel="${state.activeTab}"]`);
+    const projLabel = activeTabBtn ? activeTabBtn.textContent.trim() : state.activeTab;
+    const scopePart = state.scope.module
+      ? state.scope.module.split(".").pop()
+      : (state.scope.context || "All");
+    summaryEl.textContent = `${repo} · ${state.activeBranch} · ${sha}${dateStr ? ` (${dateStr})` : ""} · ${projLabel} · Lens: ${state.lens} · Scope: ${scopePart}`;
+  }
+
+  function closeExportsPopover() {
+    const pop = document.getElementById("exports-popover");
+    const btn = document.getElementById("btn-exports-menu");
+    if (!pop) return;
+    if (typeof pop.hidePopover === "function" && "popover" in HTMLElement.prototype) {
+      try { if (pop.matches(":popover-open")) pop.hidePopover(); } catch (_err) { /* ignore */ }
+    }
+    pop.classList.remove("is-open");
+    if (btn) btn.setAttribute("aria-expanded", "false");
+  }
+
+  function positionExportsPopover(btn, pop) {
+    const r = btn.getBoundingClientRect();
+    const top = Math.round(r.bottom + 4);
+    const right = Math.max(8, Math.round(window.innerWidth - r.right));
+    pop.style.top = `${top}px`;
+    pop.style.right = `${right}px`;
+    pop.style.left = "auto";
+  }
+
+  function initExportsMenu() {
+    const btn = document.getElementById("btn-exports-menu");
+    const pop = document.getElementById("exports-popover");
+    const svgBtn = document.getElementById("btn-export-svg");
+    const pngBtn = document.getElementById("btn-export-png");
+    const htmlBtn = document.getElementById("btn-export-offline-html");
+
+    if (svgBtn) {
+      svgBtn.addEventListener("click", () => {
+        closeExportsPopover();
+        exportCurrentSVG();
+      });
+    }
+    if (pngBtn) {
+      pngBtn.addEventListener("click", () => {
+        closeExportsPopover();
+        exportCurrentPNG();
+      });
+    }
+    if (htmlBtn) {
+      htmlBtn.hidden = !workspaceState.serverMode;
+      htmlBtn.addEventListener("click", () => {
+        closeExportsPopover();
+        void exportWorkspaceProjectHtml();
+      });
+    }
+    if (!btn || !pop) return;
+
+    const getVisibleMenuItems = () =>
+      Array.from(pop.querySelectorAll('[role="menuitem"]')).filter((item) => !item.hidden);
+
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (htmlBtn) htmlBtn.hidden = !workspaceState.serverMode;
+      const supportsPopover = "popover" in HTMLElement.prototype && typeof pop.showPopover === "function";
+      const isOpen = supportsPopover ? pop.matches(":popover-open") : pop.classList.contains("is-open");
+      if (isOpen) {
+        closeExportsPopover();
+        return;
+      }
+      updateExportsContextSummary();
+      positionExportsPopover(btn, pop);
+      if (supportsPopover) {
+        pop.showPopover();
+      } else {
+        pop.classList.add("is-open");
+      }
+      btn.setAttribute("aria-expanded", "true");
+    });
+
+    pop.addEventListener("keydown", (ev) => {
+      const items = getVisibleMenuItems();
+      if (!items.length) return;
+      const idx = items.indexOf(document.activeElement);
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        items[(idx + 1) % items.length].focus();
+      } else if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        items[(idx - 1 + items.length) % items.length].focus();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        closeExportsPopover();
+        btn.focus();
+      }
+    });
+
+    pop.addEventListener("toggle", () => {
+      if ("popover" in HTMLElement.prototype) {
+        btn.setAttribute("aria-expanded", String(pop.matches(":popover-open")));
+      }
+    });
+
+    document.addEventListener("click", (ev) => {
+      if (!pop.contains(ev.target) && ev.target !== btn && !btn.contains(ev.target)) {
+        closeExportsPopover();
+      }
+    });
+  }
+
   // ── Export SVG / PNG (2x) ───────────────────────────────────────────────────
   function getActiveSVG() {
     if (state.activeTab === "panel-treemap") return document.getElementById("treemap-svg");
@@ -3639,19 +3907,166 @@
     img.src = url;
   }
 
-  // ── Workspace Server Mode (Auto-enabled only when /api/projects responds) ───
+  // ── Workspace Server Mode & Staged Synthesis Progress ───────────────────────
   let loadingTimerId = null;
   let loadingStartedAt = 0;
 
-  function showLoadingOverlay(title, subtitle) {
+  const PROGRESS_STAGES = [
+    { key: "discover", label: "Discover" },
+    { key: "git_history", label: "Git History" },
+    { key: "extract_ast", label: "Parse AST" },
+    { key: "synthesize", label: "Synthesize" },
+    { key: "done", label: "Ready" },
+  ];
+
+  function renderLoadingStages(activeStageKey) {
+    const list = document.getElementById("atlas-loading-stages");
+    if (!list) return;
+    clear(list);
+    const normKey = activeStageKey === "build_edges" ? "synthesize" : String(activeStageKey || "discover");
+    const activeIdx = Math.max(0, PROGRESS_STAGES.findIndex((s) => s.key === normKey));
+    PROGRESS_STAGES.forEach((stage, idx) => {
+      const cls = idx < activeIdx
+        ? "loading-stage-item is-done"
+        : (idx === activeIdx ? "loading-stage-item is-active" : "loading-stage-item");
+      list.appendChild(el("li", { className: cls, text: stage.label }));
+    });
+  }
+
+  function applyProgressToUI(progress) {
+    if (!progress || typeof progress !== "object") return;
+    const stage = String(progress.stage || "discover");
+    const label = String(progress.label || stage);
+    const current = Number(progress.current || 0);
+    const total = Number(progress.total || 0);
+    const pct = clamp(Number(progress.percent || 0), 0, 100);
+    const counterText = total > 0 ? `${current} / ${total}` : label;
+    const elapsedText = typeof progress.elapsed_s === "number"
+      ? `${progress.elapsed_s.toFixed(1)}s`
+      : null;
+
+    renderLoadingStages(stage);
+    const overlayBar = document.getElementById("atlas-stage-progress");
+    if (overlayBar) overlayBar.value = pct;
+    const overlayCounter = document.getElementById("atlas-loading-counter");
+    if (overlayCounter) overlayCounter.textContent = counterText;
+    const overlayTitle = document.getElementById("atlas-loading-title");
+    if (overlayTitle && label) overlayTitle.textContent = label;
+    if (elapsedText) {
+      const overlayElapsed = document.getElementById("atlas-loading-elapsed");
+      if (overlayElapsed) overlayElapsed.textContent = elapsedText;
+    }
+
+    const bannerBar = document.getElementById("staged-banner-progress");
+    if (bannerBar) bannerBar.value = pct;
+    const bannerLabel = document.getElementById("staged-banner-label");
+    if (bannerLabel && label) bannerLabel.textContent = label;
+    const bannerCounter = document.getElementById("staged-banner-counter");
+    if (bannerCounter) bannerCounter.textContent = counterText;
+    if (elapsedText) {
+      const bannerElapsed = document.getElementById("staged-banner-elapsed");
+      if (bannerElapsed) bannerElapsed.textContent = elapsedText;
+    }
+  }
+
+  function stopProgressPolling() {
+    if (workspaceState.progressPollTimer !== null) {
+      window.clearInterval(workspaceState.progressPollTimer);
+      workspaceState.progressPollTimer = null;
+    }
+  }
+
+  function startProgressPolling(slug) {
+    stopProgressPolling();
+    const url = slug ? `/api/projects/${encodeURIComponent(slug)}/status` : "/api/progress";
+    const tick = async () => {
+      try {
+        const resp = await fetch(url, { headers: { Accept: "application/json" } });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const prog = data && data.progress ? data.progress : data;
+        if (prog && typeof prog === "object" && (prog.stage || typeof prog.percent === "number")) {
+          applyProgressToUI(prog);
+        }
+      } catch (_err) {
+        // Ignore transient polling errors while build runs.
+      }
+    };
+    void tick();
+    workspaceState.progressPollTimer = window.setInterval(() => { void tick(); }, 600);
+  }
+
+  function showStagedBanner(label) {
+    const banner = document.getElementById("staged-progress-banner");
+    if (!banner) return;
+    const labelEl = document.getElementById("staged-banner-label");
+    const counterEl = document.getElementById("staged-banner-counter");
+    const barEl = document.getElementById("staged-banner-progress");
+    const elapsedEl = document.getElementById("staged-banner-elapsed");
+    if (labelEl && label) labelEl.textContent = String(label);
+    if (counterEl) counterEl.textContent = "Preparing...";
+    if (barEl) barEl.value = 0;
+    if (elapsedEl) elapsedEl.textContent = "0.0s";
+    banner.hidden = false;
+
+    if (loadingTimerId !== null) {
+      clearInterval(loadingTimerId);
+      loadingTimerId = null;
+    }
+    loadingStartedAt = Date.now();
+    loadingTimerId = setInterval(() => {
+      const target = document.getElementById("staged-banner-elapsed");
+      if (target) {
+        target.textContent = `${((Date.now() - loadingStartedAt) / 1000).toFixed(1)}s`;
+      }
+    }, 100);
+  }
+
+  function hideStagedBanner() {
+    const banner = document.getElementById("staged-progress-banner");
+    if (banner) banner.hidden = true;
+  }
+
+  async function cancelActiveAnalysis() {
+    const slug = workspaceState.activeBuildSlug || workspaceState.activeSlug;
+    stopProgressPolling();
+    if (slug) {
+      try {
+        await fetch(`/api/projects/${encodeURIComponent(slug)}/cancel`, {
+          method: "POST",
+          headers: { Accept: "application/json" },
+        });
+      } catch (_err) {
+        // Best-effort server-side cooperative cancel.
+      }
+    }
+    if (workspaceState.activeAbortController) {
+      try { workspaceState.activeAbortController.abort(); } catch (_err) { /* ignore */ }
+      workspaceState.activeAbortController = null;
+    }
+    hideLoadingOverlay();
+    hideStagedBanner();
+    setProjectControlsBusy(false);
+    setProjectStatus("Analysis cancelled", "ok");
+    announce("Analysis cancelled");
+  }
+
+  function showLoadingOverlay(title, subtitle, showCancel) {
     const overlay = document.getElementById("atlas-loading-overlay");
     if (!overlay) return;
     const titleEl = document.getElementById("atlas-loading-title");
     const subtitleEl = document.getElementById("atlas-loading-subtitle");
     const elapsedEl = document.getElementById("atlas-loading-elapsed");
+    const counterEl = document.getElementById("atlas-loading-counter");
+    const barEl = document.getElementById("atlas-stage-progress");
+    const cancelBtn = document.getElementById("btn-cancel-loading");
     if (titleEl && title) titleEl.textContent = String(title);
     if (subtitleEl && subtitle) subtitleEl.textContent = String(subtitle);
     if (elapsedEl) elapsedEl.textContent = "0.0s";
+    if (counterEl) counterEl.textContent = "Preparing...";
+    if (barEl) barEl.value = 0;
+    if (cancelBtn) cancelBtn.hidden = !showCancel;
+    renderLoadingStages("discover");
     overlay.hidden = false;
 
     if (loadingTimerId !== null) {
@@ -3674,6 +4089,8 @@
     }
     const overlay = document.getElementById("atlas-loading-overlay");
     if (overlay) overlay.hidden = true;
+    const cancelBtn = document.getElementById("btn-cancel-loading");
+    if (cancelBtn) cancelBtn.hidden = true;
   }
 
   function setProjectStatus(text, kind) {
@@ -4012,12 +4429,22 @@
       ? String(matchedProj.repo_name)
       : targetPath.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || targetPath;
     const isRemote = /^(?:https?|ssh):\/\//i.test(targetPath) || /^[^\s@]+@[^\s:]+:/.test(targetPath);
+    const buildSlug = matchedProj && matchedProj.slug ? String(matchedProj.slug) : workspaceState.activeSlug;
+    let controller = null;
 
     if (!silent) {
       clearProjectPollTimer();
+      stopProgressPolling();
       setProjectControlsBusy(true);
+      controller = typeof AbortController === "function" ? new AbortController() : null;
+      workspaceState.activeAbortController = controller;
+      workspaceState.activeBuildSlug = buildSlug;
       if (isCachedFastPath) {
         setProjectStatus("Loading cached...", "loading");
+      } else if (forceRebuild && commits.length > 0) {
+        setProjectStatus("Rebuilding...", "loading");
+        showStagedBanner(`Rebuilding ${displayLabel}...`);
+        startProgressPolling(buildSlug);
       } else {
         setProjectStatus(forceRebuild ? "Rebuilding..." : (isRemote ? "Cloning..." : "Loading..."), "loading");
         showLoadingOverlay(
@@ -4026,14 +4453,16 @@
             : (isRemote ? `Cloning & analyzing ${displayLabel}...` : `Analyzing ${displayLabel}...`),
           isRemote
             ? "Checking remote refs via ls-remote, using a self-cleaning ephemeral bare clone (or GitHub API fallback), and building the 5-axis Atlas."
-            : "Walking Git branches, parsing AST snapshots, and computing 5-axis metrics. First load caches automatically."
+            : "Walking Git branches, parsing AST snapshots, and computing 5-axis metrics. First load caches automatically.",
+          true
         );
+        startProgressPolling(buildSlug);
       }
       announce(forceRebuild ? `Rebuilding ${targetPath}` : `Loading ${targetPath}`);
     }
 
     try {
-      const resp = await fetch("/api/projects/load", {
+      const fetchOpts = {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -4044,12 +4473,21 @@
           force_rebuild: Boolean(forceRebuild),
           background_refresh: backgroundRefresh,
         }),
-      });
+      };
+      if (controller) fetchOpts.signal = controller.signal;
+      const resp = await fetch("/api/projects/load", fetchOpts);
       let body = null;
       try {
         body = await resp.json();
       } catch (_parseErr) {
         body = null;
+      }
+      if (resp.status === 409 && body && body.cancelled) {
+        if (!silent) {
+          setProjectStatus("Analysis cancelled", "ok");
+          announce("Analysis cancelled");
+        }
+        return false;
       }
       if (!resp.ok || !body) {
         const errMsg = (body && body.error) ? String(body.error) : `Load failed (HTTP ${resp.status})`;
@@ -4100,6 +4538,13 @@
       if (!silent) announce(`Loaded project ${label}`);
       return true;
     } catch (err) {
+      if (err && err.name === "AbortError") {
+        if (!silent) {
+          setProjectStatus("Analysis cancelled", "ok");
+          announce("Analysis cancelled");
+        }
+        return false;
+      }
       const msg = err && err.message ? String(err.message) : "Network error loading repository";
       if (!silent) {
         setProjectStatus(msg, "error");
@@ -4108,7 +4553,13 @@
       return false;
     } finally {
       if (!silent) {
+        stopProgressPolling();
+        if (workspaceState.activeAbortController === controller) {
+          workspaceState.activeAbortController = null;
+        }
+        workspaceState.activeBuildSlug = "";
         hideLoadingOverlay();
+        hideStagedBanner();
         setProjectControlsBusy(false);
       }
     }
@@ -4172,7 +4623,6 @@
     const repSearch = document.getElementById("project-card-search");
     const addBtn = document.getElementById("btn-add-repo");
     const rebuildBtn = document.getElementById("btn-rebuild-project");
-    const exportBtn = document.getElementById("btn-export-offline-html");
     const dialog = document.getElementById("repo-path-dialog");
     const form = document.getElementById("repo-path-form");
     const input = document.getElementById("repo-path-input");
@@ -4260,11 +4710,6 @@
         if (workspaceState.activeRepoPath) void loadWorkspaceProject(workspaceState.activeRepoPath, true);
       });
     }
-    if (exportBtn) {
-      exportBtn.addEventListener("click", () => {
-        void exportWorkspaceProjectHtml();
-      });
-    }
     if (addBtn && dialog && input && errNode) {
       addBtn.addEventListener("click", () => {
         errNode.textContent = "";
@@ -4345,6 +4790,8 @@
 
     const controls = document.getElementById("project-controls");
     if (controls) controls.hidden = false;
+    const htmlExportBtn = document.getElementById("btn-export-offline-html");
+    if (htmlExportBtn) htmlExportBtn.hidden = false;
     bindWorkspaceControls();
 
     const matchingInitial = workspaceState.projects.find(

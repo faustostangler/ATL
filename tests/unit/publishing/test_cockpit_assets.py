@@ -454,7 +454,9 @@ assert.deepStrictEqual(
       modules: [
         { repo_path: "src/a.py" },
         { repo_path: "src/b.py" },
+        { repo_path: "src/c.py" },
         { repo_path: "web/app.ts" },
+        { repo_path: "web/ui.tsx" },
         { repo_path: "web/view.js" },
       ]
     }]
