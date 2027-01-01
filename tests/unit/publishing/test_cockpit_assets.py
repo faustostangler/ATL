@@ -152,3 +152,14 @@ def test_project_repertoire_modal_and_accessibility_rules() -> None:
     assert "overscroll-behavior: contain;" in css
     assert "/api/workspaces/add" in js
     assert "renderProjectRepertoireModal" in js
+
+
+def test_atlas_js_supports_swr_cached_fast_path_and_background_polling() -> None:
+    """Confirm Cockpit skips blocking spinner for cached repos and polls background status."""
+    js = _read_asset(JS_PATH)
+
+    assert "/status" in js
+    assert "Updating in background..." in js
+    assert "?refresh=1" in js
+    assert "background_refresh" in js
+    assert "isCachedFastPath" in js

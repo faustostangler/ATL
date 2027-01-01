@@ -23,6 +23,15 @@ class InMemoryProjectCacheStore:
         self._payloads: dict[str, dict[str, Any]] = {}
         self._html: dict[str, str] = {}
         self._workspace_roots: set[str] = set()
+        self._discovered_index: list[ProjectMetadata] = []
+
+    def load_discovered_index(self) -> list[ProjectMetadata]:
+        """Return cached discovered workspace repository metadata."""
+        return list(self._discovered_index)
+
+    def save_discovered_index(self, projects: list[ProjectMetadata]) -> None:
+        """Replace cached discovered workspace repository metadata."""
+        self._discovered_index = list(projects)
 
     def load_workspace_roots(self) -> list[str]:
         """Return sorted tracked local workspace root directories."""
@@ -187,3 +196,40 @@ def test_project_cache_store_persists_workspace_roots_and_remote_source(
     assert loaded is not None
     assert loaded.source_kind == "remote"
     assert loaded.source_url == "https://github.com/faustostangler/FLY"
+
+
+def test_project_cache_store_discovered_index_roundtrip(
+    cache_store: ProjectCacheStorePort,
+) -> None:
+    """Store persists and overwrites the discovered local workspace index."""
+    assert cache_store.load_discovered_index() == []
+
+    first_batch = [
+        ProjectMetadata(
+            slug="alpha-1111aaaa",
+            repo_path="/repos/alpha",
+            repo_name="alpha",
+            brand_mark="AL",
+            branch_tips_fingerprint="",
+            updated_at="",
+            status="not_built",
+        ),
+        ProjectMetadata(
+            slug="beta-2222bbbb",
+            repo_path="/repos/beta",
+            repo_name="beta",
+            brand_mark="BT",
+            branch_tips_fingerprint="",
+            updated_at="",
+            status="not_built",
+        ),
+    ]
+    cache_store.save_discovered_index(first_batch)
+    loaded = cache_store.load_discovered_index()
+    assert [p.slug for p in loaded] == ["alpha-1111aaaa", "beta-2222bbbb"]
+    assert all(p.status == "not_built" for p in loaded)
+
+    # Overwriting replaces the previous discovered snapshot cleanly.
+    cache_store.save_discovered_index(first_batch[:1])
+    replaced = cache_store.load_discovered_index()
+    assert [p.slug for p in replaced] == ["alpha-1111aaaa"]

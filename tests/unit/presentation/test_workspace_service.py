@@ -175,6 +175,7 @@ def test_workspace_project_service_remote_ephemeral_clone_and_cache_hit(tmp_path
     ):
         first = service.load_project(remote_url)
         second = service.load_project(remote_url)
+        service.wait_for_background_tasks()
 
     assert first["cache_hit"] is False
     assert first["payload"]["repo_name"] == "upstream_repo"
@@ -274,3 +275,77 @@ def test_workspace_project_service_persists_multiple_workspace_roots(tmp_path: P
     assert [p.repo_name for p in svc_second.list_projects()] == ["alpha", "beta"]
     assert ws_one.resolve().as_posix() in svc_second.list_workspace_roots()
     assert ws_two.resolve().as_posix() in svc_second.list_workspace_roots()
+
+
+def test_list_projects_returns_cached_index_immediately_and_rescans_in_background(
+    tmp_path: Path,
+) -> None:
+    """Subsequent list_projects serves workspace_index.json and refreshes in background."""
+    ws_dir = tmp_path / "ws"
+    _init_sample_repo(ws_dir / "alpha", "alpha")
+    data_dir = tmp_path / "cache"
+
+    first_service = WorkspaceProjectService(data_dir=data_dir, workspace_dir=ws_dir)
+    initial = first_service.list_projects()
+    assert [p.repo_name for p in initial] == ["alpha"]
+    assert (data_dir / "workspace_index.json").is_file()
+
+    # Add a second repository after the index file has already been populated.
+    _init_sample_repo(ws_dir / "beta", "beta")
+
+    second_service = WorkspaceProjectService(data_dir=data_dir, workspace_dir=ws_dir)
+    instant = second_service.list_projects()
+    assert [p.repo_name for p in instant] == ["alpha"]
+
+    second_service.wait_for_background_tasks()
+    assert second_service.is_workspace_refreshing() is False
+
+    refreshed = second_service.list_projects(force_scan=False)
+    second_service.wait_for_background_tasks()
+    assert [p.repo_name for p in refreshed] == ["alpha", "beta"]
+
+
+def test_load_project_returns_cached_immediately_and_refreshes_stale_in_background(
+    tmp_path: Path,
+) -> None:
+    """Cached project loads return immediately while stale commits refresh in background."""
+    repo = _init_sample_repo(tmp_path / "swr_repo", "swr_repo")
+    data_dir = tmp_path / "cache"
+    service = WorkspaceProjectService(data_dir=data_dir, workspace_dir=tmp_path)
+
+    first = service.load_project(str(repo))
+    assert first["cache_hit"] is False
+    assert first["refreshing"] is False
+    assert len(first["payload"]["commits"]) == 1
+    slug = first["metadata"]["slug"]
+    initial_fp = first["metadata"]["branch_tips_fingerprint"]
+
+    # Create a second commit so the cached payload becomes stale.
+    (repo / "src" / "swr_repo" / "extra.py").write_text(
+        "def helper() -> int:\n    return 42\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "feat: add helper module"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+
+    second = service.load_project(str(repo))
+    assert second["cache_hit"] is True
+    assert second["refreshing"] is True
+    assert len(second["payload"]["commits"]) == 1
+
+    service.wait_for_background_tasks()
+    status = service.get_project_status(slug)
+    assert status["slug"] == slug
+    assert status["refreshing"] is False
+    assert status["error"] == ""
+    assert status["branch_tips_fingerprint"] != initial_fp
+
+    third = service.load_project(str(repo), background_refresh=False)
+    assert third["cache_hit"] is True
+    assert third["refreshing"] is False
+    assert len(third["payload"]["commits"]) == 2
