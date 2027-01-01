@@ -523,7 +523,8 @@ def test_build_atlas_payload_embeds_documents_from_latest_commit() -> None:
     assert "---" not in docs["ADR-0001"]["body"]
     assert docs["SPEC-0001"]["status"] == "Approved"
     assert docs["SPEC-0001"]["kind"] == "spec"
-    assert calls == [
+    doc_calls = [(rev, path) for rev, path in calls if path.startswith("docs/")]
+    assert doc_calls == [
         (sha2, "docs/adr/ADR-0001-init.md"),
         (sha2, "docs/specs/SPEC-0001-init.md"),
         (sha1, "docs/specs/SPEC-0002-missing.md"),
@@ -993,3 +994,124 @@ def test_build_atlas_payload_emits_recency_fields_on_modules_and_contexts() -> N
     assert mods["atl.b"]["commits_since_last_touch"] == 0
     assert ctxs["alpha"]["first_seen_index"] == 0
     assert ctxs["beta"]["last_touch_index"] == 1
+
+
+def test_build_atlas_payload_wave19_rules_coverage_preview_and_previous_path() -> None:
+    """Attaches architecture_rules, coverage_status, source_preview, and previous_path."""
+    c1 = CommitRecord(
+        sha="a" * 40,
+        short_sha="aaaaaaa",
+        parent=None,
+        parents=(),
+        iso_date="2027-01-01T00:00:00Z",
+        file_ts=1798761600,
+        author="Author",
+        subject="feat: wave19 payload",
+        body="",
+        refs=(),
+        changed_files=(
+            FileChange(
+                status="R100",
+                repo_path="src/atl/alpha/mod.py",
+                previous_path="src/atl/alpha/old_mod.py",
+            ),
+        ),
+    )
+    snap = RepoSnapshot(
+        rev="a" * 40,
+        commit_sha="a" * 40,
+        modules=(
+            ModuleSnapshot(
+                module="atl.alpha.mod",
+                path="src/atl/alpha/mod.py",
+                context="alpha",
+                layer="domain",
+                loc=120,
+                doc=DocInfo(summary="Alpha module."),
+                internal_imports=("atl.beta.mod",),
+                functions=(
+                    FunctionInfo(
+                        name="run",
+                        qualified_name="run",
+                        signature="() -> None",
+                        doc=DocInfo(summary="Run alpha."),
+                        lineno=1,
+                        end_lineno=2,
+                    ),
+                ),
+            ),
+            ModuleSnapshot(
+                module="atl.beta.mod",
+                path="src/atl/beta/mod.py",
+                context="beta",
+                layer="infrastructure",
+                loc=20,
+                functions=(
+                    FunctionInfo(
+                        name="helper",
+                        qualified_name="helper",
+                        signature="() -> None",
+                        lineno=1,
+                        end_lineno=2,
+                    ),
+                ),
+            ),
+        ),
+    )
+    long_source = "\n".join(f"line_{idx} = {idx}" for idx in range(1, 101))
+    sources: dict[tuple[str, str], str] = {
+        (
+            "a" * 40,
+            ".atl-rules.json",
+        ): (
+            '{"forbidden": [{"source": "atl.alpha", "target": "atl.beta", '
+            '"name": "Alpha forbids beta"}]}'
+        ),
+        (
+            "a" * 40,
+            "coverage.json",
+        ): (
+            '{"meta": {"timestamp": "2027-01-01T00:00:00Z"}, '
+            '"files": {"src/atl/alpha/mod.py": {"summary": '
+            '{"percent_covered": 85.5, "covered_lines": 17, "num_statements": 20}}}}'
+        ),
+        ("a" * 40, "src/atl/alpha/mod.py"): long_source,
+    }
+
+    payload = build_atlas_payload(
+        [c1],
+        [snap],
+        [[]],
+        repo_name="ATL",
+        root_pkg="atl",
+        source_lookup=lambda rev, path: sources.get((rev, path)),
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    commit_entry = payload["commits"][0]
+    assert commit_entry["changed_files"] == [
+        {
+            "status": "R100",
+            "path": "src/atl/alpha/mod.py",
+            "previous_path": "src/atl/alpha/old_mod.py",
+        }
+    ]
+    assert commit_entry["architecture_rules"]["available"] is True
+    assert commit_entry["architecture_rules"]["summary"]["forbidden"] == 2
+    assert commit_entry["coverage_status"]["available"] is True
+    assert commit_entry["coverage_status"]["source"] == "coverage.json"
+
+    mods = {m["module_name"]: m for m in commit_entry["modules"]}
+    alpha = mods["atl.alpha.mod"]
+    beta = mods["atl.beta.mod"]
+
+    assert alpha["coverage_pct"] == 85.5
+    assert alpha["quality_state"] == "complete"
+    assert alpha["source_preview"]["truncated"] is True
+    assert alpha["source_preview"]["total_lines"] == 100
+    assert len(alpha["source_preview"]["lines"]) == 80
+    assert alpha["source_preview"]["lines"][0] == "line_1 = 1"
+
+    assert beta["coverage_pct"] is None
+    assert beta["quality_state"] == "missing_both"
+    assert beta["source_preview"] is None

@@ -272,7 +272,7 @@ class FilesystemProjectCacheStore:
         if not isinstance(aliases, dict):
             return {}
         return {
-            str(key): str(val)
+            key: val
             for key, val in aliases.items()
             if isinstance(key, str) and isinstance(val, str) and val.strip()
         }
