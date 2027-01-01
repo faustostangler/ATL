@@ -2373,6 +2373,10 @@
     },
   };
 
+  function getRepoRootPath() {
+    return (payload && payload.repo_root) ? String(payload.repo_root) : "";
+  }
+
   const DEFAULT_RUNTIME_CAVEAT = "Unobserved in a runtime artifact does not mean dead, unused, or safe to remove.";
 
   function reconcileRuntimeArtifactJs(rawJson, commit) {
@@ -2412,13 +2416,19 @@
 
     const normalizeMod = (name) => {
       const key = String(name || "").trim();
-      return modAliasToId.get(key) || key;
+      if (modAliasToId.has(key)) return modAliasToId.get(key);
+      if (key.startsWith("mod:") && modAliasToId.has(key.slice(4))) {
+        return modAliasToId.get(key.slice(4));
+      }
+      return key;
     };
 
     const staticEdgesMap = new Map();
-    const rawModEdges = commit && commit.edges && Array.isArray(commit.edges.module_edges)
-      ? commit.edges.module_edges
-      : [];
+    const rawModEdges = commit && commit.edges && Array.isArray(commit.edges.module_deps)
+      ? commit.edges.module_deps
+      : (commit && commit.edges && Array.isArray(commit.edges.module_edges)
+        ? commit.edges.module_edges
+        : []);
     for (const e of rawModEdges) {
       const s = normalizeMod(e && (e.source || e[0]));
       const t = normalizeMod(e && (e.target || e[1]));
@@ -2462,7 +2472,7 @@
       } else if (item && typeof item === "object") {
         const key = normalizeMod(item.module || item.name || item.id || "");
         if (!key) continue;
-        const cnt = Number(item.observed_count ?? item.count ?? 1);
+        const cnt = Number(item.observed_count ?? item.call_count ?? item.count ?? 1);
         obsModsCount.set(key, (obsModsCount.get(key) || 0) + (Number.isFinite(cnt) && cnt > 0 ? cnt : 1));
       }
     }
