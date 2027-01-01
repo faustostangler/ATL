@@ -89,7 +89,8 @@ def test_assets_have_zero_scx_remnants_and_zero_external_cdns() -> None:
         assert "SCX" not in content.upper(), f"Unexpected SCX token in {path.name}"
 
         urls = re.findall(r"https?://[^\s'\"<>)]+", content)
-        external_urls = [u for u in urls if u != "http://www.w3.org/2000/svg"]
+        allowed_urls = {"http://www.w3.org/2000/svg", "https://github.com/owner/repo"}
+        external_urls = [u for u in urls if u not in allowed_urls]
         assert not external_urls, f"External URLs found in {path.name}: {external_urls}"
 
 

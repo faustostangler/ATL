@@ -80,7 +80,10 @@ def detect_repo_layout(repo_root: Path) -> RepoLayout:
     # Read optional pyproject.toml metadata and [tool.atl] overrides when present.
     pyproject_path = root / "pyproject.toml"
     if pyproject_path.is_file():
-        data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+        try:
+            data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+            data = {}
         project_tbl = data.get("project")
         if isinstance(project_tbl, dict) and isinstance(project_tbl.get("name"), str):
             repo_name = project_tbl["name"]
@@ -366,9 +369,14 @@ class AtlasOrchestrator:
         from atl.presentation.workspace_service import WorkspaceProjectService
 
         default_repo = self._repo_root if (self._repo_root / ".git").exists() else None
+        effective_workspace = (
+            workspace_dir
+            if workspace_dir is not None
+            else (self._repo_root.parent if default_repo is not None else self._repo_root)
+        )
         service = WorkspaceProjectService(
             data_dir=data_dir,
-            workspace_dir=workspace_dir,
+            workspace_dir=effective_workspace,
             default_repo=default_repo,
         )
         server = create_workspace_server(

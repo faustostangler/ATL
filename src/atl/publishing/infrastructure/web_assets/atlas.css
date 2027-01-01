@@ -185,9 +185,10 @@ body {
 }
 
 .project-status-pill {
-  max-width: 280px;
+  max-width: 260px;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .project-status-pill.is-loading {

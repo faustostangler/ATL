@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
-
+from typing import Any
 from unittest.mock import patch
 
 from atl.presentation.composition import AtlasOrchestrator, detect_repo_layout
@@ -130,16 +130,21 @@ def test_workspace_project_service_clones_remote_url_into_cache(tmp_path: Path) 
     service = WorkspaceProjectService(data_dir=data_dir)
     remote_url = "https://github.com/example/upstream_repo.git"
 
-    def _clone_local_upstream(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        rewritten = [str(upstream) if arg == remote_url else arg for arg in cmd]
-        return subprocess.run(rewritten, **kwargs)  # type: ignore[call-overload]
+    real_run = subprocess.run
 
-    with patch(
-        "atl.presentation.workspace_service.is_remote_git_url",
-        return_value=True,
-    ), patch(
-        "atl.presentation.workspace_service.subprocess.run",
-        side_effect=_clone_local_upstream,
+    def _clone_local_upstream(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+        rewritten = [str(upstream) if arg == remote_url else arg for arg in cmd]
+        return real_run(rewritten, **kwargs)
+
+    with (
+        patch(
+            "atl.presentation.workspace_service.is_remote_git_url",
+            return_value=True,
+        ),
+        patch(
+            "atl.presentation.workspace_service.subprocess.run",
+            side_effect=_clone_local_upstream,
+        ),
     ):
         loaded = service.load_project(remote_url)
 
@@ -147,4 +152,4 @@ def test_workspace_project_service_clones_remote_url_into_cache(tmp_path: Path) 
     assert loaded["payload"]["repo_name"] == "upstream_repo"
     clones_dir = data_dir.resolve() / "clones"
     assert clones_dir.is_dir()
-    assert any(p.is_dir() and (p / ".git").exists() for p in clones_dir.iterdir())
+    assert any((p / "upstream_repo" / ".git").exists() for p in clones_dir.iterdir() if p.is_dir())

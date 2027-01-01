@@ -14,6 +14,11 @@ from atl.publishing.domain.errors import InvalidSlugError
 
 PROJECT_SLUG_PATTERN: re.Pattern[str] = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _NON_SLUG_CHARS: re.Pattern[str] = re.compile(r"[^a-z0-9_-]+")
+_REMOTE_URL_SCHEMES_RE: re.Pattern[str] = re.compile(
+    r"^(?:https?|ssh)://[^\s\x00-\x1f/]+/[^\s\x00-\x1f]+$",
+    re.IGNORECASE,
+)
+_SCP_GIT_URL_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^\s\x00-\x1f]+$")
 
 
 def validate_project_slug(slug: str) -> str:
@@ -119,10 +124,61 @@ def is_cache_fresh(
     return cached_fingerprint == current_fingerprint
 
 
+def is_remote_git_url(value: str) -> bool:
+    """Return True only for well-formed remote Git URLs (https, http, ssh, SCP).
+
+    Explicitly rejects `file://`, `ext::`, leading option dashes, whitespace,
+    and control characters to avoid argument or protocol injection.
+
+    Args:
+        value: Candidate repository reference supplied by the user.
+
+    Returns:
+        `True` when `value` matches a safe remote Git URL pattern.
+    """
+
+    # Reject empty strings, option-like prefixes, and unsafe schemes early.
+    cleaned = value.strip()
+    if not cleaned or cleaned.startswith("-"):
+        return False
+
+    lower = cleaned.lower()
+    if lower.startswith(("file://", "ext::")):
+        return False
+
+    if any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
+        return False
+
+    return bool(_REMOTE_URL_SCHEMES_RE.match(cleaned) or _SCP_GIT_URL_RE.match(cleaned))
+
+
+def derive_repo_name_from_url(url: str) -> str:
+    """Extract a clean repository display name from a remote Git URL.
+
+    Args:
+        url: Remote Git URL (HTTP/HTTPS, SSH, or SCP-style).
+
+    Returns:
+        Final path component stripped of trailing slashes and `.git`, or `"repo"`.
+    """
+
+    # Normalize trailing separators and split both `/` and SCP `:` delimiters.
+    cleaned = url.strip().rstrip("/\\")
+    if ":" in cleaned and "://" not in cleaned:
+        cleaned = cleaned.rsplit(":", 1)[-1]
+    segment = cleaned.rsplit("/", 1)[-1]
+    if segment.lower().endswith(".git"):
+        segment = segment[:-4]
+    segment = segment.strip()
+    return segment or "repo"
+
+
 __all__: list[str] = [
     "PROJECT_SLUG_PATTERN",
     "build_project_slug",
     "compute_branch_tips_fingerprint",
+    "derive_repo_name_from_url",
     "is_cache_fresh",
+    "is_remote_git_url",
     "validate_project_slug",
 ]

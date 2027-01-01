@@ -2564,10 +2564,12 @@
     pill.classList.remove("is-loading", "is-ok", "is-error");
     if (!text) {
       pill.textContent = "";
+      pill.title = "";
       pill.hidden = true;
       return;
     }
     pill.textContent = text;
+    pill.title = text;
     if (kind === "loading") pill.classList.add("is-loading");
     else if (kind === "ok") pill.classList.add("is-ok");
     else if (kind === "error") pill.classList.add("is-error");
@@ -2621,11 +2623,16 @@
     const displayLabel = matchedProj && matchedProj.repo_name
       ? String(matchedProj.repo_name)
       : targetPath.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || targetPath;
+    const isRemote = /^(?:https?|ssh):\/\//i.test(targetPath) || /^[^\s@]+@[^\s:]+:/.test(targetPath);
     setProjectControlsBusy(true);
-    setProjectStatus(forceRebuild ? "Rebuilding..." : "Loading...", "loading");
+    setProjectStatus(forceRebuild ? "Rebuilding..." : (isRemote ? "Cloning..." : "Loading..."), "loading");
     showLoadingOverlay(
-      forceRebuild ? `Rebuilding ${displayLabel}...` : `Analyzing ${displayLabel}...`,
-      "Walking Git branches, parsing AST snapshots, and computing 5-axis metrics. First load caches automatically."
+      forceRebuild
+        ? `Rebuilding ${displayLabel}...`
+        : (isRemote ? `Cloning & analyzing ${displayLabel}...` : `Analyzing ${displayLabel}...`),
+      isRemote
+        ? "Cloning/fetching remote Git repository into ATL cache, parsing AST snapshots, and building the 5-axis Atlas."
+        : "Walking Git branches, parsing AST snapshots, and computing 5-axis metrics. First load caches automatically."
     );
     announce(forceRebuild ? `Rebuilding ${targetPath}` : `Loading ${targetPath}`);
 
@@ -2783,7 +2790,7 @@
         e.preventDefault();
         const entered = input.value.trim();
         if (!entered) {
-          errNode.textContent = "Please enter a local git repository path.";
+          errNode.textContent = "Please enter a local path or remote Git URL.";
           errNode.hidden = false;
           return;
         }
