@@ -313,3 +313,45 @@ def test_wave15b_css_diff_drawer_and_doc_reader_styles() -> None:
     assert ".doc-reader-header" in css
     assert ".doc-reader-meta" in css
     assert ".doc-reader-body" in css
+
+
+def test_wave15c_template_contains_generated_toggle_and_lineage_scope_summary() -> None:
+    """Confirm Wave 15c template hooks exist for asset toggle and lineage reconciliation."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    assert 'id="chk-include-generated"' in html
+    assert 'id="include-generated-label"' in html
+    assert 'id="include-generated-wrap"' in html
+    assert 'id="lineage-scope-summary"' in html
+
+
+def test_wave15c_js_view_state_coherence_generated_toggle_and_symbol_reconciliation() -> None:
+    """Verify Wave 15c viewport memory, blast scope, asset toggle, CC, and 3-scope symbols."""
+    js = _read_asset(JS_PATH)
+
+    assert "viewportMemory" in js
+    assert "function viewportKey(" in js
+    assert "blastScope" in js
+    assert "function isEntityPresentInCurrentView(" in js
+    assert "insp-context-notice" in js
+    assert "Blast Radius cleared after changing zoom level or selection." in js
+    assert "function isModuleGenerated(" in js
+    assert "function getVisibleModules(" in js
+    assert "function getExcludedAssetSummary(" in js
+    assert "function getEffectiveContexts(" in js
+    assert "function formatModuleCC(" in js
+    assert "Include assets/generated" in js
+    assert "Asset/Gen" in js
+    assert "snapshot sym" in js
+    assert "All branches:" in js
+    assert "Showing " in js
+    assert "innerHTML" not in js
+
+
+def test_wave15c_css_context_notice_toggle_and_lineage_summary_styles() -> None:
+    """Verify Wave 15c CSS styles for contextual selection notice and lineage summary pills."""
+    css = _read_asset(CSS_PATH)
+
+    assert ".insp-context-notice" in css
+    assert ".include-generated-wrap" in css
+    assert ".lineage-scope-summary" in css

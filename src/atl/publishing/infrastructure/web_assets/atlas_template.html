@@ -107,6 +107,11 @@
         <select id="adr-select" class="select-input" hidden></select>
         <button type="button" class="btn btn-sm" id="btn-open-adr-reader" hidden title="Open selected ADR/SPEC document in Inspector">Read Doc</button>
 
+        <label class="checkbox-label include-generated-wrap" id="include-generated-wrap" hidden>
+          <input type="checkbox" id="chk-include-generated">
+          <span id="include-generated-label">Include assets/generated</span>
+        </label>
+
         <button type="button" class="btn btn-sm" id="btn-toggle-inspector" aria-expanded="true" aria-controls="inspector">
           Inspector
         </button>
@@ -246,6 +251,7 @@
             <section class="card lineage-card" aria-labelledby="lineage-heading">
               <div class="card-header">
                 <h2 id="lineage-heading" class="card-title">Symbol Lineage Ledger</h2>
+                <div id="lineage-scope-summary" class="lineage-scope-summary"></div>
                 <div class="lineage-filters">
                   <label for="lineage-filter" class="visually-hidden">Filter symbol lineage</label>
                   <input type="search" id="lineage-filter" class="text-input" placeholder="Filter module, symbol, summary...">
