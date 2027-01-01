@@ -342,7 +342,8 @@ def test_wave15c_js_view_state_coherence_generated_toggle_and_symbol_reconciliat
     assert "function formatModuleCC(" in js
     assert "Include assets/generated" in js
     assert "Asset/Gen" in js
-    assert "snapshot sym" in js
+    assert "Snapshot:" in js
+    assert "Symbols vs parent[0]:" in js
     assert "All branches:" in js
     assert "Showing " in js
     assert "innerHTML" not in js
@@ -368,7 +369,6 @@ def test_wave16a_template_identity_exports_timeline_and_progress_hooks() -> None
         'id="btn-exports-menu"',
         'id="exports-popover"',
         'id="exports-context-summary"',
-        'id="btn-toggle-timeline"',
         'id="timeline-strip"',
         'id="timeline-markers"',
         'id="atlas-loading-stages"',
@@ -385,9 +385,9 @@ def test_wave16a_template_identity_exports_timeline_and_progress_hooks() -> None
     for token in required_ids:
         assert token in html, f"Missing required Wave 16a template hook: {token}"
 
+    assert 'id="btn-toggle-timeline"' not in html
     assert 'popover="auto"' in html
     assert 'aria-controls="exports-popover"' in html
-    assert 'aria-controls="timeline-strip"' in html
     assert "Code Atlas" in html
 
 
@@ -732,3 +732,148 @@ assert.strictEqual(nearBottom.top, 720 - 180 - 4);
         check=False,
     )
     assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave17b_template_always_visible_timeline_scope_z1_and_minimap() -> None:
+    """Confirm Wave 17b template hooks and removal of `#btn-toggle-timeline`."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    assert 'id="btn-toggle-timeline"' not in html
+    strip_match = re.search(r'<div[^>]*id="timeline-strip"[^>]*>', html)
+    assert strip_match is not None
+    assert "hidden" not in strip_match.group(0)
+
+    required_tokens = (
+        'id="scope-context-select"',
+        'id="scope-module-select"',
+        'id="scope-class-select"',
+        'id="scope-status-pill"',
+        'id="z1-controls"',
+        'id="z1-dep-filter"',
+        'id="btn-z1-collapse-all"',
+        'id="btn-z1-expand-all"',
+        'id="cycle-status-pill"',
+        'id="graph-minimap"',
+        "Click node: Blast Radius",
+    )
+    for token in required_tokens:
+        assert token in html, f"Missing required Wave 17b template hook: {token}"
+
+
+def test_wave17b_js_contracts_and_zero_innerhtml() -> None:
+    """Verify Wave 17b JS helpers, explicit labels, safe DOM rules, and zero innerHTML."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "function computeUnionBlastRadius(",
+        "function renderEdgeInspector(",
+        "function renderMinimap(",
+        "function renderCycleStatusPill(",
+        "function renderScopeControls(",
+        "function getCycleEdgeKeySet(",
+        "No description declared",
+        "Symbols vs parent[0]:",
+        "Direct dependencies:",
+        "Additional transitive dependencies:",
+        "Direct dependents:",
+        "Additional transitive dependents:",
+        "Open producing modules in Z1",
+        "Broken ref:",
+        "selectedIds",
+        "blastMode",
+        "collapsedZ1Contexts",
+        "selectedEdge",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 17b JS token: {token}"
+
+    assert "btn-toggle-timeline" not in js
+    assert "innerHTML" not in js
+
+
+def test_wave17b_js_compute_union_blast_radius_unit() -> None:
+    """Execute `computeUnionBlastRadius` via Node.js verifying exact set-union semantics."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    fn_match = re.search(
+        r"function computeUnionBlastRadius\(commit, selectedIds, zoomLevel\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert fn_match is not None, "computeUnionBlastRadius not found in atlas.js"
+
+    script = (
+        fn_match.group(0)
+        + """
+const assert = require("assert");
+const commit = {
+  edges: {
+    module_deps: [
+      { source: "U_shared", target: "N1" },
+      { source: "U_shared", target: "N2" },
+      { source: "U_trans", target: "U1" },
+      { source: "U1", target: "N1" },
+      { source: "N1", target: "N2" },
+      { source: "N2", target: "N1" },
+      { source: "N1", target: "D1" },
+      { source: "D1", target: "D_trans" },
+      { source: "N1", target: "D_shared" },
+      { source: "N2", target: "D_shared" },
+      { source: "N1", target: "B" },
+      { source: "B", target: "N2" },
+    ],
+  },
+};
+
+const single = computeUnionBlastRadius(commit, ["N1"], 1);
+assert.strictEqual(single.upstreamMap.get("U_shared").minDist, 1);
+assert.strictEqual(single.upstreamMap.get("U1").minDist, 1);
+assert.strictEqual(single.upstreamMap.get("U_trans").minDist, 2);
+assert.strictEqual(single.downstreamMap.get("D1").minDist, 1);
+assert.strictEqual(single.downstreamMap.get("D_trans").minDist, 2);
+assert.strictEqual(single.directUp, 3);
+assert.strictEqual(single.transitiveUp, 2);
+
+const union = computeUnionBlastRadius(commit, ["N1", "N2"], 1);
+assert.strictEqual(union.upstreamMap.has("N1"), false);
+assert.strictEqual(union.upstreamMap.has("N2"), false);
+assert.strictEqual(union.downstreamMap.has("N1"), false);
+assert.strictEqual(union.downstreamMap.has("N2"), false);
+assert.strictEqual(union.sharedIds.has("U_shared"), true);
+assert.strictEqual(union.sharedIds.has("D_shared"), true);
+assert.strictEqual(union.bothIds.has("B"), true);
+assert.ok(union.internalSelectedCycles.length >= 1);
+assert.strictEqual(union.totalUp, union.upstreamMap.size);
+assert.strictEqual(union.totalDown, union.downstreamMap.size);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave17b_css_minimap_scope_z1_and_blast_styles() -> None:
+    """Verify Wave 17b CSS selectors for minimap, scope selects, Z1 controls, and evidence cards."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".scope-select",
+        ".scope-status-pill",
+        ".z1-controls",
+        ".graph-minimap",
+        ".cycle-status-pill",
+        ".edge-evidence-list",
+        ".edge-evidence-card",
+        ".ctx-doc-card",
+        ".blast-summary-grid",
+        ".blast-chip-row",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 17b CSS selector: {sel}"
