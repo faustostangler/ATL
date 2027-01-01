@@ -1468,3 +1468,95 @@ def test_build_atlas_payload_wave22b_external_deps_and_version_diff() -> None:
             "after_version": "2.7.1",
         }
     ]
+
+
+def test_build_atlas_payload_populates_persistence_and_events_maps() -> None:
+    """Populate `persistence_map`, `events_map`, and `module.persistence_role` with parent diffs."""
+    sha1 = "a" * 40
+    sha2 = "b" * 40
+    c1 = _commit(sha1, subject="feat: v1 store and events", paths=("src/atl/store.py",))
+    c2 = _commit(
+        sha2,
+        parent=sha1,
+        parents=(sha1,),
+        subject="feat: v2 store schema",
+        paths=("src/atl/store.py",),
+    )
+
+    mod_store = ModuleSnapshot(
+        module="atl.store",
+        path="src/atl/store.py",
+        context="store",
+        layer="domain",
+        loc=20,
+    )
+    snap1 = RepoSnapshot(rev=sha1, commit_sha=sha1, modules=(mod_store,))
+    snap2 = RepoSnapshot(rev=sha2, commit_sha=sha2, modules=(mod_store,))
+
+    src_v1 = (
+        "from pathlib import Path\n"
+        "import json\n"
+        '_METADATA_FILE = "project.json"\n'
+        "\n"
+        "class ProjectSavedEvent:\n"
+        "    name: str\n"
+        "\n"
+        "def save(root: Path, bus) -> None:\n"
+        '    (root / _METADATA_FILE).write_text(json.dumps({"name": "demo"}))\n'
+        '    bus.publish("project.saved", ProjectSavedEvent())\n'
+        "\n"
+        "def load(root: Path) -> dict:\n"
+        "    return json.loads((root / _METADATA_FILE).read_text())\n"
+    )
+    src_v2 = (
+        "from pathlib import Path\n"
+        "import json\n"
+        '_METADATA_FILE = "project.json"\n'
+        "\n"
+        "class ProjectSavedEvent:\n"
+        "    name: str\n"
+        "\n"
+        "def save(root: Path, bus) -> None:\n"
+        '    (root / _METADATA_FILE).write_text(json.dumps({"name": "demo", "branch": "main"}))\n'
+        '    bus.publish("project.saved", ProjectSavedEvent())\n'
+        "\n"
+        "def load(root: Path) -> dict:\n"
+        "    return json.loads((root / _METADATA_FILE).read_text())\n"
+    )
+    sources: dict[tuple[str, str], str] = {
+        (sha1, "src/atl/store.py"): src_v1,
+        (sha2, "src/atl/store.py"): src_v2,
+    }
+
+    payload = build_atlas_payload(
+        [c1, c2],
+        [snap1, snap2],
+        [[], []],
+        repo_name="ATL",
+        root_pkg="atl",
+        source_lookup=lambda rev, path: sources.get((rev, path)),
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    pmap1 = payload["commits"][0]["persistence_map"]
+    pmap2 = payload["commits"][1]["persistence_map"]
+    assert (
+        pmap1["security_notice"]
+        == "Structural storage metadata only; zero persisted user data is read or displayed."
+    )
+    assert pmap1["schema_diffs"] == []
+    assert payload["commits"][0]["modules"][0]["persistence_role"] == "read_write"
+    assert pmap1["summary"]["total_stores"] == 1
+    assert len(pmap2["schema_diffs"]) == 1
+    assert pmap2["schema_diffs"][0]["store_name"] == "project.json"
+    assert "branch" in pmap2["schema_diffs"][0]["added_fields"]
+
+    emap1 = payload["commits"][0]["events_map"]
+    assert emap1["delivery_notice"] == (
+        "Delivery ordering, retry, and failure guarantees are shown only when explicitly declared."
+    )
+    assert emap1["summary"]["total_events"] == 1
+    assert emap1["summary"]["orphan_published_count"] == 1
+    assert emap1["events"][0]["name"] == "project.saved"
+    assert emap1["events"][0]["delivery_guarantee"] == "undeclared"
+    assert emap1["events"][0]["external_caveat"]
