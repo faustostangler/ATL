@@ -2,6 +2,32 @@
 
 Exposes fail-fast typed settings loaded from `ATL_`-prefixed environment variables
 via `pydantic_settings`. No import side effects occur when importing this module.
+
+Responsibility:
+    Define and validate immutable runtime configuration (`AtlasSettings`) from
+    `ATL_`-prefixed environment variables.
+
+Start here if:
+    You are configuring output directories, cache paths, worker concurrency,
+    workspace roots, or remote clone limits.
+
+Entry points:
+    - `atl.config.AtlasSettings`
+
+Inputs:
+    `ATL_`-prefixed environment variables and optional explicit keyword values.
+
+Outputs:
+    Frozen validated `AtlasSettings` instances.
+
+Non-responsibilities:
+    Does not perform Git operations, AST parsing, or HTTP server startup.
+
+See also:
+    - ADR-0008
+    - ADR-0009
+    - ADR-0013
+    - SPEC-0013
 """
 
 from pathlib import Path

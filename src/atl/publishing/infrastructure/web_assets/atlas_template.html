@@ -12,7 +12,7 @@
   <div id="live-status" class="visually-hidden" aria-live="polite"></div>
 
   <div class="app-shell">
-    <!-- Row 1: Identity, Target, Branch & Actions + Collapsible Temporal Strip -->
+    <!-- Row 1: Identity, Target, Branch & Actions + Always-Visible Temporal Strip -->
     <header class="topbar" aria-label="Atlas identity, timeline, and controls">
       <div class="topbar-row topbar-primary">
         <div class="identity-strip" id="identity-strip" aria-label="Tool and target repository identity">
@@ -62,10 +62,6 @@
               </button>
             </div>
           </div>
-
-          <button type="button" class="btn btn-sm" id="btn-toggle-timeline" aria-expanded="true" aria-controls="timeline-strip">
-            Timeline
-          </button>
         </div>
       </div>
 
@@ -206,7 +202,26 @@
                 <span id="show-stubs-label">Show Stubs</span>
               </label>
 
-              <div class="breadcrumb" id="graph-breadcrumb" aria-label="Semantic zoom breadcrumb"></div>
+              <div class="breadcrumb scope-breadcrumb" id="graph-breadcrumb" aria-label="Semantic zoom scope breadcrumb">
+                <select id="scope-context-select" class="select-input scope-select" aria-label="Graph scope context"></select>
+                <span class="crumb-sep" id="scope-mod-sep" hidden>›</span>
+                <select id="scope-module-select" class="select-input scope-select" aria-label="Graph scope module" hidden></select>
+                <span class="crumb-sep" id="scope-cls-sep" hidden>›</span>
+                <select id="scope-class-select" class="select-input scope-select" aria-label="Graph scope class" hidden></select>
+              </div>
+              <span class="pill pill-slate scope-status-pill" id="scope-status-pill">Scope: All · Z0</span>
+              <button type="button" class="pill pill-rose pill-btn cycle-status-pill" id="cycle-status-pill" hidden title="Inspect detected dependency cycles"></button>
+
+              <div class="z1-controls" id="z1-controls" hidden aria-label="Z1 context grouping controls">
+                <select id="z1-dep-filter" class="select-input" aria-label="Dependency edge filter">
+                  <option value="all">All dependencies</option>
+                  <option value="internal">Internal to context</option>
+                  <option value="cross">Cross-context only</option>
+                  <option value="cycles">Cycles only</option>
+                </select>
+                <button type="button" class="btn btn-sm" id="btn-z1-collapse-all">Collapse Contexts</button>
+                <button type="button" class="btn btn-sm" id="btn-z1-expand-all">Expand All</button>
+              </div>
 
               <div class="canvas-controls">
                 <span class="pill pill-slate" id="graph-zoom-pct">100%</span>
@@ -218,7 +233,10 @@
 
             <div class="canvas-frame blueprint-bg" id="graph-frame">
               <div id="cy-container" class="cy-container" role="img" aria-label="Blueprint architecture graph"></div>
-              <div class="canvas-hint" id="canvas-hint">Drag to pan · Wheel to zoom · Double-click node to drill down</div>
+              <div class="canvas-hint" id="canvas-hint">Click node: Blast Radius · Ctrl/Cmd+click: multi-select · Double-click: drill down · Click edge: inspect evidence</div>
+              <div id="graph-minimap" class="graph-minimap" hidden aria-label="Blueprint graph minimap">
+                <svg id="graph-minimap-svg" class="graph-minimap-svg" role="img" aria-label="Overview minimap"></svg>
+              </div>
             </div>
           </div>
         </section>
@@ -231,6 +249,7 @@
                 <button type="button" class="seg-btn tm-metric-btn" data-metric="loc" aria-pressed="true">LOC</button>
                 <button type="button" class="seg-btn tm-metric-btn" data-metric="cc" aria-pressed="false">Complexity (CC)</button>
                 <button type="button" class="seg-btn tm-metric-btn" data-metric="symbols" aria-pressed="false">Symbols</button>
+                <button type="button" class="seg-btn tm-metric-btn" data-metric="churn" aria-pressed="false">Churn</button>
               </div>
               <div class="breadcrumb" id="treemap-breadcrumb" aria-label="Treemap scope breadcrumb"></div>
               <div class="legend-strip" id="treemap-legend"></div>
@@ -239,6 +258,7 @@
             <div class="canvas-frame blueprint-bg" id="treemap-frame">
               <svg id="treemap-svg" class="atlas-svg" role="img" aria-label="Zoomable squarified treemap"></svg>
             </div>
+            <div id="treemap-small-tiles" class="treemap-small-tiles" hidden aria-label="Small treemap tiles list"></div>
           </div>
         </section>
 
@@ -250,7 +270,15 @@
                 <button type="button" class="seg-btn dsm-scope-btn" data-scope="contexts" aria-pressed="true">Contexts</button>
                 <button type="button" class="seg-btn dsm-scope-btn" data-scope="modules" aria-pressed="false">Modules</button>
               </div>
-              <span class="subbar-note" id="dsm-info">Rows import Columns · Hover for crosshairs · Click cell to inspect</span>
+              <select id="dsm-context-filter" class="select-input" aria-label="Filter DSM by context"></select>
+              <select id="dsm-sort-select" class="select-input" aria-label="DSM ordering">
+                <option value="context_layer">By Context &amp; Layer</option>
+                <option value="alpha">Alphabetical</option>
+              </select>
+              <input type="search" id="dsm-search" class="text-input dsm-search-input" placeholder="Highlight row/col..." aria-label="Highlight DSM rows and columns">
+              <label class="checkbox-label"><input type="checkbox" id="chk-dsm-cycles-only"> Cycles only</label>
+              <span id="dsm-cycle-pill" class="pill pill-slate">0 cycles</span>
+              <span class="subbar-note" id="dsm-info">Row imports Column · Click cell to inspect imports</span>
             </div>
 
             <div class="scroll-frame blueprint-bg" id="dsm-frame">

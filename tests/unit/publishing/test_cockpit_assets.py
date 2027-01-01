@@ -342,7 +342,8 @@ def test_wave15c_js_view_state_coherence_generated_toggle_and_symbol_reconciliat
     assert "function formatModuleCC(" in js
     assert "Include assets/generated" in js
     assert "Asset/Gen" in js
-    assert "snapshot sym" in js
+    assert "Snapshot:" in js
+    assert "Symbols vs parent[0]:" in js
     assert "All branches:" in js
     assert "Showing " in js
     assert "innerHTML" not in js
@@ -368,7 +369,6 @@ def test_wave16a_template_identity_exports_timeline_and_progress_hooks() -> None
         'id="btn-exports-menu"',
         'id="exports-popover"',
         'id="exports-context-summary"',
-        'id="btn-toggle-timeline"',
         'id="timeline-strip"',
         'id="timeline-markers"',
         'id="atlas-loading-stages"',
@@ -385,9 +385,9 @@ def test_wave16a_template_identity_exports_timeline_and_progress_hooks() -> None
     for token in required_ids:
         assert token in html, f"Missing required Wave 16a template hook: {token}"
 
+    assert 'id="btn-toggle-timeline"' not in html
     assert 'popover="auto"' in html
     assert 'aria-controls="exports-popover"' in html
-    assert 'aria-controls="timeline-strip"' in html
     assert "Code Atlas" in html
 
 
@@ -732,3 +732,470 @@ assert.strictEqual(nearBottom.top, 720 - 180 - 4);
         check=False,
     )
     assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave17b_template_always_visible_timeline_scope_z1_and_minimap() -> None:
+    """Confirm Wave 17b template hooks and removal of `#btn-toggle-timeline`."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    assert 'id="btn-toggle-timeline"' not in html
+    strip_match = re.search(r'<div[^>]*id="timeline-strip"[^>]*>', html)
+    assert strip_match is not None
+    assert "hidden" not in strip_match.group(0)
+
+    required_tokens = (
+        'id="scope-context-select"',
+        'id="scope-module-select"',
+        'id="scope-class-select"',
+        'id="scope-status-pill"',
+        'id="z1-controls"',
+        'id="z1-dep-filter"',
+        'id="btn-z1-collapse-all"',
+        'id="btn-z1-expand-all"',
+        'id="cycle-status-pill"',
+        'id="graph-minimap"',
+        "Click node: Blast Radius",
+    )
+    for token in required_tokens:
+        assert token in html, f"Missing required Wave 17b template hook: {token}"
+
+
+def test_wave17b_js_contracts_and_zero_innerhtml() -> None:
+    """Verify Wave 17b JS helpers, explicit labels, safe DOM rules, and zero innerHTML."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "function computeUnionBlastRadius(",
+        "function renderEdgeInspector(",
+        "function renderMinimap(",
+        "function renderCycleStatusPill(",
+        "function renderScopeControls(",
+        "function getCycleEdgeKeySet(",
+        "No description declared",
+        "Symbols vs parent[0]:",
+        "Direct dependencies:",
+        "Additional transitive dependencies:",
+        "Direct dependents:",
+        "Additional transitive dependents:",
+        "Open producing modules in Z1",
+        "Broken ref:",
+        "selectedIds",
+        "blastMode",
+        "collapsedZ1Contexts",
+        "selectedEdge",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 17b JS token: {token}"
+
+    assert "btn-toggle-timeline" not in js
+    assert "innerHTML" not in js
+
+
+def test_wave17b_js_compute_union_blast_radius_unit() -> None:
+    """Execute `computeUnionBlastRadius` via Node.js verifying exact set-union semantics."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    fn_match = re.search(
+        r"function computeUnionBlastRadius\(commit, selectedIds, zoomLevel\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert fn_match is not None, "computeUnionBlastRadius not found in atlas.js"
+
+    script = (
+        fn_match.group(0)
+        + """
+const assert = require("assert");
+const commit = {
+  edges: {
+    module_deps: [
+      { source: "U_shared", target: "N1" },
+      { source: "U_shared", target: "N2" },
+      { source: "U_trans", target: "U1" },
+      { source: "U1", target: "N1" },
+      { source: "N1", target: "N2" },
+      { source: "N2", target: "N1" },
+      { source: "N1", target: "D1" },
+      { source: "D1", target: "D_trans" },
+      { source: "N1", target: "D_shared" },
+      { source: "N2", target: "D_shared" },
+      { source: "N1", target: "B" },
+      { source: "B", target: "N2" },
+    ],
+  },
+};
+
+const single = computeUnionBlastRadius(commit, ["N1"], 1);
+assert.strictEqual(single.upstreamMap.get("U_shared").minDist, 1);
+assert.strictEqual(single.upstreamMap.get("U1").minDist, 1);
+assert.strictEqual(single.upstreamMap.get("U_trans").minDist, 2);
+assert.strictEqual(single.downstreamMap.get("D1").minDist, 1);
+assert.strictEqual(single.downstreamMap.get("D_trans").minDist, 2);
+assert.strictEqual(single.directUp, 3);
+assert.strictEqual(single.transitiveUp, 2);
+
+const union = computeUnionBlastRadius(commit, ["N1", "N2"], 1);
+assert.strictEqual(union.upstreamMap.has("N1"), false);
+assert.strictEqual(union.upstreamMap.has("N2"), false);
+assert.strictEqual(union.downstreamMap.has("N1"), false);
+assert.strictEqual(union.downstreamMap.has("N2"), false);
+assert.strictEqual(union.sharedIds.has("U_shared"), true);
+assert.strictEqual(union.sharedIds.has("D_shared"), true);
+assert.strictEqual(union.bothIds.has("B"), true);
+assert.ok(union.internalSelectedCycles.length >= 1);
+assert.strictEqual(union.totalUp, union.upstreamMap.size);
+assert.strictEqual(union.totalDown, union.downstreamMap.size);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave17b_css_minimap_scope_z1_and_blast_styles() -> None:
+    """Verify Wave 17b CSS selectors for minimap, scope selects, Z1 controls, and evidence cards."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".scope-select",
+        ".scope-status-pill",
+        ".z1-controls",
+        ".graph-minimap",
+        ".cycle-status-pill",
+        ".edge-evidence-list",
+        ".edge-evidence-card",
+        ".ctx-doc-card",
+        ".blast-summary-grid",
+        ".blast-chip-row",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 17b CSS selector: {sel}"
+
+
+def test_wave17c_template_treemap_and_dsm_controls() -> None:
+    """Confirm Wave 17c template hooks for churn treemap, small tiles, and DSM controls."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    treemap_tokens = (
+        'data-metric="churn"',
+        'id="treemap-small-tiles"',
+        'class="treemap-small-tiles"',
+        'aria-label="Small treemap tiles list"',
+    )
+    for token in treemap_tokens:
+        assert token in html, f"Missing required Wave 17c treemap hook: {token}"
+
+    small_tiles_match = re.search(r'<div[^>]*id="treemap-small-tiles"[^>]*>', html)
+    assert small_tiles_match is not None
+    assert "hidden" in small_tiles_match.group(0)
+
+    dsm_tokens = (
+        'id="dsm-context-filter"',
+        'id="dsm-sort-select"',
+        'value="context_layer"',
+        'value="alpha"',
+        'id="dsm-search"',
+        'id="chk-dsm-cycles-only"',
+        'id="dsm-cycle-pill"',
+        'id="dsm-info"',
+        "0 cycles",
+    )
+    for token in dsm_tokens:
+        assert token in html, f"Missing required Wave 17c DSM hook: {token}"
+
+
+def test_wave17c_js_contracts_and_zero_innerhtml() -> None:
+    """Verify Wave 17c JS helper names, state fields, explicit labels, and zero innerHTML."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "function computeTreemapPercentages(",
+        "function buildDsmModel(",
+        "dsmContextFilter",
+        "dsmSort",
+        "dsmSearch",
+        "dsmCyclesOnly",
+        "selectedDsmCellKey",
+        'churn: "Churn"',
+        "treemap-small-tiles",
+        "No dependency cycles detected in this scope.",
+        "Self (diagonal):",
+        "No direct dependency:",
+        "Out / In totals",
+        "↻",
+        "Open producing modules in Z1",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 17c JS token: {token}"
+
+    assert "innerHTML" not in js
+
+
+def test_wave17c_js_compute_treemap_percentages_unit() -> None:
+    """Execute `computeTreemapPercentages` via Node.js verifying percentage conservation."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    fn_match = re.search(
+        r"function computeTreemapPercentages\(items, grandTotal\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert fn_match is not None, "computeTreemapPercentages not found in atlas.js"
+
+    script = (
+        fn_match.group(0)
+        + """
+const assert = require("assert");
+
+const res = computeTreemapPercentages([
+  { id: "a", rawValue: 30 },
+  { id: "b", rawValue: 70 },
+], 200);
+assert.strictEqual(res.parentTotal, 100);
+assert.strictEqual(res.grandTotal, 200);
+assert.strictEqual(res.items.length, 2);
+assert.strictEqual(res.items[0].pctOfParent, 30);
+assert.strictEqual(res.items[1].pctOfParent, 70);
+assert.strictEqual(res.items[0].pctOfTotal, 15);
+assert.strictEqual(res.items[1].pctOfTotal, 35);
+const parentSum = res.items.reduce((acc, it) => acc + it.pctOfParent, 0);
+assert.ok(Math.abs(parentSum - 100) < 0.01);
+
+const zeroRes = computeTreemapPercentages([
+  { id: "z1", rawValue: 0 },
+  { id: "z2", rawValue: 0 },
+], 0);
+assert.strictEqual(zeroRes.parentTotal, 0);
+assert.strictEqual(zeroRes.items[0].pctOfParent, 0);
+assert.strictEqual(zeroRes.items[0].pctOfTotal, 0);
+
+const defaultGrand = computeTreemapPercentages([
+  { id: "x", rawValue: 25 },
+  { id: "y", rawValue: 75 },
+]);
+assert.strictEqual(defaultGrand.grandTotal, 100);
+assert.strictEqual(defaultGrand.items[0].pctOfTotal, 25);
+assert.strictEqual(defaultGrand.items[1].pctOfTotal, 75);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave17c_js_build_dsm_model_unit() -> None:
+    """Execute `buildDsmModel` via Node.js verifying grouping, sorting, cycles, and totals."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    cycle_fn = re.search(
+        r"function getCycleEdgeKeySet\(commit, zoomLevel\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    model_fn = re.search(
+        r"function buildDsmModel\(commit, options\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert cycle_fn is not None, "getCycleEdgeKeySet not found in atlas.js"
+    assert model_fn is not None, "buildDsmModel not found in atlas.js"
+
+    script = (
+        cycle_fn.group(0)
+        + "\n"
+        + model_fn.group(0)
+        + """
+const assert = require("assert");
+
+const commit = {
+  contexts: [
+    { id: "infra", name: "Infrastructure", zone: "infra" },
+    { id: "core", name: "Core", zone: "domain" },
+  ],
+  modules: [
+    {
+      id: "m_infra_db",
+      short_name: "db",
+      module_name: "infra.db",
+      context: "infra",
+      layer: "infrastructure",
+      is_populated: true,
+    },
+    {
+      id: "m_core_api",
+      short_name: "api",
+      module_name: "core.api",
+      context: "core",
+      layer: "application",
+      is_populated: true,
+    },
+    {
+      id: "m_core_dom",
+      short_name: "model",
+      module_name: "core.model",
+      context: "core",
+      layer: "domain",
+      is_populated: true,
+    },
+    {
+      id: "m_core_stub",
+      short_name: "__init__",
+      module_name: "core.__init__",
+      context: "core",
+      layer: "domain",
+      is_populated: false,
+    },
+  ],
+  edges: {
+    context_deps: [
+      {
+        source: "infra",
+        target: "core",
+        weight: 3,
+        module_pairs: 2,
+        evidences: [{ file: "infra/db.py", line: 4 }],
+      },
+      {
+        source: "core",
+        target: "infra",
+        weight: 1,
+        module_pairs: 1,
+        evidences: [{ file: "core/api.py", line: 9 }],
+      },
+    ],
+    module_deps: [
+      {
+        source: "m_infra_db",
+        target: "m_core_dom",
+        weight: 2,
+        evidences: [{ file: "infra/db.py", line: 4 }],
+      },
+      {
+        source: "m_core_api",
+        target: "m_core_dom",
+        weight: 1,
+        evidences: [{ file: "core/api.py", line: 2 }],
+      },
+      {
+        source: "m_core_dom",
+        target: "m_infra_db",
+        weight: 1,
+        evidences: [{ file: "core/model.py", line: 8 }],
+      },
+    ],
+    cycles: {
+      contexts: [["infra", "core", "infra"]],
+      modules: [["m_infra_db", "m_core_dom", "m_infra_db"]],
+    },
+  },
+};
+
+const modModel = buildDsmModel(commit, {
+  scope: "modules",
+  contextFilter: "all",
+  sort: "context_layer",
+  cyclesOnly: false,
+  addedEdges: new Set(["m_core_api->m_core_dom"]),
+});
+assert.strictEqual(modModel.emptyReason, "");
+assert.deepStrictEqual(modModel.items.map((m) => m.id), ["m_core_dom", "m_core_api", "m_infra_db"]);
+assert.strictEqual(modModel.maxWeight, 2);
+assert.strictEqual(modModel.groups.length, 2);
+assert.strictEqual(modModel.groups[0].context, "core");
+assert.strictEqual(modModel.groups[0].count, 2);
+assert.strictEqual(modModel.groups[1].context, "infra");
+assert.strictEqual(modModel.groups[1].count, 1);
+
+const cycEdge = modModel.edgeMap.get("m_infra_db->m_core_dom");
+assert.ok(cycEdge);
+assert.strictEqual(cycEdge.isCycle, true);
+assert.strictEqual(cycEdge.weight, 2);
+assert.strictEqual(cycEdge.isInternal, false);
+
+const addedEdge = modModel.edgeMap.get("m_core_api->m_core_dom");
+assert.strictEqual(addedEdge.isAdded, true);
+assert.strictEqual(addedEdge.isInternal, true);
+assert.strictEqual(addedEdge.isCycle, false);
+
+assert.deepStrictEqual(modModel.rowTotals.get("m_infra_db"), { outEdges: 1, outWeight: 2 });
+assert.deepStrictEqual(modModel.colTotals.get("m_core_dom"), { inEdges: 2, inWeight: 3 });
+
+const alphaModel = buildDsmModel(commit, {
+  scope: "modules",
+  contextFilter: "all",
+  sort: "alpha",
+  cyclesOnly: false,
+});
+assert.deepStrictEqual(alphaModel.items.map((m) => m.short_name), ["api", "db", "model"]);
+
+const filteredModel = buildDsmModel(commit, {
+  scope: "modules",
+  contextFilter: "core",
+  sort: "context_layer",
+  cyclesOnly: false,
+});
+assert.deepStrictEqual(filteredModel.items.map((m) => m.id), ["m_core_dom", "m_core_api"]);
+
+const cyclesOnlyModel = buildDsmModel(commit, {
+  scope: "modules",
+  contextFilter: "all",
+  sort: "context_layer",
+  cyclesOnly: true,
+});
+assert.deepStrictEqual(cyclesOnlyModel.items.map((m) => m.id), ["m_core_dom", "m_infra_db"]);
+
+const noCycleCommit = {
+  contexts: [{ id: "core", name: "Core" }],
+  modules: [{ id: "m1", short_name: "a", context: "core", is_populated: true }],
+  edges: { context_deps: [], module_deps: [], cycles: { contexts: [], modules: [] } },
+};
+const emptyCycleModel = buildDsmModel(noCycleCommit, {
+  scope: "modules",
+  cyclesOnly: true,
+});
+assert.strictEqual(emptyCycleModel.items.length, 0);
+assert.strictEqual(emptyCycleModel.emptyReason, "No dependency cycles detected in this scope.");
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave17c_css_treemap_and_dsm_styles() -> None:
+    """Verify Wave 17c CSS selectors for nested treemap, small tiles, and DSM enhancements."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".treemap-small-tiles",
+        ".tm-small-pill",
+        ".tm-cell.is-selected",
+        ".tm-group-header",
+        ".dsm-search-input",
+        ".dsm-cycle-cell",
+        ".dsm-total-label",
+        ".dsm-group-band",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 17c CSS selector: {sel}"

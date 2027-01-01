@@ -741,3 +741,169 @@ def test_build_atlas_payload_detects_single_python_language() -> None:
 
     assert payload["languages"] == ["Python"]
     assert "total_languages" not in payload["commits"][0]["metrics"]
+
+
+def test_build_atlas_payload_emits_structured_and_undeclared_context_docs() -> None:
+    """Verify structured doc validation, broken entry points, and undeclared absence."""
+    sha1 = "e" * 40
+    c1 = _commit(sha1)
+    alpha_pkg = ModuleSnapshot(
+        module="acme.alpha",
+        path="src/acme/alpha/__init__.py",
+        context="alpha",
+        loc=12,
+        doc=DocInfo(
+            summary="Alpha bounded context.",
+            responsibility="Manage alpha workflows.",
+            start_here_if="Tracing alpha commands.",
+            entry_points=(
+                "acme.alpha.service",
+                "acme.alpha.service.Runner",
+                "acme.alpha.service.run",
+                "acme.alpha.missing_symbol",
+            ),
+            inputs="AlphaCommand DTOs.",
+            outputs="AlphaResult events.",
+            non_responsibilities="No persistence.",
+            see_also=("ADR-0013",),
+        ),
+    )
+    alpha_svc = ModuleSnapshot(
+        module="acme.alpha.service",
+        path="src/acme/alpha/service.py",
+        context="alpha",
+        loc=20,
+        classes=(ClassInfo(name="Runner"),),
+        functions=(FunctionInfo(name="run", signature="def run() -> None"),),
+    )
+    beta_mod = ModuleSnapshot(
+        module="acme.beta.worker",
+        path="src/acme/beta/worker.py",
+        context="beta",
+        loc=8,
+    )
+    snap1 = RepoSnapshot(
+        rev=sha1,
+        commit_sha=sha1,
+        modules=(alpha_pkg, alpha_svc, beta_mod),
+    )
+
+    payload = build_atlas_payload(
+        commits=(c1,),
+        snapshots=(snap1,),
+        deltas_list=((),),
+        repo_name="acme",
+        root_pkg="acme",
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    contexts = {c["name"]: c for c in payload["commits"][0]["contexts"]}
+    assert contexts["alpha"]["doc"] == {
+        "status": "structured",
+        "summary": "Alpha bounded context.",
+        "responsibility": "Manage alpha workflows.",
+        "start_here_if": "Tracing alpha commands.",
+        "entry_points": [
+            {
+                "ref": "acme.alpha.service",
+                "status": "valid",
+                "target_id": "mod:acme.alpha.service",
+                "target_kind": "module",
+            },
+            {
+                "ref": "acme.alpha.service.Runner",
+                "status": "valid",
+                "target_id": "cls:acme.alpha.service.Runner",
+                "target_kind": "class",
+            },
+            {
+                "ref": "acme.alpha.service.run",
+                "status": "valid",
+                "target_id": "fn:acme.alpha.service.run",
+                "target_kind": "function",
+            },
+            {
+                "ref": "acme.alpha.missing_symbol",
+                "status": "broken",
+                "target_id": "",
+                "target_kind": "",
+            },
+        ],
+        "inputs": "AlphaCommand DTOs.",
+        "outputs": "AlphaResult events.",
+        "non_responsibilities": "No persistence.",
+        "see_also": ["ADR-0013"],
+        "source_path": "src/acme/alpha/__init__.py",
+        "source_line": 1,
+    }
+    assert contexts["beta"]["doc"] == {
+        "status": "undeclared",
+        "summary": "",
+        "responsibility": "",
+        "start_here_if": "",
+        "entry_points": [],
+        "inputs": "",
+        "outputs": "",
+        "non_responsibilities": "",
+        "see_also": [],
+        "source_path": "src/acme/beta/worker.py",
+        "source_line": 0,
+    }
+    modules = {m["module_name"]: m for m in payload["commits"][0]["modules"]}
+    assert modules["acme.alpha"]["doc_responsibility"] == "Manage alpha workflows."
+    assert modules["acme.beta.worker"]["doc_responsibility"] == ""
+
+
+def test_atl_self_view_context_packages_are_structured_with_valid_entry_points() -> None:
+    """Dogfood check: every ATL context package parses as structured with zero broken refs."""
+    from pathlib import Path
+
+    from atl.code_analysis.infrastructure.python_ast_extractor import PythonAstExtractor
+    from atl.contracts.atlas_types import ZonePolicy
+
+    repo_root = Path(__file__).resolve().parents[3]
+    src_dir = repo_root / "src" / "atl"
+    extractor = PythonAstExtractor()
+    policy = ZonePolicy.default_hexagonal("atl")
+
+    modules: list[ModuleSnapshot] = []
+    for py_file in sorted(src_dir.rglob("*.py")):
+        rel = py_file.relative_to(repo_root).as_posix()
+        mod = extractor.extract_module(
+            repo_path=rel,
+            source=py_file.read_text(encoding="utf-8"),
+            src_root="src",
+            root_pkg="atl",
+            zone_policy=policy,
+        )
+        if mod is not None:
+            modules.append(mod)
+
+    sha = "f" * 40
+    payload = build_atlas_payload(
+        commits=(_commit(sha),),
+        snapshots=(RepoSnapshot(rev=sha, commit_sha=sha, modules=tuple(modules)),),
+        deltas_list=((),),
+        repo_name="ATL",
+        root_pkg="atl",
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    contexts = {c["name"]: c for c in payload["commits"][0]["contexts"]}
+    expected_contexts = {
+        "presentation",
+        "publishing",
+        "atlas_synthesis",
+        "code_analysis",
+        "git_history",
+        "contracts",
+        "shared_kernel",
+        "config",
+        "atl",
+    }
+    assert expected_contexts.issubset(contexts.keys())
+    for ctx_name in sorted(expected_contexts):
+        doc = contexts[ctx_name]["doc"]
+        assert doc["status"] == "structured", f"{ctx_name} doc status is {doc['status']}"
+        broken = [ep for ep in doc["entry_points"] if ep["status"] != "valid"]
+        assert broken == [], f"{ctx_name} has broken entry points: {broken}"

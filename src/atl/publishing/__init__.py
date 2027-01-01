@@ -1,4 +1,37 @@
-"""Publishing bounded context package."""
+"""Publishing bounded context package.
+
+Responsibility:
+    Bundle offline HTML cockpit artifacts, serve the interactive workspace shell,
+    render Markdown architectural dossiers, and generate Mermaid diagrams from
+    synthesized Atlas payloads.
+
+Start here if:
+    You are modifying offline HTML assembly, workspace server shell rendering,
+    cache freshness checks, or Markdown dossier exports.
+
+Entry points:
+    - `atl.publishing.application.use_cases.PublishCockpitUseCase`
+    - `atl.publishing.application.use_cases.PublishDossiersUseCase`
+    - `atl.publishing.application.use_cases.RenderServerShellUseCase`
+    - `atl.publishing.domain.html_escaping.assemble_atlas_document`
+
+Inputs:
+    Schema v1.1 Atlas payloads, web asset templates, and output destination paths.
+
+Outputs:
+    Self-contained HTML cockpits, server shell pages, project caches, and
+    Markdown dossier files.
+
+Non-responsibilities:
+    Does not execute Git subprocesses, parse source code ASTs, or compute
+    snapshot deltas.
+
+See also:
+    - ADR-0006
+    - ADR-0012
+    - ADR-0013
+    - SPEC-0013
+"""
 
 from atl.publishing.application import (
     AssetLoaderPort,
