@@ -134,6 +134,7 @@
           <option value="hotspots">Hotspots &amp; Dormancy</option>
           <option value="quality">Quality (Tests &amp; Docs)</option>
           <option value="adr">ADR / SPEC</option>
+          <option value="effects">Effects &amp; Purity</option>
         </select>
 
         <label for="adr-select" class="inline-label" id="adr-select-label" hidden>Ref</label>
@@ -559,8 +560,10 @@
                 <button type="button" class="seg-btn inv-mode-btn" data-mode="paths" aria-pressed="false">Path Finder</button>
                 <button type="button" class="seg-btn inv-mode-btn" data-mode="simulate" aria-pressed="false">What-If Cut</button>
                 <button type="button" class="seg-btn inv-mode-btn" data-mode="notebook" aria-pressed="false">Notebook</button>
+                <button type="button" class="seg-btn inv-mode-btn" data-mode="effects" aria-pressed="false">Effects</button>
+                <button type="button" class="seg-btn inv-mode-btn" data-mode="config" aria-pressed="false">Config</button>
               </div>
-              <span class="subbar-note" id="investigate-mode-hint">Deterministic query builder, neutral comparator, path discovery, cut simulation, and evidence packs.</span>
+              <span class="subbar-note" id="investigate-mode-hint">Deterministic query builder, neutral comparator, path discovery, cut simulation, notebook, effects, and config.</span>
             </div>
 
             <!-- Sub-mode 1: N7 Deterministic Query Builder & Synchronized Table -->
@@ -766,6 +769,81 @@
                 <div id="nb-saved-list" class="nb-saved-list" aria-label="Saved investigations"></div>
               </div>
             </div>
+
+            <!-- Sub-mode 6: N1 Side Effects & Purity Explorer (Checkpoint 21a) -->
+            <div id="inv-pane-effects" class="inv-pane" role="region" aria-label="Side effects and purity explorer" hidden>
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h2 class="card-title">Side Effects &amp; Purity Explorer</h2>
+                  <span class="pill pill-blue effects-version-badge" id="effects-table-version-badge">Effects Table v1.0.0</span>
+                </div>
+                <div id="effects-repo-summary" class="effects-summary-strip" aria-live="polite"></div>
+                <div id="effects-context-summary" class="effects-context-grid" aria-label="Per-context side effect counts"></div>
+              </div>
+              <div class="card inv-card">
+                <div class="effects-filters">
+                  <label for="effects-kind-filter" class="inline-label">Kind</label>
+                  <select id="effects-kind-filter" class="select-input" aria-label="Filter effects by entity kind">
+                    <option value="all">Modules &amp; Functions</option>
+                    <option value="module">Modules</option>
+                    <option value="function">Functions &amp; Methods</option>
+                  </select>
+                  <label for="effects-category-filter" class="inline-label">Category</label>
+                  <select id="effects-category-filter" class="select-input" aria-label="Filter effects by category">
+                    <option value="all">All categories</option>
+                    <option value="read">📖 READ</option>
+                    <option value="write">✎ WRITE</option>
+                    <option value="network">🌐 NET</option>
+                    <option value="process">⚙ PROC</option>
+                    <option value="time">⏱ TIME</option>
+                    <option value="random">🎲 RAND</option>
+                    <option value="env">🔧 ENV</option>
+                    <option value="ui">🖥 UI</option>
+                    <option value="db">🗄 DB</option>
+                    <option value="queue">📨 QUEUE</option>
+                  </select>
+                  <label for="effects-purity-filter" class="inline-label">Purity</label>
+                  <select id="effects-purity-filter" class="select-input" aria-label="Filter effects by purity state">
+                    <option value="all">All states</option>
+                    <option value="declared_pure">✓ Declared Pure</option>
+                    <option value="no_known_effect_collected">○ No known effect collected</option>
+                    <option value="has_known_effects">● Has known effects</option>
+                    <option value="unknown_dynamic_effect">? Unknown dynamic effect</option>
+                    <option value="declared_pure_conflict">⚠ Purity conflict</option>
+                  </select>
+                  <label for="effects-search-input" class="visually-hidden">Filter effects table</label>
+                  <input type="search" id="effects-search-input" class="text-input" placeholder="Filter module, symbol, API...">
+                </div>
+                <div class="table-wrap effects-table-wrap">
+                  <table id="effects-table" class="data-table">
+                    <caption class="visually-hidden">Modules and functions classified by side effects and purity state</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col"><button type="button" class="lineage-sort-btn effects-sort-btn" data-sort="name">Entity</button></th>
+                        <th scope="col"><button type="button" class="lineage-sort-btn effects-sort-btn" data-sort="kind">Kind</button></th>
+                        <th scope="col"><button type="button" class="lineage-sort-btn effects-sort-btn" data-sort="context">Context</button></th>
+                        <th scope="col"><button type="button" class="lineage-sort-btn effects-sort-btn" data-sort="purity">Purity State</button></th>
+                        <th scope="col"><button type="button" class="lineage-sort-btn effects-sort-btn" data-sort="categories">Categories</button></th>
+                        <th scope="col"><button type="button" class="lineage-sort-btn effects-sort-btn" data-sort="count">Effects</button></th>
+                        <th scope="col">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody id="effects-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sub-mode 7: N2 Configuration & Secret References Placeholder (Checkpoint 21b) -->
+            <div id="inv-pane-config" class="inv-pane" role="region" aria-label="Configuration and secret references explorer" hidden>
+              <div class="card inv-card config-placeholder-card">
+                <div class="card-header inv-card-header">
+                  <h2 class="card-title">Configuration &amp; Secret References</h2>
+                  <span class="pill pill-slate">Checkpoint 21b</span>
+                </div>
+                <p class="empty-copy">Configuration and secret reference explorer (Settings classes, literal env reads, unresolved dynamic lookups, versioned config files, and consumer attribution) lands in Checkpoint 21b.</p>
+              </div>
+            </div>
           </div>
         </section>
       </main>
@@ -891,7 +969,7 @@
         <dt>Projection</dt>
         <dd>Visual representation of the snapshot: Blueprint Graph, Treemap, DSM Matrix, Forest-to-Leaf Tree, Analytics &amp; Lineage, or Investigate.</dd>
         <dt>Lens</dt>
-        <dd>Analytical color/highlight overlay applied to the active projection: Architecture, Diff, Hotspots, Quality, or ADR/SPEC.</dd>
+        <dd>Analytical color/highlight overlay applied to the active projection: Architecture, Diff, Hotspots, Quality, ADR/SPEC, or Effects &amp; Purity.</dd>
         <dt>Scope</dt>
         <dd>Active context, module, or class filter shown in the breadcrumb bar.</dd>
         <dt>Z-Level (Z0–Z3)</dt>
@@ -975,7 +1053,7 @@
           <dt>Projection</dt>
           <dd>Visual view of the snapshot: Blueprint Graph, Treemap, DSM Matrix, Forest-to-Leaf Tree, Analytics &amp; Lineage, or Investigate.</dd>
           <dt>Lens</dt>
-          <dd>Analytical overlay applied to the projection: Architecture, Diff, Hotspots, Quality, or ADR / SPEC.</dd>
+          <dd>Analytical overlay applied to the projection: Architecture, Diff, Hotspots, Quality, ADR / SPEC, or Effects &amp; Purity.</dd>
           <dt>Scope</dt>
           <dd>Active context, module, or class filter shown in the breadcrumb bar.</dd>
           <dt>Z-level</dt>

@@ -1338,8 +1338,193 @@
     label.textContent = `Include assets/generated (${excluded.count} ${fileWord} · ${locStr} LOC ${stateWord})`;
   }
 
+  const EFFECT_CATEGORY_META = {
+    read: { icon: "📖", label: "READ", shortLabel: "READ", fill: "#e0f2fe", stroke: "#0284c7", text: "#0c4a6e" },
+    write: { icon: "✎", label: "WRITE", shortLabel: "WRITE", fill: "#fef3c7", stroke: "#d97706", text: "#78350f" },
+    network: { icon: "🌐", label: "NET", shortLabel: "NET", fill: "#ede9fe", stroke: "#7c3aed", text: "#4c1d95" },
+    process: { icon: "⚙", label: "PROC", shortLabel: "PROC", fill: "#ffe4e6", stroke: "#e11d48", text: "#881337" },
+    time: { icon: "⏱", label: "TIME", shortLabel: "TIME", fill: "#f1f5f9", stroke: "#475569", text: "#1e293b" },
+    random: { icon: "🎲", label: "RAND", shortLabel: "RAND", fill: "#fae8ff", stroke: "#a21caf", text: "#701a75" },
+    env: { icon: "🔧", label: "ENV", shortLabel: "ENV", fill: "#ffedd5", stroke: "#ea580c", text: "#7c2d12" },
+    ui: { icon: "🖥", label: "UI", shortLabel: "UI", fill: "#ccfbf1", stroke: "#0d9488", text: "#134e4a" },
+    db: { icon: "🗄", label: "DB", shortLabel: "DB", fill: "#dbeafe", stroke: "#1d4ed8", text: "#1e3a8a" },
+    queue: { icon: "📨", label: "QUEUE", shortLabel: "QUEUE", fill: "#dcfce7", stroke: "#15803d", text: "#14532d" },
+  };
+
+  const PURITY_STATE_META = {
+    declared_pure: {
+      icon: "✓",
+      label: "Declared Pure",
+      shortLabel: "Declared Pure",
+      cssClass: "purity-declared-pure",
+      fill: "#dcfce7",
+      stroke: "#059669",
+      text: "#065f46",
+      borderStyle: "solid",
+      borderWidth: 2.2,
+    },
+    no_known_effect_collected: {
+      icon: "○",
+      label: "No known effect collected",
+      shortLabel: "No known effect",
+      cssClass: "purity-no-known-effect",
+      fill: "#f8fafc",
+      stroke: "#64748b",
+      text: "#334155",
+      borderStyle: "solid",
+      borderWidth: 1.5,
+    },
+    has_known_effects: {
+      icon: "●",
+      label: "Has known effects",
+      shortLabel: "Known effects",
+      cssClass: "purity-has-known-effects",
+      fill: "#dbeafe",
+      stroke: "#1d4ed8",
+      text: "#1e3a8a",
+      borderStyle: "solid",
+      borderWidth: 2.0,
+    },
+    unknown_dynamic_effect: {
+      icon: "?",
+      label: "Unknown dynamic effect",
+      shortLabel: "Unknown dynamic",
+      cssClass: "purity-unknown-dynamic",
+      fill: "#f5f3ff",
+      stroke: "#7c3aed",
+      text: "#5b21b6",
+      borderStyle: "dashed",
+      borderWidth: 2.2,
+    },
+    declared_pure_conflict: {
+      icon: "⚠",
+      label: "Purity conflict",
+      shortLabel: "Purity conflict",
+      cssClass: "purity-conflict",
+      fill: "#ffe4e6",
+      stroke: "#be123c",
+      text: "#881337",
+      borderStyle: "solid",
+      borderWidth: 3.4,
+    },
+  };
+
+  function getEffectsTableVersion(commit) {
+    if (commit && commit.effects_summary && commit.effects_summary.table_version) {
+      return String(commit.effects_summary.table_version);
+    }
+    if (commit && commit.effects_table_version) {
+      return String(commit.effects_table_version);
+    }
+    const mods = commit && Array.isArray(commit.modules) ? commit.modules : [];
+    for (const m of mods) {
+      if (m && m.effects && m.effects.table_version) return String(m.effects.table_version);
+    }
+    return "1.0.0";
+  }
+
+  function classifyEntityEffectsVisual(entity, kind) {
+    const obj = entity && typeof entity === "object" ? entity : {};
+    const effBlock = obj.effects && typeof obj.effects === "object" && !Array.isArray(obj.effects)
+      ? obj.effects
+      : null;
+    const catSet = new Set();
+    const catOrder = Object.keys(EFFECT_CATEGORY_META);
+    let tableVersion = effBlock && effBlock.table_version ? String(effBlock.table_version) : "1.0.0";
+    let stateKey = "no_known_effect_collected";
+    let hasUnknown = false;
+    let hasKnownEffects = false;
+    let hasConflict = false;
+
+    const addCat = (raw) => {
+      const c = String(raw || "").trim().toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(EFFECT_CATEGORY_META, c)) catSet.add(c);
+    };
+
+    if (kind === "context" || kind === "module") {
+      const counts = (effBlock && effBlock.category_counts) || obj.effect_category_counts || {};
+      if (counts && typeof counts === "object") {
+        for (const [k, v] of Object.entries(counts)) {
+          if (Number(v) > 0) {
+            addCat(k);
+            hasKnownEffects = true;
+          }
+        }
+      }
+      if (effBlock && Array.isArray(effBlock.module_effects)) {
+        for (const ev of effBlock.module_effects) {
+          if (ev && ev.category) {
+            addCat(ev.category);
+            hasKnownEffects = true;
+          }
+        }
+      }
+      const summary = (effBlock && (effBlock.purity_summary || effBlock.purity_counts)) || {};
+      if (Number(summary.declared_pure_conflict || 0) > 0) hasConflict = true;
+      if (Number(summary.unknown_dynamic_effect || 0) > 0) hasUnknown = true;
+      if (Number(summary.has_known_effects || 0) > 0) hasKnownEffects = true;
+      const hasDeclaredPure = Number(summary.declared_pure || 0) > 0;
+
+      if (hasConflict) stateKey = "declared_pure_conflict";
+      else if (hasUnknown) stateKey = "unknown_dynamic_effect";
+      else if (hasKnownEffects) stateKey = "has_known_effects";
+      else if (hasDeclaredPure) stateKey = "declared_pure";
+      else stateKey = "no_known_effect_collected";
+    } else {
+      const effList = Array.isArray(obj.effects) ? obj.effects : [];
+      const unkList = Array.isArray(obj.unknown_calls) ? obj.unknown_calls : [];
+      for (const ev of effList) {
+        if (ev && ev.category) {
+          addCat(ev.category);
+          hasKnownEffects = true;
+        }
+        if (ev && ev.resolution === "unknown_dynamic") hasUnknown = true;
+      }
+      if (unkList.length > 0) hasUnknown = true;
+      const rawState = String(obj.purity_state || "").trim();
+      if (Object.prototype.hasOwnProperty.call(PURITY_STATE_META, rawState)) {
+        stateKey = rawState;
+        if (rawState === "declared_pure_conflict") hasConflict = true;
+        if (rawState === "unknown_dynamic_effect") hasUnknown = true;
+        if (rawState === "has_known_effects") hasKnownEffects = true;
+      } else if (hasUnknown) {
+        stateKey = "unknown_dynamic_effect";
+      } else if (hasKnownEffects) {
+        stateKey = "has_known_effects";
+      } else {
+        stateKey = "no_known_effect_collected";
+      }
+    }
+
+    const categories = catOrder.filter((c) => catSet.has(c));
+    const categoryIconsText = categories.map((c) => EFFECT_CATEGORY_META[c].icon).join(" ");
+    const meta = PURITY_STATE_META[stateKey] || PURITY_STATE_META.no_known_effect_collected;
+    return {
+      state: stateKey,
+      icon: meta.icon,
+      label: meta.label,
+      shortLabel: meta.shortLabel,
+      cssClass: meta.cssClass,
+      fill: meta.fill,
+      stroke: meta.stroke,
+      text: meta.text,
+      style: meta.borderStyle,
+      borderStyle: meta.borderStyle,
+      borderWidth: meta.borderWidth,
+      categories,
+      categoryIconsText,
+      tableVersion,
+      hasConflict,
+      hasUnknown,
+      hasKnownEffects,
+    };
+  }
+
   function lensStyle(entity, kind, commit, diff) {
     const lens = state.lens;
+    if (lens === "effects") {
+      return classifyEntityEffectsVisual(entity, kind);
+    }
     if (lens === "diff") {
       let st = "unchanged";
       if (kind === "context") st = diff.contextStatus.get(normCtx(entity.id)) || "unchanged";
@@ -1598,6 +1783,12 @@
     state.treemapScope = { context: null, module: null };
     state.dsmScope = "contexts";
     state.dsmContextFilter = "all";
+    state.effectsKindFilter = "all";
+    state.effectsCategoryFilter = "all";
+    state.effectsPurityFilter = "all";
+    state.effectsSearchQuery = "";
+    state.effectsSortKey = "purity";
+    state.effectsSortDir = "desc";
     state.dsmSort = "context_layer";
     state.dsmSearch = "";
     state.dsmCyclesOnly = false;
@@ -2796,7 +2987,7 @@
       });
     }
 
-    const validLenses = new Set(["architecture", "diff", "hotspots", "quality", "adr"]);
+    const validLenses = new Set(["architecture", "diff", "hotspots", "quality", "adr", "effects"]);
     if (parsed.lens && validLenses.has(parsed.lens)) {
       state.lens = parsed.lens;
       const lensSel = document.getElementById("lens-select");
@@ -3282,6 +3473,18 @@
       add("#1e293b", `Linked to ${state.adrRef || "selected ref"}`, false);
       add("#f8fafc", "Not linked", true);
       subtitle = "Match derived from explicit ADR/SPEC references in docstrings and metadata";
+    } else if (lens === "effects") {
+      const tableVer = getEffectsTableVersion(commit);
+      title = `Effects & Purity Lens · Effects Table v${tableVer}`;
+      add("#dcfce7", "✓ Declared Pure", false);
+      add("#f8fafc", "○ No known effect collected", false);
+      add("#dbeafe", "● Has known effects", false);
+      add("#f5f3ff", "? Unknown dynamic effect", true);
+      add("#ffe4e6", "⚠ Purity conflict", false);
+      for (const meta of Object.values(EFFECT_CATEGORY_META)) {
+        add(meta.fill, `${meta.icon} ${meta.label}`, false);
+      }
+      subtitle = `Effects Table v${tableVer} · Non-color icons + borders distinguish purity states; absence of evidence never labeled "Pure"`;
     } else {
       title = "Architecture Lens · How are responsibilities grouped by architectural layer?";
       add("#fef3c7", "Core / Kernel", false);
@@ -3306,6 +3509,7 @@
         hotspots: "Hotspots & Dormancy",
         quality: "Test & doc health",
         adr: `ADR link (${state.adrRef || "ref"})`,
+        effects: `Effects & Purity (Table v${getEffectsTableVersion(commit)})`,
       };
       title = `Treemap · Area = ${metricNames[state.treemapMetric] || state.treemapMetric} · Color = ${lensNames[lens] || lens}`;
     } else if (viewKind === "panel-graph") {
@@ -4224,8 +4428,13 @@
       const sizeEntry = activeSizeScale.metric !== "uniform" ? activeSizeScale.valuesById.get(id) : null;
       let nodeW = width;
       let nodeH = height;
-      let nodeBorderStyle = style.style || "solid";
+      let nodeBorderStyle = style.style || style.borderStyle || "solid";
+      let nodeBorderWidth = style.borderWidth || 1.6;
       let nodeStroke = style.stroke;
+      if (state.lens === "effects" && style && style.icon) {
+        const catPart = style.categoryIconsText ? ` ${style.categoryIconsText}` : "";
+        finalLabel = `${style.icon}${catPart} ${finalLabel}`;
+      }
       let sizeUnavailable = false;
       let nodeClasses = "";
       if (sizeEntry) {
@@ -4255,6 +4464,7 @@
           stroke: nodeStroke,
           textColor: style.text,
           borderStyle: nodeBorderStyle,
+          borderWidth: nodeBorderWidth,
           sizeMetric: activeSizeScale.metric,
           sizeLabel: activeSizeScale.label,
           sizeUnit: activeSizeScale.unit,
@@ -4668,7 +4878,7 @@
             height: "data(h)",
             "background-color": "data(fill)",
             "border-color": "data(stroke)",
-            "border-width": 1.6,
+            "border-width": "data(borderWidth)",
             "border-style": "data(borderStyle)",
             label: "data(label)",
             color: "data(textColor)",
@@ -5691,7 +5901,8 @@
       .attr("rx", 4)
       .attr("fill", (d) => d.data.style.fill)
       .attr("stroke", (d) => d.data.style.stroke)
-      .attr("stroke-width", 1.2);
+      .attr("stroke-width", (d) => (d.data.style && d.data.style.borderWidth) || 1.2)
+      .attr("stroke-dasharray", (d) => (d.data.style && (d.data.style.borderStyle === "dashed" || d.data.style.style === "dashed") ? "5,3" : null));
 
     cells.append("title").text((d) => d.data.titleText || `${d.data.label} (${state.treemapMetric}: ${d.data.rawValue})`);
 
@@ -5710,7 +5921,12 @@
         .attr("font-size", 11)
         .attr("font-weight", 700)
         .attr("fill", d.data.style.text)
-        .text(trunc(d.data.label, maxChars));
+        .text(trunc(
+          state.lens === "effects" && d.data.style && d.data.style.icon
+            ? `${d.data.style.icon} ${d.data.label}`
+            : d.data.label,
+          maxChars
+        ));
 
       if (h >= 38 && w >= 66) {
         const line2 = `${d.data.rawValue} ${unit} · ${d.data.pctOfParent}%`;
@@ -8561,6 +8777,8 @@
         stubCount > 0 ? el("div", { className: "insp-meta", text: `${stubCount} stub/empty files` }) : null
       ));
 
+      renderEffectsInspectorSection(body, sel, commit, repoRoot);
+
       if (Array.isArray(data.refs) && data.refs.length) {
         body.appendChild(el("div", { className: "insp-section" },
           el("h4", { className: "insp-section-title", text: `Linked ADRs & SPECs (${data.refs.length})` }),
@@ -8621,6 +8839,10 @@
       }
     }
     if (metricPills.length) body.appendChild(el("div", { className: "insp-section" }, el("h4", { className: "insp-section-title", text: "Metrics" }), el("div", { className: "pill-list" }, metricPills)));
+
+    if ((sel.kind === "module" || sel.kind === "function" || sel.kind === "method") && commit) {
+      renderEffectsInspectorSection(body, sel, commit, repoRoot);
+    }
 
     if (sel.kind === "module" && commit) {
       renderRelationalSummary(body, sel, commit);
@@ -11098,8 +11320,373 @@
     };
   }
 
+  function renderEffectsInspectorSection(body, sel, commit, repoRoot) {
+    if (!body || !sel || !commit) return;
+    const data = sel.data || {};
+    const tableVer = getEffectsTableVersion(commit);
+    const visual = classifyEntityEffectsVisual(data, sel.kind);
+    const section = el("div", { className: "insp-section" });
+    section.appendChild(el("h4", {
+      className: "insp-section-title",
+      text: `Effects & Purity · Table v${tableVer}`,
+    }));
+
+    const makePurityBadge = (vis) => el("span", {
+      className: `purity-badge ${vis.cssClass}`,
+      text: `${vis.icon} ${vis.label}`,
+    });
+
+    if (sel.kind === "context") {
+      const ctxEff = data.effects || (commit.effects_summary && commit.effects_summary.by_context && commit.effects_summary.by_context[sel.id]) || null;
+      if (!ctxEff) {
+        section.appendChild(el("div", { className: "insp-meta", text: `No effects metadata collected for this context (Table v${tableVer}).` }));
+        body.appendChild(section);
+        return;
+      }
+      const aMod = Number(ctxEff.analyzed_modules ?? 0);
+      const tMod = Number(ctxEff.total_modules ?? aMod);
+      const aFn = Number(ctxEff.analyzed_functions ?? 0);
+      const tFn = Number(ctxEff.total_functions ?? aFn);
+      section.appendChild(el("div", { className: "pill-list" },
+        makePurityBadge(visual),
+        el("span", { className: "pill pill-slate mono", text: `Analyzed ${aMod}/${tMod} modules · ${aFn}/${tFn} functions · Table v${tableVer}` })
+      ));
+      const catCounts = ctxEff.category_counts || {};
+      const catChips = [];
+      for (const [cat, meta] of Object.entries(EFFECT_CATEGORY_META)) {
+        const cnt = Number(catCounts[cat] || 0);
+        if (cnt > 0) {
+          catChips.push(el("span", { className: "effects-cat-chip", text: `${meta.icon} ${meta.label}: ${cnt}` }));
+        }
+      }
+      if (catChips.length) {
+        section.appendChild(el("div", { className: "pill-list" }, catChips));
+      } else {
+        section.appendChild(el("div", { className: "insp-meta", text: "○ Zero known effect calls collected in analyzed entities." }));
+      }
+      body.appendChild(section);
+      return;
+    }
+
+    const modObj = sel.kind === "module"
+      ? data
+      : (commit.modules || []).find((m) => m.id === sel.module || m.module_name === sel.module) || null;
+    const modEff = modObj && modObj.effects ? modObj.effects : null;
+    const fallbackRepoPath = data.repo_path || (modObj && modObj.repo_path) || "";
+
+    let effectsList = [];
+    let unknownCalls = [];
+    let boundaryPaths = [];
+    if (sel.kind === "module") {
+      effectsList = modEff && Array.isArray(modEff.module_effects) ? modEff.module_effects : [];
+      if (modEff && modEff.by_function && typeof modEff.by_function === "object") {
+        for (const fnInfo of Object.values(modEff.by_function)) {
+          if (fnInfo && Array.isArray(fnInfo.unknown_calls)) {
+            unknownCalls.push(...fnInfo.unknown_calls);
+          }
+          if (fnInfo && Array.isArray(fnInfo.boundary_paths)) {
+            boundaryPaths.push(...fnInfo.boundary_paths);
+          }
+        }
+      }
+    } else {
+      effectsList = Array.isArray(data.effects) ? data.effects : [];
+      unknownCalls = Array.isArray(data.unknown_calls) ? data.unknown_calls : [];
+      boundaryPaths = Array.isArray(data.boundary_paths) ? data.boundary_paths : [];
+      const fnEntry = modEff && modEff.by_function ? (modEff.by_function[sel.name] || modEff.by_function[data.qualified_name] || null) : null;
+      if (fnEntry) {
+        if (!effectsList.length && Array.isArray(fnEntry.effects)) effectsList = fnEntry.effects;
+        if (!unknownCalls.length && Array.isArray(fnEntry.unknown_calls)) unknownCalls = fnEntry.unknown_calls;
+        if (!boundaryPaths.length && Array.isArray(fnEntry.boundary_paths)) boundaryPaths = fnEntry.boundary_paths;
+      }
+    }
+
+    section.appendChild(el("div", { className: "pill-list" },
+      makePurityBadge(visual),
+      el("span", { className: "pill pill-slate mono", text: `Table v${tableVer}` }),
+      ...visual.categories.map((c) => {
+        const meta = EFFECT_CATEGORY_META[c];
+        return el("span", { className: "effects-cat-chip", text: `${meta.icon} ${meta.label}` });
+      })
+    ));
+
+    if (effectsList.length) {
+      const evListEl = el("div", { className: "effects-ev-list" });
+      for (const ev of effectsList) {
+        const catKey = String(ev.category || "").toLowerCase();
+        const catMeta = EFFECT_CATEGORY_META[catKey] || { icon: "•", label: catKey.toUpperCase() || "EFFECT" };
+        const evFile = ev.file || ev.repo_path || fallbackRepoPath;
+        const evLine = Number(ev.line || ev.lineno || 1);
+        const evLoc = evFile ? `${evFile}:${evLine}` : `L${evLine}`;
+        const apiName = String(ev.api || ev.pattern || ev.call || "unknown_api");
+        const safeHref = evFile ? buildSafeEditorHref(repoRoot, evFile, evLine, getConfiguredEditorUriTemplate()) : "";
+        const copyBtn = evFile
+          ? el("button", {
+              type: "button",
+              className: "btn btn-sm",
+              text: "Copy",
+              onClick: () => copyTextToClipboard(evLoc, copyBtn),
+            })
+          : null;
+        evListEl.appendChild(el("div", { className: "effects-ev-row" },
+          el("span", { className: "effects-cat-chip", text: `${catMeta.icon} ${catMeta.label}` }),
+          el("code", { className: "mono", text: apiName }),
+          safeHref
+            ? el("a", { className: "insp-link mono", href: safeHref, text: evLoc })
+            : el("span", { className: "mono", text: evLoc }),
+          copyBtn
+        ));
+      }
+      section.appendChild(evListEl);
+    }
+
+    if (unknownCalls.length) {
+      section.appendChild(el("div", { className: "insp-meta", text: `Unknown dynamic calls (${unknownCalls.length}):` }));
+      const unkList = el("div", { className: "effects-ev-list" });
+      for (const u of unknownCalls.slice(0, 20)) {
+        const uFile = u.file || fallbackRepoPath;
+        const uLine = Number(u.line || u.lineno || 1);
+        unkList.appendChild(el("div", { className: "effects-ev-row" },
+          el("span", { className: "purity-badge purity-unknown-dynamic", text: "? unknown_dynamic" }),
+          el("code", { className: "mono", text: String(u.api || u.call || "dynamic_call") }),
+          el("span", { className: "mono", text: uFile ? `${uFile}:${uLine}` : `L${uLine}` })
+        ));
+      }
+      section.appendChild(unkList);
+    }
+
+    if (boundaryPaths.length) {
+      section.appendChild(el("div", { className: "insp-meta", text: `Boundary Call Paths (${boundaryPaths.length}):` }));
+      for (const bp of boundaryPaths.slice(0, 12)) {
+        const chain = Array.isArray(bp.path) ? bp.path.join(" -> ") : String(bp.chain || bp.caller || "");
+        const catKey = String(bp.category || "").toLowerCase();
+        const catTag = catKey ? ` [${catKey}]` : "";
+        const apiTag = bp.api ? ` -> ${bp.api}` : "";
+        section.appendChild(el("div", {
+          className: "effects-boundary-path",
+          text: `${chain}${apiTag}${catTag}`,
+        }));
+      }
+    }
+
+    body.appendChild(section);
+  }
+
+  function collectEffectsExplorerRows(commit) {
+    const rows = [];
+    if (!commit) return rows;
+    const tableVer = getEffectsTableVersion(commit);
+    const mods = getVisibleModules(commit);
+    for (const m of mods) {
+      const mVis = classifyEntityEffectsVisual(m, "module");
+      const mEff = m.effects || {};
+      const mEffCount = Array.isArray(mEff.module_effects) ? mEff.module_effects.length : 0;
+      let mUnkCount = 0;
+      let mBpCount = 0;
+      if (mEff.by_function && typeof mEff.by_function === "object") {
+        for (const fnInfo of Object.values(mEff.by_function)) {
+          if (fnInfo && Array.isArray(fnInfo.unknown_calls)) mUnkCount += fnInfo.unknown_calls.length;
+          if (fnInfo && Array.isArray(fnInfo.boundary_paths)) mBpCount += fnInfo.boundary_paths.length;
+        }
+      }
+      rows.push({
+        kind: "module",
+        id: m.id,
+        name: m.short_name || m.module_name || m.id,
+        module: m.id,
+        context: m.context || "",
+        repoPath: m.repo_path || "",
+        lineno: 1,
+        purityState: mVis.state,
+        visual: mVis,
+        categories: mVis.categories,
+        effectsCount: mEffCount,
+        unknownCount: mUnkCount,
+        boundaryPathsCount: mBpCount,
+        tableVersion: tableVer,
+        entity: { kind: "module", id: m.id, name: m.short_name || m.module_name || m.id, module: m.id, context: m.context, data: m },
+      });
+
+      const addFnRow = (fnObj, kindLabel, displayName) => {
+        const fVis = classifyEntityEffectsVisual(fnObj, kindLabel);
+        const effList = Array.isArray(fnObj.effects) ? fnObj.effects : [];
+        const unkList = Array.isArray(fnObj.unknown_calls) ? fnObj.unknown_calls : [];
+        const bpList = Array.isArray(fnObj.boundary_paths) ? fnObj.boundary_paths : [];
+        rows.push({
+          kind: kindLabel,
+          id: fnObj.id,
+          name: displayName,
+          module: m.id,
+          context: m.context || "",
+          repoPath: fnObj.repo_path || m.repo_path || "",
+          lineno: Number(fnObj.lineno || 1),
+          purityState: fVis.state,
+          visual: fVis,
+          categories: fVis.categories,
+          effectsCount: effList.length,
+          unknownCount: unkList.length,
+          boundaryPathsCount: bpList.length,
+          tableVersion: tableVer,
+          entity: { kind: kindLabel, id: fnObj.id, name: fnObj.name, module: m.id, context: m.context, data: fnObj },
+        });
+      };
+
+      for (const fn of m.functions || []) {
+        addFnRow(fn, "function", `${m.short_name || m.module_name}.${fn.name}`);
+      }
+      for (const cls of m.classes || []) {
+        for (const meth of cls.methods || []) {
+          addFnRow(meth, "method", `${m.short_name || m.module_name}.${cls.name}.${meth.name}`);
+        }
+      }
+    }
+    return rows;
+  }
+
+  function renderEffectsPane() {
+    const commit = getActiveCommit();
+    const tableVer = getEffectsTableVersion(commit);
+    const verBadge = document.getElementById("effects-table-version-badge");
+    if (verBadge) verBadge.textContent = `Effects Table v${tableVer}`;
+
+    const repoEl = document.getElementById("effects-repo-summary");
+    const ctxGrid = document.getElementById("effects-context-summary");
+    const tbody = document.getElementById("effects-tbody");
+    if (!tbody) return;
+
+    const effSummary = commit && commit.effects_summary ? commit.effects_summary : null;
+    if (repoEl) {
+      clear(repoEl);
+      if (effSummary) {
+        repoEl.appendChild(el("span", {
+          className: "pill pill-slate mono",
+          text: `Analyzed ${effSummary.analyzed_modules ?? 0}/${effSummary.total_modules ?? 0} modules · ${effSummary.analyzed_functions ?? 0}/${effSummary.total_functions ?? 0} functions · Table v${tableVer}`,
+        }));
+        const byCat = effSummary.by_category || {};
+        for (const [cat, meta] of Object.entries(EFFECT_CATEGORY_META)) {
+          const cnt = Number(byCat[cat] || 0);
+          if (cnt > 0) repoEl.appendChild(el("span", { className: "effects-cat-chip", text: `${meta.icon} ${meta.label}: ${cnt}` }));
+        }
+      } else {
+        repoEl.appendChild(el("span", {
+          className: "pill pill-slate",
+          text: `Effects summary unavailable for this snapshot · Table v${tableVer}`,
+        }));
+      }
+    }
+
+    if (ctxGrid) {
+      clear(ctxGrid);
+      const ctxs = getEffectiveContexts(commit);
+      for (const c of ctxs) {
+        const cEff = c.effects || (effSummary && effSummary.by_context && effSummary.by_context[c.id]) || null;
+        const cVis = classifyEntityEffectsVisual(c, "context");
+        const denomText = cEff
+          ? `Analyzed ${cEff.analyzed_modules ?? 0}/${cEff.total_modules ?? 0} modules · ${cEff.analyzed_functions ?? 0}/${cEff.total_functions ?? 0} functions`
+          : "Effects not collected";
+        const catCounts = (cEff && cEff.category_counts) || {};
+        const chips = [];
+        for (const [cat, meta] of Object.entries(EFFECT_CATEGORY_META)) {
+          const cnt = Number(catCounts[cat] || 0);
+          if (cnt > 0) chips.push(el("span", { className: "effects-cat-chip", text: `${meta.icon} ${meta.label}: ${cnt}` }));
+        }
+        ctxGrid.appendChild(el("div", { className: "effects-context-card" },
+          el("div", { className: "effects-context-card-head" },
+            el("span", { text: c.name || c.id }),
+            el("span", { className: `purity-badge ${cVis.cssClass}`, text: `${cVis.icon} ${cVis.shortLabel}` })
+          ),
+          el("div", { className: "effects-context-denom", text: denomText }),
+          chips.length ? el("div", { className: "pill-list" }, chips) : el("div", { className: "effects-context-denom", text: "○ No known effect collected" })
+        ));
+      }
+    }
+
+    const kindF = state.effectsKindFilter || "all";
+    const catF = state.effectsCategoryFilter || "all";
+    const purF = state.effectsPurityFilter || "all";
+    const q = String(state.effectsSearchQuery || "").trim().toLowerCase();
+    const purityRank = {
+      declared_pure_conflict: 5,
+      unknown_dynamic_effect: 4,
+      has_known_effects: 3,
+      no_known_effect_collected: 2,
+      declared_pure: 1,
+    };
+
+    const filtered = collectEffectsExplorerRows(commit).filter((row) => {
+      if (kindF === "module" && row.kind !== "module") return false;
+      if (kindF === "function" && row.kind === "module") return false;
+      if (catF !== "all" && !row.categories.includes(catF)) return false;
+      if (purF !== "all" && row.purityState !== purF) return false;
+      if (q) {
+        const hay = `${row.name} ${row.context} ${row.repoPath} ${row.categories.join(" ")}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const sortKey = state.effectsSortKey || "purity";
+    const dir = state.effectsSortDir === "asc" ? 1 : -1;
+    filtered.sort((a, b) => {
+      if (sortKey === "name") return dir * a.name.localeCompare(b.name);
+      if (sortKey === "kind") return dir * a.kind.localeCompare(b.kind);
+      if (sortKey === "context") return dir * a.context.localeCompare(b.context);
+      if (sortKey === "categories") return dir * (a.categories.length - b.categories.length);
+      if (sortKey === "count") return dir * ((a.effectsCount + a.unknownCount) - (b.effectsCount + b.unknownCount));
+      return dir * ((purityRank[a.purityState] || 0) - (purityRank[b.purityState] || 0));
+    });
+
+    clear(tbody);
+    if (!filtered.length) {
+      tbody.appendChild(el("tr", {},
+        el("td", { colspan: "7", className: "empty-copy", text: "No modules or functions match the current Effects & Purity filters." })
+      ));
+      return;
+    }
+
+    for (const row of filtered.slice(0, 400)) {
+      tbody.appendChild(el("tr", {
+        className: "effects-row",
+        onClick: () => selectEntity(row.entity),
+      },
+        el("td", { className: "mono", text: row.name }),
+        el("td", { text: row.kind }),
+        el("td", { text: row.context }),
+        el("td", {}, el("span", { className: `purity-badge ${row.visual.cssClass}`, text: `${row.visual.icon} ${row.visual.label}` })),
+        el("td", {}, el("div", { className: "pill-list" }, row.categories.map((c) => {
+          const meta = EFFECT_CATEGORY_META[c];
+          return el("span", { className: "effects-cat-chip", text: `${meta.icon} ${meta.label}` });
+        }))),
+        el("td", { className: "mono", text: `${row.effectsCount}${row.unknownCount ? ` (+${row.unknownCount}?)` : ""}` }),
+        el("td", {}, el("div", { className: "pill-list" },
+          el("button", {
+            type: "button",
+            className: "btn btn-sm",
+            text: "Inspector",
+            onClick: (ev) => {
+              ev.stopPropagation();
+              selectEntity(row.entity);
+            },
+          }),
+          el("button", {
+            type: "button",
+            className: "btn btn-sm",
+            text: "Blueprint",
+            onClick: (ev) => {
+              ev.stopPropagation();
+              selectEntity(row.entity);
+              state.zoomLevel = row.kind === "module" ? 1 : 3;
+              const graphTab = document.getElementById("tab-graph");
+              if (graphTab) activateTab(graphTab);
+            },
+          })
+        ))
+      ));
+    }
+  }
+
   function setInvestigateMode(mode) {
-    const valid = ["query", "compare", "paths", "simulate", "notebook"];
+    const valid = ["query", "compare", "paths", "simulate", "notebook", "effects", "config"];
     const next = valid.includes(mode) ? mode : "query";
     state.investigateMode = next;
     document.querySelectorAll(".inv-mode-btn").forEach((btn) => {
@@ -11115,6 +11702,7 @@
       else if (next === "paths") renderPathsPane();
       else if (next === "simulate") renderSimulatePane();
       else if (next === "notebook") renderNotebookPane();
+      else if (next === "effects") renderEffectsPane();
     }
   }
 
@@ -12647,6 +13235,47 @@
         downloadBlob(new Blob([jsonText], { type: "application/json;charset=utf-8" }), "atl-investigation-pack.json");
       });
     }
+
+    const effKindSel = document.getElementById("effects-kind-filter");
+    if (effKindSel) {
+      effKindSel.addEventListener("change", () => {
+        state.effectsKindFilter = effKindSel.value || "all";
+        renderEffectsPane();
+      });
+    }
+    const effCatSel = document.getElementById("effects-category-filter");
+    if (effCatSel) {
+      effCatSel.addEventListener("change", () => {
+        state.effectsCategoryFilter = effCatSel.value || "all";
+        renderEffectsPane();
+      });
+    }
+    const effPurSel = document.getElementById("effects-purity-filter");
+    if (effPurSel) {
+      effPurSel.addEventListener("change", () => {
+        state.effectsPurityFilter = effPurSel.value || "all";
+        renderEffectsPane();
+      });
+    }
+    const effSearch = document.getElementById("effects-search-input");
+    if (effSearch) {
+      effSearch.addEventListener("input", () => {
+        state.effectsSearchQuery = effSearch.value || "";
+        renderEffectsPane();
+      });
+    }
+    document.querySelectorAll(".effects-sort-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextKey = btn.dataset.sort || "purity";
+        if (state.effectsSortKey === nextKey) {
+          state.effectsSortDir = state.effectsSortDir === "asc" ? "desc" : "asc";
+        } else {
+          state.effectsSortKey = nextKey;
+          state.effectsSortDir = nextKey === "name" || nextKey === "kind" || nextKey === "context" ? "asc" : "desc";
+        }
+        renderEffectsPane();
+      });
+    });
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initUI);
