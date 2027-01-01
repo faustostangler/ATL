@@ -2439,3 +2439,813 @@ def test_wave19b_css_selectors() -> None:
     )
     for sel in required_selectors:
         assert sel in css, f"Missing required Wave 19b CSS selector: {sel}"
+
+
+def test_wave20a_template_investigate_workbench_and_panes() -> None:
+    """Verify Wave 20a template adds 6th Investigate tab, sub-modes, query & compare panes."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    required_tokens = (
+        'id="tab-investigate"',
+        'data-panel="panel-investigate"',
+        'id="panel-investigate"',
+        'id="investigate-mode-bar"',
+        'data-mode="query"',
+        'data-mode="compare"',
+        'data-mode="paths"',
+        'data-mode="simulate"',
+        'data-mode="notebook"',
+        'id="inv-pane-query"',
+        'id="inv-pane-compare"',
+        'id="inv-pane-paths"',
+        'id="inv-pane-simulate"',
+        'id="inv-pane-notebook"',
+        'id="query-entity-kind"',
+        'id="query-combinator"',
+        'id="btn-add-query-clause"',
+        'id="btn-run-query"',
+        'id="btn-save-query"',
+        'id="saved-queries-select"',
+        'id="btn-export-query-csv"',
+        'id="query-warnings"',
+        'id="query-summary"',
+        'id="query-results-table"',
+        'id="compare-select-a"',
+        'id="compare-select-b"',
+        'id="btn-compare-swap"',
+        'id="btn-export-compare-md"',
+        'id="btn-export-compare-json"',
+        'id="btn-inspector-compare"',
+        "Query &amp; Table",
+        "Path Finder",
+        "What-If Cut",
+        "Notebook",
+        "6",
+    )
+    for token in required_tokens:
+        assert token in html, f"Missing Wave 20a template token: {token}"
+
+    panel_match = re.search(r'<section[^>]*id="panel-investigate"[^>]*>', html)
+    assert panel_match is not None
+    assert "hidden" in panel_match.group(0)
+
+
+def test_wave20a_js_contracts_and_security_invariants() -> None:
+    """Verify Wave 20a JS functions, storage keys, zero innerHTML, and zero eval."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "atl_saved_queries_v1",
+        "panel-investigate",
+        "function evaluateDeterministicQuery(",
+        "function buildQueryCsv(",
+        "function buildEntityComparisonModel(",
+        "function buildComparisonMarkdown(",
+        "function buildComparisonJson(",
+        "function renderInvestigateWorkbench(",
+        "function syncQueryTableSelection(",
+        "function setInvestigateMode(",
+        "btn-inspector-compare",
+        "Absent / Not declared",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing Wave 20a JS token: {token}"
+
+    assert "innerHTML" not in js
+    assert re.search(r"\beval\s*\(", js) is None, "eval() is forbidden in atlas.js"
+    assert re.search(r"\bnew\s+Function\s*\(", js) is None, "new Function() forbidden"
+    assert "SCX" not in js
+
+
+def test_wave20a_js_evaluate_deterministic_query_node() -> None:
+    """Execute evaluateDeterministicQuery via Node.js verifying AND/OR/NOT & absence honesty."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    churn_fn = re.search(
+        r"function getCommitChurnState\(commit\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    query_fn = re.search(
+        r"function evaluateDeterministicQuery\(commit, querySpec\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert churn_fn is not None, "getCommitChurnState not found in atlas.js"
+    assert query_fn is not None, "evaluateDeterministicQuery not found in atlas.js"
+
+    script = (
+        "const commits = [{}, {}];\n"
+        + churn_fn.group(0)
+        + "\n"
+        + query_fn.group(0)
+        + """
+const assert = require("assert");
+const commit = {
+  modules: [
+    {
+      id: "m.core",
+      module_name: "pkg.core",
+      context: "core",
+      layer: "domain",
+      loc: 120,
+      complexity_max: 8,
+      complexity_sum: 15,
+      churn: 0,
+      recent_churn_20: 0,
+      docstring_coverage: 0.85,
+      mapped_tests: ["t1", "t2"],
+      age_commits: 10,
+      commits_since_last_touch: 2,
+      quality_state: "complete",
+      is_generated: false,
+      is_populated: true,
+    },
+    {
+      id: "m.api",
+      module_name: "pkg.api",
+      context: "api",
+      layer: "adapters",
+      loc: 40,
+      complexity_max: 3,
+      complexity_sum: 6,
+      churn: 0,
+      recent_churn_20: 0,
+      docstring_coverage: null,
+      mapped_tests: [],
+      age_commits: 4,
+      commits_since_last_touch: 1,
+      quality_state: "missing_docs",
+      is_generated: false,
+      is_populated: true,
+    },
+  ],
+  contexts: [
+    { id: "core", name: "core", loc: 120, complexity_max: 8, complexity_sum: 15, churn: 0 },
+  ],
+  edges: {
+    module_deps: [{ source: "m.api", target: "m.core" }],
+    context_deps: [],
+  },
+};
+
+// AND query with numeric filter; null docstring_coverage must NOT coerce to 0.
+const resDocLt = evaluateDeterministicQuery(commit, {
+  entityKind: "module",
+  combinator: "AND",
+  clauses: [{ field: "docstring_coverage", op: "<", value: "0.5", negate: false }],
+});
+assert.strictEqual(resDocLt.totalEvaluated, 2);
+assert.strictEqual(resDocLt.matchedCount, 0);
+assert.ok(resDocLt.missingFields.some((m) => m.field === "docstring_coverage"));
+
+// NOT on absent field must NOT turn missing value into a match.
+const resDocNotLt = evaluateDeterministicQuery(commit, {
+  entityKind: "module",
+  combinator: "AND",
+  clauses: [{ field: "docstring_coverage", op: "<", value: "0.5", negate: true }],
+});
+assert.strictEqual(resDocNotLt.matchedCount, 1);
+assert.strictEqual(resDocNotLt.rows[0].id, "m.core");
+
+// Churn unavailable on snapshot records explicit missingFields warning and excludes rows.
+const resChurn = evaluateDeterministicQuery(commit, {
+  entityKind: "module",
+  combinator: "AND",
+  clauses: [{ field: "churn", op: "<", value: "5", negate: false }],
+});
+assert.strictEqual(resChurn.matchedCount, 0);
+assert.ok(resChurn.missingFields.some((m) => m.field === "churn"));
+
+// OR query combining context and dependents_count.
+const resOr = evaluateDeterministicQuery(commit, {
+  entityKind: "module",
+  combinator: "OR",
+  clauses: [
+    { field: "context", op: "=", value: "api", negate: false },
+    { field: "dependents_count", op: ">=", value: "1", negate: false },
+  ],
+});
+assert.strictEqual(resOr.matchedCount, 2);
+
+// is_absent and is_present operators.
+const resAbsent = evaluateDeterministicQuery(commit, {
+  entityKind: "module",
+  combinator: "AND",
+  clauses: [{ field: "docstring_coverage", op: "is_absent", value: "", negate: false }],
+});
+assert.strictEqual(resAbsent.matchedCount, 1);
+assert.strictEqual(resAbsent.rows[0].id, "m.api");
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave20a_js_build_query_csv_node() -> None:
+    """Execute buildQueryCsv via Node.js verifying provenance comments & formula neutralization."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    csv_fn = re.search(
+        r"function buildQueryCsv\(result, meta\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert csv_fn is not None, "buildQueryCsv not found in atlas.js"
+
+    script = (
+        csv_fn.group(0)
+        + """
+const assert = require("assert");
+const result = {
+  matchedCount: 2,
+  totalEvaluated: 5,
+  conditionsText: "name contains =CMD",
+  rows: [
+    { id: "m1", name: '=HYPERLINK("http://evil")', context: "+ctx", layer: "-dom", loc: 10 },
+    { id: "m2", name: "@at_name", context: "ok,ctx", layer: 'quoted"layer', loc: 20 },
+  ],
+};
+const csv = buildQueryCsv(result, {
+  repo: "atl",
+  branch: "main",
+  commit_sha: "abc1234",
+  commit_date: "2027-01-01",
+  exported_at: "2027-01-01T12:00:00Z",
+});
+assert.ok(csv.includes("# repo: atl"));
+assert.ok(csv.includes("# branch: main"));
+assert.ok(csv.includes("# commit_sha: abc1234"));
+assert.ok(csv.includes("# commit_date: 2027-01-01"));
+assert.ok(csv.includes("# exported_at: 2027-01-01T12:00:00Z"));
+assert.ok(csv.includes("# conditions: name contains =CMD"));
+assert.ok(csv.includes("# matched_of_total: 2 of 5"));
+assert.ok(csv.includes("'=HYPERLINK("));
+assert.ok(csv.includes("'+ctx"));
+assert.ok(csv.includes("'-dom"));
+assert.ok(csv.includes("'@at_name"));
+assert.ok(csv.includes('"ok,ctx"'));
+assert.ok(csv.includes('"quoted""layer"'));
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave20a_js_build_entity_comparison_model_node() -> None:
+    """Execute buildEntityComparisonModel via Node.js verifying cross-kind & absence honesty."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    cmp_fn = re.search(
+        r"function buildEntityComparisonModel\(entityA, entityB, commitA, commitB\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert cmp_fn is not None, "buildEntityComparisonModel not found in atlas.js"
+
+    script = (
+        cmp_fn.group(0)
+        + """
+const assert = require("assert");
+const commit = {
+  modules: [],
+  contexts: [],
+  edges: {
+    module_deps: [{ source: "m.a", target: "m.b" }],
+    context_deps: [],
+  },
+};
+const modA = {
+  kind: "module",
+  id: "m.a",
+  name: "alpha",
+  context: "core",
+  data: {
+    layer: "domain",
+    loc: 100,
+    complexity_max: 5,
+    complexity_sum: 12,
+    churn: 0,
+    recent_churn_20: 0,
+    mapped_tests: [],
+    docstring_coverage: 0.5,
+    line_coverage: null,
+    quality_state: "missing_tests",
+    symbols_count: 4,
+  },
+};
+const modB = {
+  kind: "module",
+  id: "m.b",
+  name: "beta",
+  context: "core",
+  data: {
+    layer: "domain",
+    loc: 80,
+    complexity_max: 3,
+    complexity_sum: 8,
+    churn: 4,
+    recent_churn_20: 2,
+    mapped_tests: ["t1"],
+    docstring_coverage: 0.75,
+    line_coverage: 90,
+    quality_state: "complete",
+    symbols_count: 3,
+  },
+};
+const model = buildEntityComparisonModel(modA, modB, commit, commit);
+const byMetric = Object.fromEntries(model.rows.map((r) => [r.metric, r]));
+
+// Numeric 0 is distinct from absence.
+assert.strictEqual(byMetric["All-Time Churn"].valA, 0);
+assert.strictEqual(byMetric["All-Time Churn"].absentA, false);
+assert.strictEqual(byMetric["Line Coverage"].absentA, true);
+assert.strictEqual(byMetric["Line Coverage"].valA, "Absent / Not declared");
+assert.strictEqual(byMetric["LOC"].deltaText, "+20 LOC");
+assert.strictEqual(byMetric["Max CC"].deltaText, "+2 CC");
+
+// No winner declaration anywhere in serialized output.
+const lowered = JSON.stringify(model).toLowerCase();
+assert.ok(!lowered.includes("winner"));
+assert.ok(!lowered.includes("better"));
+
+// Cross-kind comparison marks type-specific rows applicable: false.
+const ctxA = {
+  kind: "context",
+  id: "core",
+  name: "core",
+  data: { responsibility: "Core domain logic", loc: 180 },
+};
+const cross = buildEntityComparisonModel(ctxA, modB, commit, commit);
+const crossByMetric = Object.fromEntries(cross.rows.map((r) => [r.metric, r]));
+assert.strictEqual(crossByMetric["Layer"].applicable, false);
+assert.strictEqual(crossByMetric["Declared Responsibility"].applicable, false);
+assert.strictEqual(crossByMetric["Line Coverage"].applicable, false);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave20a_css_selectors() -> None:
+    """Verify Wave 20a CSS selectors for Investigate workbench, query table, and comparator."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        "#panel-investigate",
+        ".investigate-mode-bar",
+        ".inv-pane",
+        ".query-clauses-list",
+        ".query-clause-row",
+        ".query-warnings",
+        ".query-results-table",
+        ".compare-controls",
+        ".compare-table",
+        ".compare-side-actions",
+        ".compare-na-cell",
+        ".compare-absent-cell",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 20a CSS selector: {sel}"
+
+
+# ── Wave 20b: Path Finder (A6), Cut Simulation (A7), Investigation Notebook (N13) ──
+
+
+def test_wave20b_template_structure_and_ids() -> None:
+    """Verify Wave 20b Path Finder, Cut Simulation, and Notebook HTML structure."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    required_ids = (
+        'id="inv-pane-paths"',
+        'id="path-source-select"',
+        'id="path-target-select"',
+        'id="btn-path-swap"',
+        'id="path-scope-select"',
+        'id="path-mode-select"',
+        'id="path-direction-select"',
+        'id="path-max-depth"',
+        'id="btn-find-paths"',
+        'id="btn-highlight-path"',
+        'id="path-results-list"',
+        'id="inv-pane-simulate"',
+        'id="sim-scope-select"',
+        'id="sim-op-select"',
+        'id="sim-node-select"',
+        'id="sim-edge-source-select"',
+        'id="sim-edge-target-select"',
+        'id="sim-replace-target-select"',
+        'id="btn-run-sim"',
+        'id="btn-discard-sim"',
+        'id="sim-disclaimer"',
+        'id="sim-results-grid"',
+        'id="inv-pane-notebook"',
+        'id="nb-title"',
+        'id="nb-question"',
+        'id="nb-notes"',
+        'id="nb-pins-list"',
+        'id="btn-save-investigation"',
+        'id="btn-export-nb-md"',
+        'id="btn-export-nb-json"',
+        'id="nb-drift-banner"',
+        'id="nb-saved-list"',
+    )
+    for token in required_ids:
+        assert token in html, f"Missing required Wave 20b HTML token: {token}"
+
+
+def test_wave20b_js_find_deterministic_paths_node() -> None:
+    """Execute findDeterministicPaths via Node.js verifying BFS, DFS, direction, and emptyReason."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    fn_match = re.search(
+        r"function findDeterministicPaths\(commit, options\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert fn_match is not None, "findDeterministicPaths not found in atlas.js"
+
+    script = (
+        fn_match.group(0)
+        + """
+const assert = require("assert");
+const commit = {
+  contexts: [{ id: "api" }, { id: "app" }, { id: "dom" }, { id: "iso" }],
+  modules: [{ id: "m.a" }, { id: "m.b" }, { id: "m.c" }],
+  edges: {
+    context_deps: [
+      {
+        source: "api", target: "app", weight: 2,
+        evidences: [{ source_path: "api.py", lineno: 10 }], is_cycle: false,
+      },
+      {
+        source: "app", target: "dom", weight: 3,
+        evidences: [{ source_path: "app.py", lineno: 20 }], is_cycle: false,
+      },
+      {
+        source: "api", target: "dom", weight: 1,
+        evidences: [{ source_path: "api.py", lineno: 5 }], is_cycle: false,
+      },
+      {
+        source: "dom", target: "api", weight: 1,
+        evidences: [{ source_path: "dom.py", lineno: 1 }], is_cycle: true,
+      },
+    ],
+    module_deps: [
+      { source: "m.a", target: "m.b", weight: 1, evidences: [{ source_path: "a.py", lineno: 2 }] },
+      { source: "m.b", target: "m.c", weight: 1, evidences: [{ source_path: "b.py", lineno: 4 }] },
+    ],
+    calls: [
+      { source: "fn.1", target: "fn.2", weight: 1, evidences: [] },
+      { source: "fn.2", target: "fn.3", weight: 1, evidences: [] },
+    ],
+  },
+};
+
+// Shortest BFS path api -> dom is direct 1-hop.
+const shortest = findDeterministicPaths(commit, {
+  sourceId: "api",
+  targetId: "dom",
+  scope: "contexts",
+  mode: "shortest",
+  direction: "forward",
+  maxPaths: 10,
+  maxDepth: 5,
+});
+assert.strictEqual(shortest.found, true);
+assert.strictEqual(shortest.paths.length, 1);
+assert.deepStrictEqual(shortest.paths[0].nodes, ["api", "dom"]);
+assert.strictEqual(shortest.paths[0].hops.length, 1);
+assert.strictEqual(shortest.paths[0].hops[0].evidences[0].lineno, 5);
+
+// All simple DFS paths api -> dom finds both api->dom and api->app->dom without cycling.
+const allSimple = findDeterministicPaths(commit, {
+  sourceId: "api",
+  targetId: "dom",
+  scope: "contexts",
+  mode: "all_simple",
+  direction: "forward",
+  maxPaths: 10,
+  maxDepth: 5,
+});
+assert.strictEqual(allSimple.found, true);
+assert.strictEqual(allSimple.paths.length, 2);
+assert.ok(allSimple.paths.every((p) => new Set(p.nodes).size === p.nodes.length));
+
+// Reverse direction from dom -> api follows incoming edges back to api.
+const rev = findDeterministicPaths(commit, {
+  sourceId: "dom",
+  targetId: "api",
+  scope: "contexts",
+  mode: "shortest",
+  direction: "reverse",
+  maxPaths: 5,
+  maxDepth: 4,
+});
+assert.strictEqual(rev.found, true);
+assert.deepStrictEqual(rev.paths[0].nodes, ["dom", "api"]);
+
+// Module scope respects maxDepth cutoff and cites source, target, scope, direction, maxDepth.
+const tooShort = findDeterministicPaths(commit, {
+  sourceId: "m.a",
+  targetId: "m.c",
+  scope: "modules",
+  mode: "shortest",
+  direction: "forward",
+  maxPaths: 5,
+  maxDepth: 1,
+});
+assert.strictEqual(tooShort.found, false);
+assert.strictEqual(tooShort.paths.length, 0);
+assert.ok(tooShort.emptyReason.includes("m.a"));
+assert.ok(tooShort.emptyReason.includes("m.c"));
+assert.ok(tooShort.emptyReason.includes("modules"));
+assert.ok(tooShort.emptyReason.includes("forward"));
+assert.ok(tooShort.emptyReason.includes("1"));
+
+// Disconnected context iso produces explicit emptyReason.
+const noPath = findDeterministicPaths(commit, {
+  sourceId: "api",
+  targetId: "iso",
+  scope: "contexts",
+  mode: "all_simple",
+  direction: "forward",
+  maxPaths: 5,
+  maxDepth: 4,
+});
+assert.strictEqual(noPath.found, false);
+assert.ok(noPath.emptyReason.includes("iso"));
+assert.ok(noPath.emptyReason.includes("contexts"));
+
+// Calls scope works.
+const callsRes = findDeterministicPaths(commit, {
+  sourceId: "fn.1",
+  targetId: "fn.3",
+  scope: "calls",
+  mode: "shortest",
+  direction: "forward",
+  maxPaths: 5,
+  maxDepth: 4,
+});
+assert.strictEqual(callsRes.found, true);
+assert.deepStrictEqual(callsRes.paths[0].nodes, ["fn.1", "fn.2", "fn.3"]);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave20b_js_cut_simulation_and_cycles_node() -> None:
+    """Execute detectJsCycles and simulateStructuralCut via Node.js verifying purity & deltas."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    cyc_fn = re.search(
+        r"function detectJsCycles\(edgePairs\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    sim_fn = re.search(
+        r"function simulateStructuralCut\(commit, simSpec\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert cyc_fn is not None, "detectJsCycles not found in atlas.js"
+    assert sim_fn is not None, "simulateStructuralCut not found in atlas.js"
+
+    script = (
+        cyc_fn.group(0)
+        + "\n"
+        + sim_fn.group(0)
+        + """
+const assert = require("assert");
+const cycles = detectJsCycles([["a", "b"], ["b", "a"], ["c", "d"]]);
+assert.strictEqual(cycles.length, 1);
+assert.deepStrictEqual(cycles[0], ["a", "b"]);
+
+const commit = {
+  contexts: [{ id: "ui" }, { id: "app" }, { id: "dom" }, { id: "util" }],
+  modules: [],
+  edges: {
+    context_deps: [
+      { source: "ui", target: "app" },
+      { source: "app", target: "dom" },
+      { source: "dom", target: "app" },
+      { source: "app", target: "util" },
+    ],
+    module_deps: [],
+  },
+  architecture_rules: {
+    violations: [
+      { source: "dom", target: "app", rule_name: "domain-no-app" },
+    ],
+  },
+};
+const snapshot = JSON.stringify(commit);
+
+// Cut edge dom -> app resolves cycle and violation without mutating commit.
+const cutRes = simulateStructuralCut(commit, {
+  scope: "contexts",
+  op: "cut_edge",
+  edgeSource: "dom",
+  edgeTarget: "app",
+});
+assert.strictEqual(JSON.stringify(commit), snapshot, "simulateStructuralCut must be strictly pure");
+assert.strictEqual(cutRes.cyclesBefore.length, 1);
+assert.strictEqual(cutRes.cyclesAfter.length, 0);
+assert.strictEqual(cutRes.cyclesResolved.length, 1);
+assert.strictEqual(cutRes.cyclesCreated.length, 0);
+assert.strictEqual(cutRes.violationsBefore.length, 1);
+assert.strictEqual(cutRes.violationsAfter.length, 0);
+assert.strictEqual(cutRes.violationsResolved.length, 1);
+assert.strictEqual(
+  cutRes.disclaimer,
+  "Structural impact calculated strictly over collected static relations."
+    + " Does not prove runtime correctness."
+);
+
+// Remove node app identifies direct dependent (ui, dom) and newly orphaned node (util).
+const rmRes = simulateStructuralCut(commit, {
+  scope: "contexts",
+  op: "remove_node",
+  nodeId: "app",
+});
+assert.strictEqual(JSON.stringify(commit), snapshot);
+assert.ok(rmRes.affectedDirectDependents.includes("ui"));
+assert.ok(rmRes.affectedDirectDependents.includes("dom"));
+assert.ok(rmRes.newOrphans.includes("util"));
+
+// Replace edge ui -> app with ui -> dom keeps dom reachable and stays pure.
+const repRes = simulateStructuralCut(commit, {
+  scope: "contexts",
+  op: "replace_edge",
+  edgeSource: "ui",
+  edgeTarget: "app",
+  replacementTarget: "dom",
+});
+assert.strictEqual(JSON.stringify(commit), snapshot);
+assert.strictEqual(repRes.error, null);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave20b_js_investigation_notebook_and_drift_node() -> None:
+    """Execute buildInvestigationPack, formatInvestigationMarkdown, and checkInvestigationDrift."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    pack_fn = re.search(
+        r"function buildInvestigationPack\(args\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    md_fn = re.search(
+        r"function formatInvestigationMarkdown\(pack\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    drift_fn = re.search(
+        r"function checkInvestigationDrift\(pack, currentCommit\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert pack_fn is not None, "buildInvestigationPack not found in atlas.js"
+    assert md_fn is not None, "formatInvestigationMarkdown not found in atlas.js"
+    assert drift_fn is not None, "checkInvestigationDrift not found in atlas.js"
+
+    script = (
+        pack_fn.group(0)
+        + "\n"
+        + md_fn.group(0)
+        + "\n"
+        + drift_fn.group(0)
+        + """
+const assert = require("assert");
+const commit1 = {
+  sha: "1111111aaaa",
+  short_sha: "1111111",
+  timestamp: "2027-01-01",
+  contexts: [{ id: "core" }],
+  modules: [{ id: "m.old", loc: 120 }, { id: "m.keep", loc: 50 }],
+  edges: {
+    context_deps: [],
+    module_deps: [{ source: "m.keep", target: "m.old" }],
+  },
+};
+const pack = buildInvestigationPack({
+  title: "Cycle review",
+  question: "Why does core couple to billing?",
+  userNotes: "Hypothesis: extract shared port.",
+  pins: [
+    { kind: "entity", id: "m.old", label: "m.old", metrics: { loc: 120 } },
+    { kind: "edge", source: "m.keep", target: "m.old", scope: "modules", label: "m.keep -> m.old" },
+    { kind: "entity", id: "m.keep", label: "m.keep", metrics: { loc: 50 } },
+  ],
+  stateObj: { activeTab: "panel-investigate", zoomLevel: 1, lens: "architecture" },
+  commit: commit1,
+  payloadObj: { repo_name: "atl" },
+});
+assert.strictEqual(pack.author_declared.title, "Cycle review");
+assert.strictEqual(pack.author_declared.question, "Why does core couple to billing?");
+assert.strictEqual(pack.author_declared.user_notes, "Hypothesis: extract shared port.");
+assert.strictEqual(pack.collected_facts.repo_name, "atl");
+assert.strictEqual(pack.collected_facts.commit_sha, "1111111");
+assert.ok(!("user_notes" in pack.collected_facts));
+
+const md = formatInvestigationMarkdown(pack);
+assert.ok(md.includes("## Author-Declared Notes"));
+assert.ok(md.includes("## Collected Facts & Pinned Evidences"));
+assert.ok(md.includes("1111111"));
+assert.ok(md.includes("Hypothesis: extract shared port."));
+
+const noDrift = checkInvestigationDrift(pack, commit1);
+assert.strictEqual(noDrift.hasDrift, false);
+assert.strictEqual(noDrift.commitChanged, false);
+
+const commit2 = {
+  sha: "2222222bbbb",
+  short_sha: "2222222",
+  timestamp: "2027-01-02",
+  contexts: [{ id: "core" }],
+  modules: [{ id: "m.keep", loc: 80 }],
+  edges: { context_deps: [], module_deps: [] },
+};
+const drift = checkInvestigationDrift(pack, commit2);
+assert.strictEqual(drift.hasDrift, true);
+assert.strictEqual(drift.commitChanged, true);
+assert.ok(drift.missingEntities.includes("m.old"));
+assert.ok(drift.removedEdges.some((e) => e.includes("m.keep") && e.includes("m.old")));
+assert.ok(drift.changedMetrics.some(
+  (m) => m.id === "m.keep" && m.metric === "loc" && m.before === 50 && m.after === 80
+));
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave20b_css_selectors() -> None:
+    """Verify Wave 20b CSS selectors for Path Finder, Cut Simulation, and Notebook."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".path-hop-btn",
+        ".path-result-card",
+        ".sim-disclaimer",
+        ".sim-results-grid",
+        ".sim-summary-card",
+        ".nb-section-author",
+        ".nb-section-facts",
+        ".nb-drift-banner",
+        ".nb-saved-card",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 20b CSS selector: {sel}"

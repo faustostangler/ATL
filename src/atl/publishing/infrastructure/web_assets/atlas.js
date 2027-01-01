@@ -923,6 +923,35 @@
     lineageLimit: 100,
     commitsFilter: "",
     commitsAuthorFilter: "all",
+    investigateMode: "query",
+    querySpec: {
+      entityKind: "module",
+      combinator: "AND",
+      clauses: [],
+    },
+    querySortCol: "name",
+    querySortDir: "asc",
+    queryLastResult: null,
+    compareEntityAId: "",
+    compareEntityBId: "",
+    pathScope: "contexts",
+    pathMode: "shortest",
+    pathDirection: "forward",
+    pathSourceId: "",
+    pathTargetId: "",
+    pathMaxDepth: 8,
+    pathResult: null,
+    pathSelectedIdx: 0,
+    simScope: "contexts",
+    simOp: "remove_node",
+    simNodeId: "",
+    simEdgeSource: "",
+    simEdgeTarget: "",
+    simReplacementTarget: "",
+    simLastResult: null,
+    notebookPins: [],
+    notebookDrift: null,
+    activeNotebookId: "",
     searchActiveIdx: 0,
     diffCache: null,
     diffCacheKey: "",
@@ -2132,6 +2161,7 @@
     initGlossaryDialog();
     initHelpDialog();
     initSavedViewsMenu();
+    initInvestigateWorkbench();
 
     document.addEventListener("keydown", (e) => {
       const tag = (e.target && e.target.tagName) || "";
@@ -2161,8 +2191,8 @@
         if (tag === "BUTTON" || tag === "A") return;
         e.preventDefault();
         togglePlay();
-      } else if (!inInput && !e.ctrlKey && !e.metaKey && !e.altKey && /^[1-5]$/.test(e.key)) {
-        const panelMap = ["panel-graph", "panel-treemap", "panel-dsm", "panel-tree", "panel-analytics"];
+      } else if (!inInput && !e.ctrlKey && !e.metaKey && !e.altKey && /^[1-6]$/.test(e.key)) {
+        const panelMap = ["panel-graph", "panel-treemap", "panel-dsm", "panel-tree", "panel-analytics", "panel-investigate"];
         const targetPanel = panelMap[Number(e.key) - 1];
         const tabBtn = document.querySelector(`[role="tab"][data-panel="${targetPanel}"]`);
         if (tabBtn) {
@@ -2754,7 +2784,7 @@
     const missing = [];
     if (!parsed) return missing;
 
-    const validTabs = new Set(["panel-graph", "panel-treemap", "panel-dsm", "panel-tree", "panel-analytics"]);
+    const validTabs = new Set(["panel-graph", "panel-treemap", "panel-dsm", "panel-tree", "panel-analytics", "panel-investigate"]);
     if (parsed.tab && validTabs.has(parsed.tab)) {
       state.activeTab = parsed.tab;
       document.querySelectorAll('[role="tab"]').forEach((t) => {
@@ -3805,6 +3835,7 @@
     else if (state.activeTab === "panel-dsm") renderDSM();
     else if (state.activeTab === "panel-tree") renderTree();
     else if (state.activeTab === "panel-analytics") renderAnalytics();
+    else if (state.activeTab === "panel-investigate") renderInvestigateWorkbench();
   }
 
   function renderTimeBar() {
@@ -3894,6 +3925,8 @@
     renderInspector();
     if (state.activeTab === "panel-graph") applyBlastRadiusToCy();
     if (state.activeTab === "panel-tree") renderTree();
+    syncQueryTableSelection();
+    syncInspectorCompareButton();
     syncAtlasHashState();
     pushNavHistory(false);
     announce(`Selected ${entity.kind} ${entity.name}`);
@@ -7428,6 +7461,19 @@
         text: "Open Source",
       }));
     }
+    headerActions.appendChild(el("button", {
+      type: "button",
+      className: "btn btn-sm",
+      text: "Pin to Notebook",
+      onClick: () => {
+        pinToInvestigationNotebook({
+          kind: "ref",
+          id: resolved.docId,
+          label: `${resolved.docId}${doc && doc.title ? ` — ${doc.title}` : ""}`,
+          path: doc && doc.path ? String(doc.path) : "",
+        });
+      },
+    }));
     body.appendChild(headerActions);
 
     const kindLabel = resolved.docId.startsWith("SPEC-") ? "SPEC" : "ADR";
@@ -7717,6 +7763,36 @@
         },
       }));
     }
+    actionRow.appendChild(el("button", {
+      type: "button",
+      className: "btn btn-sm",
+      text: "Simulate Cut",
+      onClick: () => {
+        const edgeScope = edgeData.edgeKind === "context" ? "contexts" : "modules";
+        state.simScope = edgeScope;
+        state.simOp = "cut_edge";
+        state.simEdgeSource = String(edgeData.source || "");
+        state.simEdgeTarget = String(edgeData.target || "");
+        state.investigateMode = "simulate";
+        const invTab = document.getElementById("tab-investigate");
+        if (invTab) activateTab(invTab);
+      },
+    }));
+    actionRow.appendChild(el("button", {
+      type: "button",
+      className: "btn btn-sm",
+      text: "Pin to Notebook",
+      onClick: () => {
+        pinToInvestigationNotebook({
+          kind: "edge",
+          source: String(edgeData.source || ""),
+          target: String(edgeData.target || ""),
+          scope: edgeData.edgeKind === "context" ? "contexts" : "modules",
+          label: `${sourceName} → ${targetName}`,
+          weight,
+        });
+      },
+    }));
 
     body.appendChild(el("div", { className: "insp-head-card" },
       el("div", { className: "pill-list" }, headPills),
@@ -8195,6 +8271,7 @@
   }
 
   function renderInspector() {
+    syncInspectorCompareButton();
     const body = document.getElementById("inspector-body");
     clear(body);
     if (state.activeDocId) {
@@ -8317,6 +8394,52 @@
         text: "Open in Editor",
       }));
     }
+    actions.appendChild(el("button", {
+      type: "button",
+      className: "btn btn-sm",
+      text: "Find Path",
+      onClick: () => {
+        const scope = sel.kind === "context" ? "contexts" : (sel.kind === "module" ? "modules" : "calls");
+        state.pathScope = scope;
+        state.pathSourceId = sel.id;
+        state.investigateMode = "paths";
+        const invTab = document.getElementById("tab-investigate");
+        if (invTab) activateTab(invTab);
+      },
+    }));
+    if (sel.kind === "context" || sel.kind === "module") {
+      actions.appendChild(el("button", {
+        type: "button",
+        className: "btn btn-sm",
+        text: "Simulate Cut",
+        onClick: () => {
+          state.simScope = sel.kind === "context" ? "contexts" : "modules";
+          state.simOp = "remove_node";
+          state.simNodeId = sel.id;
+          state.investigateMode = "simulate";
+          const invTab = document.getElementById("tab-investigate");
+          if (invTab) activateTab(invTab);
+        },
+      }));
+    }
+    actions.appendChild(el("button", {
+      type: "button",
+      className: "btn btn-sm",
+      text: "Pin to Notebook",
+      onClick: () => {
+        const metricSnap = {};
+        if (typeof data.loc === "number") metricSnap.loc = data.loc;
+        if (typeof data.complexity_max === "number") metricSnap.complexity_max = data.complexity_max;
+        if (typeof data.churn === "number") metricSnap.churn = data.churn;
+        pinToInvestigationNotebook({
+          kind: "entity",
+          entityKind: sel.kind,
+          id: sel.id,
+          label: `${sel.kind}: ${data.qualified_name || sel.name || sel.id}`,
+          metrics: metricSnap,
+        });
+      },
+    }));
 
     const headBadges = [
       el("span", { className: "pill pill-dark", text: sel.kind.toUpperCase() }),
@@ -10412,6 +10535,2117 @@
         setProjectStatus("Scanning for new repos...", "loading");
       }
       pollWorkspaceRefresh(0);
+    }
+  }
+
+  // ── Wave 20a: Investigate Workbench (N7 Query & Table, N8 Comparator) ───────
+  const SAVED_QUERIES_KEY = "atl_saved_queries_v1";
+  const QUERY_FIELDS = [
+    "context",
+    "layer",
+    "name",
+    "loc",
+    "complexity_max",
+    "complexity_sum",
+    "churn",
+    "recent_churn_20",
+    "docstring_coverage",
+    "mapped_tests_count",
+    "dependents_count",
+    "dependencies_count",
+    "age_commits",
+    "commits_since_last_touch",
+    "quality_state",
+    "is_generated",
+  ];
+  const QUERY_OPS = ["=", "!=", ">=", "<=", ">", "<", "contains", "is_present", "is_absent"];
+  const QUERY_NUMERIC_FIELDS = new Set([
+    "loc",
+    "complexity_max",
+    "complexity_sum",
+    "churn",
+    "recent_churn_20",
+    "docstring_coverage",
+    "mapped_tests_count",
+    "dependents_count",
+    "dependencies_count",
+    "age_commits",
+    "commits_since_last_touch",
+  ]);
+
+  function evaluateDeterministicQuery(commit, querySpec) {
+    const supportedFields = new Set([
+      "context",
+      "layer",
+      "name",
+      "loc",
+      "complexity_max",
+      "complexity_sum",
+      "churn",
+      "recent_churn_20",
+      "docstring_coverage",
+      "mapped_tests_count",
+      "dependents_count",
+      "dependencies_count",
+      "age_commits",
+      "commits_since_last_touch",
+      "quality_state",
+      "is_generated",
+    ]);
+    const supportedOps = new Set(["=", "!=", ">=", "<=", ">", "<", "contains", "is_present", "is_absent"]);
+    const numericFields = new Set([
+      "loc",
+      "complexity_max",
+      "complexity_sum",
+      "churn",
+      "recent_churn_20",
+      "docstring_coverage",
+      "mapped_tests_count",
+      "dependents_count",
+      "dependencies_count",
+      "age_commits",
+      "commits_since_last_touch",
+    ]);
+
+    const spec = querySpec && typeof querySpec === "object" ? querySpec : {};
+    const entityKind = ["module", "context", "class", "function"].includes(spec.entityKind)
+      ? spec.entityKind
+      : "module";
+    const combinator = spec.combinator === "OR" ? "OR" : "AND";
+    const clauses = Array.isArray(spec.clauses) ? spec.clauses : [];
+    const safeCommit = commit && typeof commit === "object" ? commit : {};
+    const edgesObj = safeCommit.edges && typeof safeCommit.edges === "object" ? safeCommit.edges : {};
+
+    const churnState = typeof getCommitChurnState === "function"
+      ? getCommitChurnState(safeCommit)
+      : { available: false, reason: "Churn unavailable on snapshot." };
+
+    const countEdges = (edgeList) => {
+      const fanIn = new Map();
+      const fanOut = new Map();
+      for (const e of Array.isArray(edgeList) ? edgeList : []) {
+        const s = e && (e.source || e[0]);
+        const t = e && (e.target || e[1]);
+        if (!s || !t) continue;
+        fanOut.set(s, (fanOut.get(s) || 0) + 1);
+        fanIn.set(t, (fanIn.get(t) || 0) + 1);
+      }
+      return { fanIn, fanOut };
+    };
+
+    const modCounts = countEdges(edgesObj.module_deps);
+    const ctxCounts = countEdges(edgesObj.context_deps);
+    const callCounts = countEdges(edgesObj.call_edges);
+
+    const buildRowsForKind = () => {
+      const out = [];
+      if (entityKind === "context") {
+        for (const c of safeCommit.contexts || []) {
+          if (!c || !c.id) continue;
+          out.push({
+            id: c.id,
+            entityKind: "context",
+            name: c.name || c.id,
+            context: c.id,
+            layer: c.zone || null,
+            loc: c.loc !== undefined ? c.loc : null,
+            complexity_max: c.complexity_max !== undefined ? c.complexity_max : null,
+            complexity_sum: c.complexity_sum !== undefined ? c.complexity_sum : null,
+            churn: churnState.available && c.churn !== undefined ? c.churn : null,
+            recent_churn_20: churnState.available && c.recent_churn_20 !== undefined ? c.recent_churn_20 : null,
+            docstring_coverage: c.docstring_coverage !== undefined ? c.docstring_coverage : null,
+            mapped_tests_count: c.mapped_tests_count !== undefined ? c.mapped_tests_count : null,
+            dependents_count: ctxCounts.fanIn.get(c.id) || 0,
+            dependencies_count: ctxCounts.fanOut.get(c.id) || 0,
+            age_commits: c.age_commits !== undefined ? c.age_commits : null,
+            commits_since_last_touch: c.commits_since_last_touch !== undefined ? c.commits_since_last_touch : null,
+            quality_state: c.quality_state || null,
+            is_generated: c.is_generated === true,
+            _entity: { kind: "context", id: c.id, name: c.name || c.id, context: c.id, data: c },
+          });
+        }
+      } else if (entityKind === "module") {
+        for (const m of safeCommit.modules || []) {
+          if (!m || !m.id) continue;
+          const mappedTestsCount = Array.isArray(m.mapped_tests)
+            ? m.mapped_tests.length
+            : (m.mapped_tests_count !== undefined ? m.mapped_tests_count : null);
+          const recentChurn = m.recent_churn_20 !== undefined
+            ? m.recent_churn_20
+            : (m.recent_churn !== undefined ? m.recent_churn : null);
+          out.push({
+            id: m.id,
+            entityKind: "module",
+            name: m.module_name || m.short_name || m.id,
+            context: m.context || null,
+            layer: m.layer || m.zone || null,
+            loc: m.loc !== undefined ? m.loc : null,
+            complexity_max: m.complexity_max !== undefined ? m.complexity_max : null,
+            complexity_sum: m.complexity_sum !== undefined ? m.complexity_sum : null,
+            churn: churnState.available && m.churn !== undefined ? m.churn : null,
+            recent_churn_20: churnState.available && recentChurn !== null ? recentChurn : null,
+            docstring_coverage: m.docstring_coverage !== undefined ? m.docstring_coverage : null,
+            mapped_tests_count: mappedTestsCount,
+            dependents_count: modCounts.fanIn.get(m.id) || 0,
+            dependencies_count: modCounts.fanOut.get(m.id) || 0,
+            age_commits: m.age_commits !== undefined ? m.age_commits : null,
+            commits_since_last_touch: m.commits_since_last_touch !== undefined ? m.commits_since_last_touch : null,
+            quality_state: m.quality_state || null,
+            is_generated: m.is_generated === true,
+            _entity: { kind: "module", id: m.id, name: m.short_name || m.module_name || m.id, module: m.id, context: m.context, data: m },
+          });
+        }
+      } else if (entityKind === "class") {
+        for (const m of safeCommit.modules || []) {
+          for (const cls of (m && m.classes) || []) {
+            if (!cls || !cls.id) continue;
+            out.push({
+              id: cls.id,
+              entityKind: "class",
+              name: cls.qualified_name || cls.name || cls.id,
+              context: m.context || null,
+              layer: m.layer || m.zone || null,
+              loc: cls.loc !== undefined ? cls.loc : null,
+              complexity_max: cls.complexity_max !== undefined ? cls.complexity_max : null,
+              complexity_sum: cls.complexity_sum !== undefined ? cls.complexity_sum : null,
+              churn: churnState.available && cls.churn !== undefined ? cls.churn : null,
+              recent_churn_20: churnState.available && cls.recent_churn_20 !== undefined ? cls.recent_churn_20 : null,
+              docstring_coverage: cls.has_docstring !== undefined ? (cls.has_docstring ? 1 : 0) : null,
+              mapped_tests_count: null,
+              dependents_count: callCounts.fanIn.get(cls.id) || 0,
+              dependencies_count: callCounts.fanOut.get(cls.id) || 0,
+              age_commits: cls.age_commits !== undefined ? cls.age_commits : null,
+              commits_since_last_touch: cls.commits_since_last_touch !== undefined ? cls.commits_since_last_touch : null,
+              quality_state: m.quality_state || null,
+              is_generated: m.is_generated === true,
+              _entity: { kind: "class", id: cls.id, name: cls.name || cls.id, module: m.id, context: m.context, data: cls },
+            });
+          }
+        }
+      } else if (entityKind === "function") {
+        for (const m of safeCommit.modules || []) {
+          for (const fn of (m && m.functions) || []) {
+            if (!fn || !fn.id) continue;
+            out.push({
+              id: fn.id,
+              entityKind: "function",
+              name: fn.qualified_name || fn.name || fn.id,
+              context: m.context || null,
+              layer: m.layer || m.zone || null,
+              loc: fn.loc !== undefined ? fn.loc : null,
+              complexity_max: fn.complexity !== undefined ? fn.complexity : null,
+              complexity_sum: fn.complexity !== undefined ? fn.complexity : null,
+              churn: churnState.available && fn.churn !== undefined ? fn.churn : null,
+              recent_churn_20: churnState.available && fn.recent_churn_20 !== undefined ? fn.recent_churn_20 : null,
+              docstring_coverage: fn.has_docstring !== undefined ? (fn.has_docstring ? 1 : 0) : null,
+              mapped_tests_count: null,
+              dependents_count: callCounts.fanIn.get(fn.id) || 0,
+              dependencies_count: callCounts.fanOut.get(fn.id) || 0,
+              age_commits: fn.age_commits !== undefined ? fn.age_commits : null,
+              commits_since_last_touch: fn.commits_since_last_touch !== undefined ? fn.commits_since_last_touch : null,
+              quality_state: m.quality_state || null,
+              is_generated: m.is_generated === true,
+              _entity: { kind: "function", id: fn.id, name: fn.name || fn.id, module: m.id, context: m.context, data: fn },
+            });
+          }
+        }
+      }
+      return out;
+    };
+
+    const allRows = buildRowsForKind();
+    const missingMap = new Map();
+    const recordMissing = (field, reason) => {
+      if (!missingMap.has(field)) missingMap.set(field, reason);
+    };
+
+    const formatClauseText = (cl) => {
+      const prefix = cl.negate ? "NOT " : "";
+      if (cl.op === "is_present" || cl.op === "is_absent") {
+        return `${prefix}${cl.field} ${cl.op}`;
+      }
+      return `${prefix}${cl.field} ${cl.op} ${cl.value}`;
+    };
+
+    const validClauses = [];
+    for (const rawCl of clauses) {
+      if (!rawCl || typeof rawCl !== "object") continue;
+      const field = String(rawCl.field || "").trim();
+      const op = String(rawCl.op || "").trim();
+      const value = rawCl.value !== undefined && rawCl.value !== null ? String(rawCl.value) : "";
+      const negate = Boolean(rawCl.negate);
+      if (!supportedFields.has(field)) {
+        recordMissing(field || "(empty)", `Unknown query field '${field}'.`);
+        continue;
+      }
+      if (!supportedOps.has(op)) {
+        recordMissing(field, `Unsupported operator '${op}' for field '${field}'.`);
+        continue;
+      }
+      if ((field === "churn" || field === "recent_churn_20") && !churnState.available) {
+        recordMissing(field, churnState.reason || `Field '${field}' is unavailable on this snapshot.`);
+      }
+      validClauses.push({ field, op, value, negate });
+    }
+
+    const conditionsText = validClauses.length
+      ? validClauses.map(formatClauseText).join(` ${combinator} `)
+      : "(all)";
+
+    const isAbsentValue = (v) => v === null || v === undefined || (typeof v === "number" && !Number.isFinite(v)) || v === "";
+
+    const evalClauseOnRow = (row, cl) => {
+      const rawVal = row[cl.field];
+      const absent = isAbsentValue(rawVal);
+
+      if (cl.op === "is_present") {
+        const res = !absent;
+        return cl.negate ? !res : res;
+      }
+      if (cl.op === "is_absent") {
+        const res = absent;
+        return cl.negate ? !res : res;
+      }
+      if ((cl.field === "churn" || cl.field === "recent_churn_20") && !churnState.available) {
+        return false;
+      }
+      if (absent) {
+        recordMissing(cl.field, `Field '${cl.field}' is absent on one or more ${entityKind} records and was never coerced to 0.`);
+        return false;
+      }
+
+      let matched = false;
+      if (numericFields.has(cl.field) && [">=", "<=", ">", "<", "=", "!="].includes(cl.op)) {
+        const left = Number(rawVal);
+        const right = Number(cl.value);
+        if (!Number.isFinite(left) || !Number.isFinite(right) || cl.value.trim() === "") {
+          return false;
+        }
+        if (cl.op === "=") matched = left === right;
+        else if (cl.op === "!=") matched = left !== right;
+        else if (cl.op === ">=") matched = left >= right;
+        else if (cl.op === "<=") matched = left <= right;
+        else if (cl.op === ">") matched = left > right;
+        else if (cl.op === "<") matched = left < right;
+      } else if (cl.op === "contains") {
+        matched = String(rawVal).toLowerCase().includes(cl.value.toLowerCase());
+      } else if (cl.op === "=") {
+        matched = String(rawVal).toLowerCase() === cl.value.trim().toLowerCase();
+      } else if (cl.op === "!=") {
+        matched = String(rawVal).toLowerCase() !== cl.value.trim().toLowerCase();
+      } else if ([">=", "<=", ">", "<"].includes(cl.op)) {
+        const left = Number(rawVal);
+        const right = Number(cl.value);
+        if (!Number.isFinite(left) || !Number.isFinite(right) || cl.value.trim() === "") {
+          return false;
+        }
+        if (cl.op === ">=") matched = left >= right;
+        else if (cl.op === "<=") matched = left <= right;
+        else if (cl.op === ">") matched = left > right;
+        else if (cl.op === "<") matched = left < right;
+      }
+
+      return cl.negate ? !matched : matched;
+    };
+
+    const matchedRows = clauses.length === 0
+      ? allRows
+      : allRows.filter((row) => {
+          if (validClauses.length === 0) return false;
+          if (combinator === "OR") {
+            return validClauses.some((cl) => evalClauseOnRow(row, cl));
+          }
+          return validClauses.every((cl) => evalClauseOnRow(row, cl));
+        });
+
+    const missingFields = Array.from(missingMap.entries()).map(([field, reason]) => ({ field, reason }));
+    return {
+      rows: matchedRows,
+      totalEvaluated: allRows.length,
+      matchedCount: matchedRows.length,
+      missingFields,
+      conditionsText,
+    };
+  }
+
+  function buildQueryCsv(result, meta) {
+    const res = result && typeof result === "object" ? result : {};
+    const m = meta && typeof meta === "object" ? meta : {};
+    const rows = Array.isArray(res.rows) ? res.rows : [];
+    const matched = res.matchedCount !== undefined ? res.matchedCount : rows.length;
+    const total = res.totalEvaluated !== undefined ? res.totalEvaluated : rows.length;
+    const conditions = res.conditionsText !== undefined ? String(res.conditionsText) : "(all)";
+
+    const neutralizeAndQuote = (raw) => {
+      if (raw === null || raw === undefined) return "";
+      let str = String(raw);
+      if (/^[=+\-@\t\r]/.test(str)) {
+        str = "'" + str;
+      }
+      if (/[",\r\n]/.test(str)) {
+        return '"' + str.replace(/"/g, '""') + '"';
+      }
+      return str;
+    };
+
+    const comments = [
+      `# repo: ${m.repo || ""}`,
+      `# branch: ${m.branch || ""}`,
+      `# commit_sha: ${m.commit_sha || ""}`,
+      `# commit_date: ${m.commit_date || ""}`,
+      `# exported_at: ${m.exported_at || new Date().toISOString()}`,
+      `# conditions: ${conditions}`,
+      `# matched_of_total: ${matched} of ${total}`,
+    ];
+
+    const columns = [
+      "id",
+      "name",
+      "context",
+      "layer",
+      "loc",
+      "complexity_max",
+      "complexity_sum",
+      "churn",
+      "recent_churn_20",
+      "docstring_coverage",
+      "mapped_tests_count",
+      "dependents_count",
+      "dependencies_count",
+      "age_commits",
+      "commits_since_last_touch",
+      "quality_state",
+      "is_generated",
+    ];
+
+    const lines = comments.slice();
+    lines.push(columns.join(","));
+    for (const row of rows) {
+      lines.push(columns.map((col) => neutralizeAndQuote(row ? row[col] : "")).join(","));
+    }
+    return lines.join("\r\n");
+  }
+
+  function buildEntityComparisonModel(entityA, entityB, commitA, commitB) {
+    const ABSENT_TEXT = "Absent / Not declared";
+    const safeA = entityA && typeof entityA === "object" ? entityA : null;
+    const safeB = entityB && typeof entityB === "object" ? entityB : null;
+    const kindA = safeA ? String(safeA.kind || "") : "";
+    const kindB = safeB ? String(safeB.kind || "") : "";
+    const isCrossKind = Boolean(kindA && kindB && kindA !== kindB);
+
+    const countDeps = (entity, commit) => {
+      if (!entity || !commit || !commit.edges) return { depIn: null, depOut: null };
+      const edges = entity.kind === "context"
+        ? (commit.edges.context_deps || [])
+        : entity.kind === "module"
+          ? (commit.edges.module_deps || [])
+          : (commit.edges.call_edges || []);
+      let depIn = 0;
+      let depOut = 0;
+      for (const e of edges) {
+        const s = e && (e.source || e[0]);
+        const t = e && (e.target || e[1]);
+        if (s === entity.id) depOut += 1;
+        if (t === entity.id) depIn += 1;
+      }
+      return { depIn, depOut };
+    };
+
+    const depsA = countDeps(safeA, commitA);
+    const depsB = countDeps(safeB, commitB);
+    const dA = (safeA && safeA.data) || {};
+    const dB = (safeB && safeB.data) || {};
+
+    const toPct = (v) => {
+      if (v === null || v === undefined || !Number.isFinite(Number(v))) return null;
+      const num = Number(v);
+      if (num > 0 && num <= 1) return Math.round(num * 100);
+      return Math.round(num);
+    };
+
+    const isAbsent = (v) => v === null || v === undefined || v === "" || (typeof v === "number" && !Number.isFinite(v));
+
+    const makeRow = (metric, unit, rawA, rawB, applicable, isNumeric) => {
+      if (!applicable) {
+        return {
+          metric,
+          unit,
+          valA: "N/A",
+          valB: "N/A",
+          absentA: false,
+          absentB: false,
+          deltaText: "N/A",
+          applicable: false,
+        };
+      }
+      const absentA = isAbsent(rawA);
+      const absentB = isAbsent(rawB);
+      const valA = absentA ? ABSENT_TEXT : rawA;
+      const valB = absentB ? ABSENT_TEXT : rawB;
+      let deltaText = "—";
+      if (isNumeric && !absentA && !absentB && Number.isFinite(Number(rawA)) && Number.isFinite(Number(rawB))) {
+        const diff = Number(rawA) - Number(rawB);
+        const sign = diff > 0 ? "+" : "";
+        const rounded = Math.abs(diff - Math.round(diff)) > 1e-6 ? Number(diff.toFixed(2)) : Math.round(diff);
+        deltaText = unit ? `${sign}${rounded} ${unit}` : `${sign}${rounded}`;
+      }
+      return { metric, unit, valA, valB, absentA, absentB, deltaText, applicable: true };
+    };
+
+    const bothCtx = kindA === "context" && kindB === "context";
+    const bothMod = kindA === "module" && kindB === "module";
+    const bothCtxOrMod = (kindA === "context" || kindA === "module") && (kindB === "context" || kindB === "module");
+
+    const mappedTestsA = Array.isArray(dA.mapped_tests) ? dA.mapped_tests.length : (dA.mapped_tests_count !== undefined ? dA.mapped_tests_count : null);
+    const mappedTestsB = Array.isArray(dB.mapped_tests) ? dB.mapped_tests.length : (dB.mapped_tests_count !== undefined ? dB.mapped_tests_count : null);
+
+    const rows = [
+      makeRow("Identity", "", safeA ? (safeA.name || safeA.id) : null, safeB ? (safeB.name || safeB.id) : null, true, false),
+      makeRow("Kind", "", kindA || null, kindB || null, true, false),
+      makeRow("Context", "", safeA ? (safeA.context || (kindA === "context" ? safeA.id : null)) : null, safeB ? (safeB.context || (kindB === "context" ? safeB.id : null)) : null, true, false),
+      makeRow("Layer", "", dA.layer || dA.zone || null, dB.layer || dB.zone || null, bothMod, false),
+      makeRow("Declared Responsibility", "", dA.responsibility || dA.description || null, dB.responsibility || dB.description || null, bothCtx, false),
+      makeRow("LOC", "LOC", dA.loc !== undefined ? dA.loc : null, dB.loc !== undefined ? dB.loc : null, true, true),
+      makeRow("Max CC", "CC", dA.complexity_max !== undefined ? dA.complexity_max : (dA.complexity !== undefined ? dA.complexity : null), dB.complexity_max !== undefined ? dB.complexity_max : (dB.complexity !== undefined ? dB.complexity : null), true, true),
+      makeRow("Sum CC", "CC", dA.complexity_sum !== undefined ? dA.complexity_sum : (dA.complexity !== undefined ? dA.complexity : null), dB.complexity_sum !== undefined ? dB.complexity_sum : (dB.complexity !== undefined ? dB.complexity : null), true, true),
+      makeRow("All-Time Churn", "commits", dA.churn !== undefined ? dA.churn : null, dB.churn !== undefined ? dB.churn : null, true, true),
+      makeRow("Recent Churn (20c)", "commits", dA.recent_churn_20 !== undefined ? dA.recent_churn_20 : (dA.recent_churn !== undefined ? dA.recent_churn : null), dB.recent_churn_20 !== undefined ? dB.recent_churn_20 : (dB.recent_churn !== undefined ? dB.recent_churn : null), true, true),
+      makeRow("Direct Dependents", "deps", depsA.depIn, depsB.depIn, true, true),
+      makeRow("Direct Dependencies", "deps", depsA.depOut, depsB.depOut, true, true),
+      makeRow("Mapped Tests", "tests", mappedTestsA, mappedTestsB, bothMod, true),
+      makeRow("Doc Coverage", "%", toPct(dA.docstring_coverage), toPct(dB.docstring_coverage), bothCtxOrMod, true),
+      makeRow("Line Coverage", "%", toPct(dA.line_coverage !== undefined ? dA.line_coverage : dA.coverage_percent), toPct(dB.line_coverage !== undefined ? dB.line_coverage : dB.coverage_percent), bothMod, true),
+      makeRow("Quality State", "", dA.quality_state || null, dB.quality_state || null, bothMod, false),
+      makeRow("Symbols", "symbols", dA.symbols_count !== undefined ? dA.symbols_count : (dA.symbols !== undefined ? dA.symbols : null), dB.symbols_count !== undefined ? dB.symbols_count : (dB.symbols !== undefined ? dB.symbols : null), bothCtxOrMod, true),
+      makeRow("First Seen", "", dA.first_seen || dA.created_at || null, dB.first_seen || dB.created_at || null, true, false),
+      makeRow("Last Touch", "", dA.last_touch || dA.last_changed_at || null, dB.last_touch || dB.last_changed_at || null, true, false),
+    ];
+
+    return {
+      entityA: safeA ? safeA.id : "",
+      entityB: safeB ? safeB.id : "",
+      kindA,
+      kindB,
+      isCrossKind,
+      rows,
+    };
+  }
+
+  function buildComparisonMarkdown(model, meta) {
+    const m = meta && typeof meta === "object" ? meta : {};
+    const lines = [
+      "# Entity Comparison",
+      "",
+      `- Repository: ${m.repo || ""}`,
+      `- Branch: ${m.branch || ""}`,
+      `- Commit SHA: ${m.commit_sha || ""}`,
+      `- Exported at: ${m.exported_at || new Date().toISOString()}`,
+      `- Entity A: ${model.entityA || "(none)"} (${model.kindA || "unknown"})`,
+      `- Entity B: ${model.entityB || "(none)"} (${model.kindB || "unknown"})`,
+      "",
+      "| Metric | Entity A | Entity B | Delta |",
+      "| :--- | :--- | :--- | :--- |",
+    ];
+    for (const row of model.rows || []) {
+      const unitSuffix = row.unit && !row.absentA && row.applicable && typeof row.valA === "number" ? ` ${row.unit}` : "";
+      const unitSuffixB = row.unit && !row.absentB && row.applicable && typeof row.valB === "number" ? ` ${row.unit}` : "";
+      lines.push(`| ${row.metric} | ${row.valA}${unitSuffix} | ${row.valB}${unitSuffixB} | ${row.deltaText} |`);
+    }
+    return lines.join("\n") + "\n";
+  }
+
+  function buildComparisonJson(model, meta) {
+    const m = meta && typeof meta === "object" ? meta : {};
+    return JSON.stringify({
+      provenance: {
+        repo: m.repo || "",
+        branch: m.branch || "",
+        commit_sha: m.commit_sha || "",
+        exported_at: m.exported_at || new Date().toISOString(),
+      },
+      comparison: model,
+    }, null, 2);
+  }
+
+  function loadSavedQueries() {
+    try {
+      const raw = window.localStorage.getItem(SAVED_QUERIES_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((q) => q && typeof q.name === "string" && q.spec && typeof q.spec === "object") : [];
+    } catch (_err) {
+      return [];
+    }
+  }
+
+  function saveSavedQueries(list) {
+    try {
+      window.localStorage.setItem(SAVED_QUERIES_KEY, JSON.stringify(list));
+    } catch (_err) {
+      // Ignore storage quota or disabled storage environments.
+    }
+  }
+
+  function getActiveExportMeta() {
+    const commit = getActiveCommit();
+    return {
+      repo: String(payload.repo_name || ""),
+      branch: String(state.activeBranch || ""),
+      commit_sha: commit ? String(commit.short_sha || (commit.sha ? String(commit.sha).slice(0, 7) : "")) : "",
+      commit_date: commit ? String(commit.timestamp || commit.date || "") : "",
+      exported_at: new Date().toISOString(),
+    };
+  }
+
+  function setInvestigateMode(mode) {
+    const valid = ["query", "compare", "paths", "simulate", "notebook"];
+    const next = valid.includes(mode) ? mode : "query";
+    state.investigateMode = next;
+    document.querySelectorAll(".inv-mode-btn").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.mode === next));
+    });
+    for (const id of valid) {
+      const pane = document.getElementById(`inv-pane-${id}`);
+      if (pane) pane.hidden = id !== next;
+    }
+    if (state.activeTab === "panel-investigate") {
+      if (next === "query") renderQueryPane();
+      else if (next === "compare") renderComparePane();
+      else if (next === "paths") renderPathsPane();
+      else if (next === "simulate") renderSimulatePane();
+      else if (next === "notebook") renderNotebookPane();
+    }
+  }
+
+  function syncInspectorCompareButton() {
+    const btn = document.getElementById("btn-inspector-compare");
+    if (!btn) return;
+    btn.hidden = !state.selected;
+  }
+
+  function renderSavedQueriesSelect() {
+    const sel = document.getElementById("saved-queries-select");
+    if (!sel) return;
+    const prev = sel.value;
+    clear(sel);
+    sel.appendChild(el("option", { value: "", text: "Saved queries..." }));
+    for (const q of loadSavedQueries()) {
+      sel.appendChild(el("option", { value: q.name, text: q.name }));
+    }
+    if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
+      sel.value = prev;
+    }
+  }
+
+  function renderQueryClauses() {
+    const listEl = document.getElementById("query-clauses-list");
+    if (!listEl) return;
+    clear(listEl);
+    const clauses = state.querySpec.clauses || [];
+    clauses.forEach((cl, idx) => {
+      const notChk = el("input", {
+        type: "checkbox",
+        checked: Boolean(cl.negate),
+        "aria-label": `Negate condition ${idx + 1}`,
+        onChange: (e) => {
+          cl.negate = Boolean(e.target.checked);
+        },
+      });
+      const fieldSel = el("select", {
+        className: "select-input",
+        "aria-label": `Field for condition ${idx + 1}`,
+        onChange: (e) => {
+          cl.field = e.target.value;
+        },
+      }, QUERY_FIELDS.map((f) => el("option", { value: f, text: f, selected: f === cl.field })));
+      const opSel = el("select", {
+        className: "select-input",
+        "aria-label": `Operator for condition ${idx + 1}`,
+        onChange: (e) => {
+          cl.op = e.target.value;
+          valInput.hidden = cl.op === "is_present" || cl.op === "is_absent";
+        },
+      }, QUERY_OPS.map((op) => el("option", { value: op, text: op, selected: op === cl.op })));
+      const valInput = el("input", {
+        type: "text",
+        className: "text-input query-clause-value",
+        value: cl.value || "",
+        placeholder: "value",
+        "aria-label": `Value for condition ${idx + 1}`,
+        hidden: cl.op === "is_present" || cl.op === "is_absent",
+        onInput: (e) => {
+          cl.value = e.target.value;
+        },
+      });
+      const rmBtn = el("button", {
+        type: "button",
+        className: "btn btn-sm btn-icon",
+        text: "×",
+        "aria-label": `Remove condition ${idx + 1}`,
+        onClick: () => {
+          state.querySpec.clauses.splice(idx, 1);
+          renderQueryClauses();
+          runAndRenderQuery();
+        },
+      });
+      listEl.appendChild(el("div", { className: "query-clause-row" },
+        el("label", { className: "query-clause-not" }, notChk, el("span", { text: "NOT" })),
+        fieldSel,
+        opSel,
+        valInput,
+        rmBtn
+      ));
+    });
+  }
+
+  function sortQueryRows(rows, col, dir) {
+    const factor = dir === "desc" ? -1 : 1;
+    return rows.slice().sort((a, b) => {
+      const av = a[col];
+      const bv = b[col];
+      const aNull = av === null || av === undefined || av === "";
+      const bNull = bv === null || bv === undefined || bv === "";
+      if (aNull && bNull) return 0;
+      if (aNull) return 1;
+      if (bNull) return -1;
+      if (typeof av === "number" && typeof bv === "number") return (av - bv) * factor;
+      return String(av).localeCompare(String(bv)) * factor;
+    });
+  }
+
+  function syncQueryTableSelection() {
+    const tbody = document.getElementById("query-results-tbody");
+    if (!tbody) return;
+    const selId = state.selected ? state.selected.id : "";
+    tbody.querySelectorAll("tr[data-entity-id]").forEach((tr) => {
+      tr.classList.toggle("is-selected", Boolean(selId && tr.dataset.entityId === selId));
+    });
+  }
+
+  function runAndRenderQuery() {
+    const commit = getActiveCommit();
+    const result = evaluateDeterministicQuery(commit, state.querySpec);
+    state.queryLastResult = result;
+
+    const warnEl = document.getElementById("query-warnings");
+    if (warnEl) {
+      clear(warnEl);
+      if (result.missingFields.length > 0) {
+        warnEl.hidden = false;
+        warnEl.appendChild(el("strong", { text: "Missing / unavailable fields: " }));
+        warnEl.appendChild(document.createTextNode(
+          result.missingFields.map((m) => `${m.field} (${m.reason})`).join(" · ")
+        ));
+      } else {
+        warnEl.hidden = true;
+      }
+    }
+
+    const sumEl = document.getElementById("query-summary");
+    if (sumEl) {
+      sumEl.textContent = `Matched ${result.matchedCount} of ${result.totalEvaluated} ${state.querySpec.entityKind}(s) · Conditions: ${result.conditionsText}`;
+    }
+
+    const thead = document.getElementById("query-results-thead");
+    const tbody = document.getElementById("query-results-tbody");
+    if (!thead || !tbody) return;
+    clear(thead);
+    clear(tbody);
+
+    const cols = [
+      { key: "name", label: "Name" },
+      { key: "context", label: "Context" },
+      { key: "layer", label: "Layer" },
+      { key: "loc", label: "LOC" },
+      { key: "complexity_max", label: "Max CC" },
+      { key: "churn", label: "Churn" },
+      { key: "dependents_count", label: "Fan-In" },
+      { key: "dependencies_count", label: "Fan-Out" },
+      { key: "quality_state", label: "Quality" },
+    ];
+    thead.appendChild(el("tr", {},
+      ...cols.map((c) => el("th", { scope: "col" },
+        el("button", {
+          type: "button",
+          className: "query-sort-btn",
+          text: `${c.label}${state.querySortCol === c.key ? (state.querySortDir === "asc" ? " ↑" : " ↓") : ""}`,
+          onClick: () => {
+            if (state.querySortCol === c.key) {
+              state.querySortDir = state.querySortDir === "asc" ? "desc" : "asc";
+            } else {
+              state.querySortCol = c.key;
+              state.querySortDir = "asc";
+            }
+            runAndRenderQuery();
+          },
+        })
+      )),
+      el("th", { scope: "col", text: "Actions" })
+    ));
+
+    const sorted = sortQueryRows(result.rows, state.querySortCol, state.querySortDir);
+    const selId = state.selected ? state.selected.id : "";
+    for (const row of sorted) {
+      const tr = el("tr", {
+        "data-entity-id": row.id,
+        className: selId && row.id === selId ? "is-selected" : "",
+        onClick: () => {
+          if (row._entity) selectEntity(row._entity);
+        },
+      },
+      el("td", { className: "mono", text: String(row.name || row.id) }),
+      el("td", { text: row.context || "—" }),
+      el("td", { text: row.layer || "—" }),
+      el("td", { text: row.loc !== null && row.loc !== undefined ? String(row.loc) : "—" }),
+      el("td", { text: row.complexity_max !== null && row.complexity_max !== undefined ? String(row.complexity_max) : "—" }),
+      el("td", { text: row.churn !== null && row.churn !== undefined ? String(row.churn) : "—" }),
+      el("td", { text: String(row.dependents_count) }),
+      el("td", { text: String(row.dependencies_count) }),
+      el("td", { text: row.quality_state || "—" }),
+      el("td", {},
+        el("button", {
+          type: "button",
+          className: "btn btn-sm",
+          text: "View in Blueprint",
+          onClick: (e) => {
+            e.stopPropagation();
+            if (row._entity) {
+              openEntityInBlueprint(row._entity);
+            }
+          },
+        })
+      ));
+      tbody.appendChild(tr);
+    }
+  }
+
+  function renderQueryPane() {
+    const kindSel = document.getElementById("query-entity-kind");
+    const combSel = document.getElementById("query-combinator");
+    if (kindSel) kindSel.value = state.querySpec.entityKind;
+    if (combSel) combSel.value = state.querySpec.combinator;
+    renderSavedQueriesSelect();
+    renderQueryClauses();
+    runAndRenderQuery();
+  }
+
+  function collectComparableEntities(commit) {
+    const list = [];
+    if (!commit) return list;
+    for (const c of commit.contexts || []) {
+      list.push({ kind: "context", id: c.id, label: `[context] ${c.name || c.id}`, name: c.name || c.id, context: c.id, data: c });
+    }
+    for (const m of commit.modules || []) {
+      list.push({ kind: "module", id: m.id, label: `[module] ${m.module_name || m.id}`, name: m.short_name || m.module_name || m.id, module: m.id, context: m.context, data: m });
+      for (const cls of m.classes || []) {
+        list.push({ kind: "class", id: cls.id, label: `[class] ${cls.qualified_name || cls.name || cls.id}`, name: cls.name || cls.id, module: m.id, context: m.context, data: cls });
+      }
+      for (const fn of m.functions || []) {
+        list.push({ kind: "function", id: fn.id, label: `[function] ${fn.qualified_name || fn.name || fn.id}`, name: fn.name || fn.id, module: m.id, context: m.context, data: fn });
+      }
+    }
+    return list;
+  }
+
+  function openEntityInBlueprint(entity) {
+    if (!entity) return;
+    const zMap = { context: 0, module: 1, class: 2, function: 3, method: 3 };
+    state.zoomLevel = zMap[entity.kind] !== undefined ? zMap[entity.kind] : 1;
+    state.scope = {
+      context: entity.kind === "context" ? entity.id : (entity.context || null),
+      module: entity.kind === "module" ? entity.id : (entity.module || null),
+      cls: entity.kind === "class" ? entity.name : null,
+    };
+    const graphTab = document.getElementById("tab-graph");
+    if (graphTab) activateTab(graphTab);
+    selectEntity(entity, { activateBlast: true });
+  }
+
+  function renderCompareSideActions(container, entity, sideLabel) {
+    if (!container) return;
+    clear(container);
+    container.appendChild(el("strong", { text: `${sideLabel}: ` }));
+    if (!entity) {
+      container.appendChild(el("span", { text: "None selected" }));
+      return;
+    }
+    container.appendChild(el("span", { className: "mono", text: entity.name || entity.id }));
+    container.appendChild(el("button", {
+      type: "button",
+      className: "btn btn-sm",
+      text: "Blueprint",
+      onClick: () => openEntityInBlueprint(entity),
+    }));
+    container.appendChild(el("button", {
+      type: "button",
+      className: "btn btn-sm",
+      text: "Inspector",
+      onClick: () => selectEntity(entity),
+    }));
+    const commit = getActiveCommit();
+    const modObj = entity.kind === "module"
+      ? entity.data
+      : (commit && (commit.modules || []).find((m) => m.id === entity.module));
+    if (modObj && modObj.repo_path) {
+      container.appendChild(el("button", {
+        type: "button",
+        className: "btn btn-sm",
+        text: "Open Source",
+        onClick: () => {
+          selectEntity(entity);
+          const inspBody = document.getElementById("inspector-body");
+          if (inspBody) {
+            const existing = inspBody.querySelector(".source-preview-section");
+            if (existing && typeof existing.scrollIntoView === "function") {
+              existing.scrollIntoView({ behavior: "smooth" });
+            }
+          }
+        },
+      }));
+    }
+  }
+
+  function renderComparePane() {
+    const commit = getActiveCommit();
+    const entities = collectComparableEntities(commit);
+    const selA = document.getElementById("compare-select-a");
+    const selB = document.getElementById("compare-select-b");
+    if (!selA || !selB) return;
+
+    const populate = (sel, selectedId) => {
+      clear(sel);
+      sel.appendChild(el("option", { value: "", text: "Select entity..." }));
+      for (const e of entities) {
+        sel.appendChild(el("option", { value: e.id, text: e.label, selected: e.id === selectedId }));
+      }
+    };
+
+    if (!state.compareEntityAId && entities.length >= 1) state.compareEntityAId = entities[0].id;
+    if (!state.compareEntityBId && entities.length >= 2) state.compareEntityBId = entities[1].id;
+
+    populate(selA, state.compareEntityAId);
+    populate(selB, state.compareEntityBId);
+
+    const entityA = entities.find((e) => e.id === state.compareEntityAId) || null;
+    const entityB = entities.find((e) => e.id === state.compareEntityBId) || null;
+    const model = buildEntityComparisonModel(entityA, entityB, commit, commit);
+
+    const thA = document.getElementById("compare-th-a");
+    const thB = document.getElementById("compare-th-b");
+    if (thA) thA.textContent = entityA ? `${entityA.name} (${entityA.kind})` : "Entity A";
+    if (thB) thB.textContent = entityB ? `${entityB.name} (${entityB.kind})` : "Entity B";
+
+    const crossNotice = document.getElementById("compare-cross-kind-notice");
+    if (crossNotice) {
+      if (model.isCrossKind) {
+        crossNotice.hidden = false;
+        crossNotice.textContent = `Cross-kind comparison (${model.kindA} vs ${model.kindB}): incomparable rows are marked N/A.`;
+      } else {
+        crossNotice.hidden = true;
+        crossNotice.textContent = "";
+      }
+    }
+
+    renderCompareSideActions(document.getElementById("compare-side-a-actions"), entityA, "Side A");
+    renderCompareSideActions(document.getElementById("compare-side-b-actions"), entityB, "Side B");
+
+    const tbody = document.getElementById("compare-tbody");
+    if (!tbody) return;
+    clear(tbody);
+    for (const row of model.rows) {
+      const fmtVal = (val, absent, applicable) => {
+        if (!applicable) return "N/A";
+        if (absent) return String(val);
+        if (row.unit && typeof val === "number") return `${val} ${row.unit}`;
+        return String(val);
+      };
+      const clsA = !row.applicable ? "compare-na-cell" : (row.absentA ? "compare-absent-cell" : "");
+      const clsB = !row.applicable ? "compare-na-cell" : (row.absentB ? "compare-absent-cell" : "");
+      tbody.appendChild(el("tr", {},
+        el("th", { scope: "row", text: row.metric }),
+        el("td", { className: clsA, text: fmtVal(row.valA, row.absentA, row.applicable) }),
+        el("td", { className: clsB, text: fmtVal(row.valB, row.absentB, row.applicable) }),
+        el("td", { className: "compare-delta-cell", text: row.deltaText })
+      ));
+    }
+  }
+
+  function renderInvestigateWorkbench() {
+    setInvestigateMode(state.investigateMode || "query");
+  }
+
+  function initInvestigateWorkbench() {
+    document.querySelectorAll(".inv-mode-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        setInvestigateMode(btn.dataset.mode || "query");
+      });
+    });
+
+    const kindSel = document.getElementById("query-entity-kind");
+    if (kindSel) {
+      kindSel.addEventListener("change", () => {
+        state.querySpec.entityKind = kindSel.value || "module";
+        runAndRenderQuery();
+      });
+    }
+    const combSel = document.getElementById("query-combinator");
+    if (combSel) {
+      combSel.addEventListener("change", () => {
+        state.querySpec.combinator = combSel.value === "OR" ? "OR" : "AND";
+        runAndRenderQuery();
+      });
+    }
+    const addClauseBtn = document.getElementById("btn-add-query-clause");
+    if (addClauseBtn) {
+      addClauseBtn.addEventListener("click", () => {
+        state.querySpec.clauses.push({ field: "loc", op: ">=", value: "50", negate: false });
+        renderQueryClauses();
+      });
+    }
+    const runBtn = document.getElementById("btn-run-query");
+    if (runBtn) {
+      runBtn.addEventListener("click", () => runAndRenderQuery());
+    }
+    const saveBtn = document.getElementById("btn-save-query");
+    if (saveBtn) {
+      saveBtn.addEventListener("click", () => {
+        const name = window.prompt("Name this query:");
+        if (!name || !name.trim()) return;
+        const cleanName = name.trim();
+        const existing = loadSavedQueries().filter((q) => q.name !== cleanName);
+        existing.push({ name: cleanName, spec: JSON.parse(JSON.stringify(state.querySpec)) });
+        saveSavedQueries(existing);
+        renderSavedQueriesSelect();
+        const savedSel = document.getElementById("saved-queries-select");
+        if (savedSel) savedSel.value = cleanName;
+      });
+    }
+    const savedSel = document.getElementById("saved-queries-select");
+    if (savedSel) {
+      savedSel.addEventListener("change", () => {
+        const picked = loadSavedQueries().find((q) => q.name === savedSel.value);
+        if (!picked) return;
+        state.querySpec = JSON.parse(JSON.stringify(picked.spec));
+        renderQueryPane();
+      });
+    }
+    const delSavedBtn = document.getElementById("btn-delete-saved-query");
+    if (delSavedBtn) {
+      delSavedBtn.addEventListener("click", () => {
+        if (!savedSel || !savedSel.value) return;
+        saveSavedQueries(loadSavedQueries().filter((q) => q.name !== savedSel.value));
+        renderSavedQueriesSelect();
+      });
+    }
+    const exportCsvBtn = document.getElementById("btn-export-query-csv");
+    if (exportCsvBtn) {
+      exportCsvBtn.addEventListener("click", () => {
+        const result = state.queryLastResult || evaluateDeterministicQuery(getActiveCommit(), state.querySpec);
+        const csv = buildQueryCsv(result, getActiveExportMeta());
+        downloadBlob(new Blob([csv], { type: "text/csv;charset=utf-8" }), "atl-query-results.csv");
+      });
+    }
+
+    const cmpA = document.getElementById("compare-select-a");
+    if (cmpA) {
+      cmpA.addEventListener("change", () => {
+        state.compareEntityAId = cmpA.value;
+        renderComparePane();
+      });
+    }
+    const cmpB = document.getElementById("compare-select-b");
+    if (cmpB) {
+      cmpB.addEventListener("change", () => {
+        state.compareEntityBId = cmpB.value;
+        renderComparePane();
+      });
+    }
+    const swapBtn = document.getElementById("btn-compare-swap");
+    if (swapBtn) {
+      swapBtn.addEventListener("click", () => {
+        const prevA = state.compareEntityAId;
+        state.compareEntityAId = state.compareEntityBId;
+        state.compareEntityBId = prevA;
+        renderComparePane();
+      });
+    }
+    const exportMdBtn = document.getElementById("btn-export-compare-md");
+    if (exportMdBtn) {
+      exportMdBtn.addEventListener("click", () => {
+        const commit = getActiveCommit();
+        const entities = collectComparableEntities(commit);
+        const model = buildEntityComparisonModel(
+          entities.find((e) => e.id === state.compareEntityAId) || null,
+          entities.find((e) => e.id === state.compareEntityBId) || null,
+          commit,
+          commit
+        );
+        const md = buildComparisonMarkdown(model, getActiveExportMeta());
+        downloadBlob(new Blob([md], { type: "text/markdown;charset=utf-8" }), "atl-entity-comparison.md");
+      });
+    }
+    const exportJsonBtn = document.getElementById("btn-export-compare-json");
+    if (exportJsonBtn) {
+      exportJsonBtn.addEventListener("click", () => {
+        const commit = getActiveCommit();
+        const entities = collectComparableEntities(commit);
+        const model = buildEntityComparisonModel(
+          entities.find((e) => e.id === state.compareEntityAId) || null,
+          entities.find((e) => e.id === state.compareEntityBId) || null,
+          commit,
+          commit
+        );
+        const jsonText = buildComparisonJson(model, getActiveExportMeta());
+        downloadBlob(new Blob([jsonText], { type: "application/json;charset=utf-8" }), "atl-entity-comparison.json");
+      });
+    }
+
+    const inspCompareBtn = document.getElementById("btn-inspector-compare");
+    if (inspCompareBtn) {
+      inspCompareBtn.addEventListener("click", () => {
+        if (!state.selected) return;
+        const id = state.selected.id;
+        if (!state.compareEntityAId || state.compareEntityAId === id) {
+          state.compareEntityAId = id;
+        } else {
+          state.compareEntityBId = id;
+        }
+        state.investigateMode = "compare";
+        const invTab = document.getElementById("tab-investigate");
+        if (invTab) activateTab(invTab);
+      });
+    }
+
+    initWave20bWorkbench();
+  }
+
+  // ── Wave 20b: Path Finder (A6), Cut Simulation (A7), Investigation Notebook (N13) ──
+
+  /**
+   * Compute deterministic shortest (BFS) or bounded all-simple (DFS) paths.
+   *
+   * Pure and side-effect free so it executes identically in browser and Node tests.
+   */
+  function findDeterministicPaths(commit, options) {
+    const opts = options && typeof options === "object" ? options : {};
+    const scope = opts.scope === "modules" || opts.scope === "calls" ? opts.scope : "contexts";
+    const mode = opts.mode === "all_simple" ? "all_simple" : "shortest";
+    const direction = opts.direction === "reverse" ? "reverse" : "forward";
+    const sourceId = String(opts.sourceId || "").trim();
+    const targetId = String(opts.targetId || "").trim();
+    const rawMaxPaths = Number(opts.maxPaths);
+    const rawMaxDepth = Number(opts.maxDepth);
+    const maxPaths = Number.isFinite(rawMaxPaths) ? Math.max(1, Math.min(100, Math.trunc(rawMaxPaths))) : 10;
+    const maxDepth = Number.isFinite(rawMaxDepth) ? Math.max(1, Math.min(20, Math.trunc(rawMaxDepth))) : 8;
+    const params = { sourceId, targetId, scope, mode, direction, maxPaths, maxDepth };
+
+    if (!sourceId || !targetId) {
+      return {
+        found: false,
+        paths: [],
+        params,
+        truncated: false,
+        emptyReason: `Select both source and target nodes for scope "${scope}" (direction: ${direction}, maxDepth: ${maxDepth}).`,
+      };
+    }
+
+    const edgesObj = (commit && commit.edges) || {};
+    const rawEdges = scope === "contexts"
+      ? (edgesObj.context_deps || [])
+      : (scope === "modules" ? (edgesObj.module_deps || []) : (edgesObj.calls || []));
+
+    // Build sorted directed adjacency list preserving concrete import evidence per edge.
+    const adj = new Map();
+    const ensureAdj = (id) => {
+      if (!adj.has(id)) adj.set(id, []);
+      return adj.get(id);
+    };
+    for (const edge of rawEdges) {
+      if (!edge || !edge.source || !edge.target) continue;
+      const src = String(edge.source);
+      const tgt = String(edge.target);
+      const from = direction === "reverse" ? tgt : src;
+      const to = direction === "reverse" ? src : tgt;
+      const evs = Array.isArray(edge.evidences) ? edge.evidences.slice() : [];
+      ensureAdj(from).push({
+        next: to,
+        hop: {
+          source: src,
+          target: tgt,
+          weight: Number(edge.weight || evs.length || 1),
+          evidences: evs,
+          isCycle: Boolean(edge.is_cycle || edge.isCycle),
+          ruleState: String(edge.rule_state || edge.ruleState || ""),
+        },
+      });
+    }
+    for (const list of adj.values()) {
+      list.sort((a, b) => a.next.localeCompare(b.next));
+    }
+
+    const paths = [];
+    let truncated = false;
+
+    if (sourceId === targetId) {
+      paths.push({ nodes: [sourceId], hops: [] });
+    } else if (mode === "shortest") {
+      // Breadth-first search guarantees minimum hop count within maxDepth.
+      const queue = [{ node: sourceId, nodes: [sourceId], hops: [] }];
+      const visited = new Set([sourceId]);
+      while (queue.length > 0) {
+        const cur = queue.shift();
+        if (cur.hops.length >= maxDepth) continue;
+        const neighbors = adj.get(cur.node) || [];
+        for (const item of neighbors) {
+          if (item.next === targetId) {
+            paths.push({
+              nodes: cur.nodes.concat([targetId]),
+              hops: cur.hops.concat([item.hop]),
+            });
+            queue.length = 0;
+            break;
+          }
+          if (!visited.has(item.next)) {
+            visited.add(item.next);
+            queue.push({
+              node: item.next,
+              nodes: cur.nodes.concat([item.next]),
+              hops: cur.hops.concat([item.hop]),
+            });
+          }
+        }
+      }
+    } else {
+      // Bounded depth-first search avoids cycles and caps output at maxPaths.
+      const onPath = new Set([sourceId]);
+      const dfs = (node, nodes, hops) => {
+        if (paths.length >= maxPaths) {
+          truncated = true;
+          return;
+        }
+        if (hops.length >= maxDepth) return;
+        const neighbors = adj.get(node) || [];
+        for (const item of neighbors) {
+          if (paths.length >= maxPaths) {
+            truncated = true;
+            return;
+          }
+          if (item.next === targetId) {
+            paths.push({
+              nodes: nodes.concat([targetId]),
+              hops: hops.concat([item.hop]),
+            });
+            continue;
+          }
+          if (onPath.has(item.next)) continue;
+          onPath.add(item.next);
+          dfs(item.next, nodes.concat([item.next]), hops.concat([item.hop]));
+          onPath.delete(item.next);
+        }
+      };
+      dfs(sourceId, [sourceId], []);
+    }
+
+    const found = paths.length > 0;
+    const emptyReason = found
+      ? ""
+      : `No path found from "${sourceId}" to "${targetId}" in scope "${scope}" (direction: ${direction}, maxDepth: ${maxDepth}).`;
+
+    return { found, paths, params, truncated, emptyReason };
+  }
+
+  /**
+   * Detect strongly connected component cycles using iterative/recursive Tarjan SCC.
+   */
+  function detectJsCycles(edgePairs) {
+    const adj = new Map();
+    const nodes = new Set();
+    for (const pair of Array.isArray(edgePairs) ? edgePairs : []) {
+      if (!Array.isArray(pair) || pair.length < 2) continue;
+      const u = String(pair[0]);
+      const v = String(pair[1]);
+      nodes.add(u);
+      nodes.add(v);
+      if (!adj.has(u)) adj.set(u, []);
+      adj.get(u).push(v);
+    }
+    const sortedNodes = Array.from(nodes).sort();
+    for (const list of adj.values()) list.sort();
+
+    let nextIndex = 0;
+    const indexMap = new Map();
+    const lowMap = new Map();
+    const onStack = new Set();
+    const stack = [];
+    const cycles = [];
+
+    const strongConnect = (v) => {
+      indexMap.set(v, nextIndex);
+      lowMap.set(v, nextIndex);
+      nextIndex += 1;
+      stack.push(v);
+      onStack.add(v);
+
+      const neighbors = adj.get(v) || [];
+      for (const w of neighbors) {
+        if (!indexMap.has(w)) {
+          strongConnect(w);
+          lowMap.set(v, Math.min(lowMap.get(v), lowMap.get(w)));
+        } else if (onStack.has(w)) {
+          lowMap.set(v, Math.min(lowMap.get(v), indexMap.get(w)));
+        }
+      }
+
+      if (lowMap.get(v) === indexMap.get(v)) {
+        const scc = [];
+        let w = "";
+        do {
+          w = stack.pop();
+          onStack.delete(w);
+          scc.push(w);
+        } while (w !== v);
+        if (scc.length > 1) {
+          scc.sort();
+          cycles.push(scc);
+        } else if (scc.length === 1 && (adj.get(v) || []).includes(v)) {
+          cycles.push(scc);
+        }
+      }
+    };
+
+    for (const n of sortedNodes) {
+      if (!indexMap.has(n)) strongConnect(n);
+    }
+    cycles.sort((a, b) => a.join("->").localeCompare(b.join("->")));
+    return cycles;
+  }
+
+  /**
+   * Simulate remove_node, cut_edge, or replace_edge purely in memory without mutating commit.
+   */
+  function simulateStructuralCut(commit, simSpec) {
+    const disclaimer = "Structural impact calculated strictly over collected static relations. Does not prove runtime correctness.";
+    const spec = simSpec && typeof simSpec === "object" ? simSpec : {};
+    const scope = spec.scope === "modules" ? "modules" : "contexts";
+    const op = String(spec.op || "remove_node");
+    const edgesObj = (commit && commit.edges) || {};
+    const rawEdges = scope === "contexts"
+      ? (edgesObj.context_deps || [])
+      : (edgesObj.module_deps || []);
+    const nodeRecords = scope === "contexts"
+      ? ((commit && commit.contexts) || [])
+      : ((commit && commit.modules) || []);
+
+    const beforePairs = rawEdges
+      .filter((e) => e && e.source && e.target)
+      .map((e) => [String(e.source), String(e.target)]);
+
+    const allNodes = new Set();
+    for (const rec of nodeRecords) {
+      if (rec && rec.id) allNodes.add(String(rec.id));
+    }
+    for (const [s, t] of beforePairs) {
+      allNodes.add(s);
+      allNodes.add(t);
+    }
+
+    // Clone edge list and apply hypothetical operation without touching input commit.
+    let afterPairs = beforePairs.map(([s, t]) => [s, t]);
+    let error = null;
+    let pivotNode = "";
+    const removedNodeIds = new Set();
+
+    if (op === "remove_node") {
+      const nodeId = String(spec.nodeId || "").trim();
+      if (!nodeId || !allNodes.has(nodeId)) {
+        error = `Node "${nodeId || "(empty)"}" does not exist in scope "${scope}".`;
+      } else {
+        pivotNode = nodeId;
+        removedNodeIds.add(nodeId);
+        afterPairs = afterPairs.filter(([s, t]) => s !== nodeId && t !== nodeId);
+      }
+    } else if (op === "cut_edge") {
+      const src = String(spec.edgeSource || "").trim();
+      const tgt = String(spec.edgeTarget || "").trim();
+      const exists = beforePairs.some(([s, t]) => s === src && t === tgt);
+      if (!exists) {
+        error = `Edge "${src} -> ${tgt}" does not exist in scope "${scope}".`;
+      } else {
+        pivotNode = src;
+        afterPairs = afterPairs.filter(([s, t]) => !(s === src && t === tgt));
+      }
+    } else if (op === "replace_edge") {
+      const src = String(spec.edgeSource || "").trim();
+      const tgt = String(spec.edgeTarget || "").trim();
+      const rep = String(spec.replacementTarget || "").trim();
+      const exists = beforePairs.some(([s, t]) => s === src && t === tgt);
+      if (!exists || !rep) {
+        error = `Cannot replace edge "${src} -> ${tgt}" with target "${rep || "(empty)"}".`;
+      } else {
+        pivotNode = src;
+        afterPairs = afterPairs.filter(([s, t]) => !(s === src && t === tgt));
+        if (!afterPairs.some(([s, t]) => s === src && t === rep)) {
+          afterPairs.push([src, rep]);
+        }
+      }
+    } else {
+      error = `Unknown simulation operation "${op}".`;
+    }
+
+    // Build reverse adjacency over baseline graph for direct & transitive dependent impact.
+    const revAdj = new Map();
+    const fanInBefore = new Map();
+    const fanInAfter = new Map();
+    for (const [s, t] of beforePairs) {
+      if (!revAdj.has(t)) revAdj.set(t, new Set());
+      revAdj.get(t).add(s);
+      fanInBefore.set(t, (fanInBefore.get(t) || 0) + 1);
+    }
+    for (const [, t] of afterPairs) {
+      fanInAfter.set(t, (fanInAfter.get(t) || 0) + 1);
+    }
+
+    const affectedDirectDependents = pivotNode && revAdj.has(pivotNode)
+      ? Array.from(revAdj.get(pivotNode)).filter((id) => !removedNodeIds.has(id)).sort()
+      : [];
+
+    const transSet = new Set();
+    if (pivotNode) {
+      const stack = affectedDirectDependents.slice();
+      for (const d of stack) transSet.add(d);
+      while (stack.length > 0) {
+        const cur = stack.pop();
+        const ups = revAdj.get(cur);
+        if (!ups) continue;
+        for (const u of ups) {
+          if (u === pivotNode || removedNodeIds.has(u) || transSet.has(u)) continue;
+          transSet.add(u);
+          stack.push(u);
+        }
+      }
+    }
+    const affectedTransitiveDependents = Array.from(transSet).sort();
+
+    // Identify nodes that previously had incoming dependencies and now have zero fan-in.
+    const newOrphans = [];
+    for (const [nodeId, beforeCount] of fanInBefore.entries()) {
+      if (removedNodeIds.has(nodeId)) continue;
+      if (beforeCount > 0 && (fanInAfter.get(nodeId) || 0) === 0) {
+        newOrphans.push(nodeId);
+      }
+    }
+    newOrphans.sort();
+
+    const cyclesBefore = detectJsCycles(beforePairs);
+    const cyclesAfter = detectJsCycles(afterPairs);
+    const cycBeforeKeys = new Set(cyclesBefore.map((c) => c.join("->")));
+    const cycAfterKeys = new Set(cyclesAfter.map((c) => c.join("->")));
+    const cyclesResolved = cyclesBefore.filter((c) => !cycAfterKeys.has(c.join("->")));
+    const cyclesCreated = cyclesAfter.filter((c) => !cycBeforeKeys.has(c.join("->")));
+
+    // Compare declared architecture rule violations when present on commit.
+    const rawRules = (commit && (commit.architecture_rules || commit.rule_evaluation)) || {};
+    const rawViolations = Array.isArray(rawRules.violations) ? rawRules.violations : [];
+    const beforeEdgeKeys = new Set(beforePairs.map(([s, t]) => `${s}->${t}`));
+    const afterEdgeKeys = new Set(afterPairs.map(([s, t]) => `${s}->${t}`));
+    const violationsBefore = rawViolations
+      .filter((v) => v && v.source && v.target && beforeEdgeKeys.has(`${v.source}->${v.target}`))
+      .map((v) => `${v.source}->${v.target}`);
+    const violationsAfter = rawViolations
+      .filter((v) => v && v.source && v.target && afterEdgeKeys.has(`${v.source}->${v.target}`))
+      .map((v) => `${v.source}->${v.target}`);
+    const violBeforeSet = new Set(violationsBefore);
+    const violAfterSet = new Set(violationsAfter);
+    const violationsResolved = violationsBefore.filter((k) => !violAfterSet.has(k));
+    const violationsCreated = violationsAfter.filter((k) => !violBeforeSet.has(k));
+
+    return {
+      scope,
+      op,
+      error,
+      affectedDirectDependents,
+      affectedTransitiveDependents,
+      newOrphans,
+      cyclesBefore,
+      cyclesAfter,
+      cyclesResolved,
+      cyclesCreated,
+      violationsBefore,
+      violationsAfter,
+      violationsResolved,
+      violationsCreated,
+      edgesBeforeCount: beforePairs.length,
+      edgesAfterCount: afterPairs.length,
+      disclaimer,
+    };
+  }
+
+  /**
+   * Build structured Investigation Evidence Pack keeping author notes separate from facts.
+   */
+  function buildInvestigationPack(args) {
+    const a = args && typeof args === "object" ? args : {};
+    const commit = a.commit || {};
+    const payloadObj = a.payloadObj || {};
+    const stateObj = a.stateObj || {};
+    const pins = Array.isArray(a.pins) ? a.pins.map((p) => JSON.parse(JSON.stringify(p))) : [];
+    const sha = String(commit.short_sha || (commit.sha ? String(commit.sha).slice(0, 7) : ""));
+    const date = String(commit.timestamp || commit.date || "");
+    const viewHash = a.viewHash
+      ? String(a.viewHash)
+      : `#v=1&tab=${encodeURIComponent(String(stateObj.activeTab || "panel-investigate"))}&z=${Number(stateObj.zoomLevel || 0)}&lens=${encodeURIComponent(String(stateObj.lens || "architecture"))}`;
+
+    return {
+      schema_version: 1,
+      id: String(a.id || `inv-${Date.now()}`),
+      saved_at: String(a.savedAt || new Date().toISOString()),
+      author_declared: {
+        title: String(a.title || "Untitled Investigation"),
+        question: String(a.question || ""),
+        user_notes: String(a.userNotes || ""),
+      },
+      collected_facts: {
+        repo_name: String(payloadObj.repo_name || ""),
+        branch: String(stateObj.activeBranch || ""),
+        commit_sha: sha,
+        commit_date: date,
+        view_hash: viewHash,
+        pinned_evidences: pins,
+        active_query_summary: String(a.activeQuerySummary || ""),
+        active_comparison_summary: String(a.activeComparisonSummary || ""),
+      },
+    };
+  }
+
+  /**
+   * Render Investigation Evidence Pack as Markdown with separate author and facts headings.
+   */
+  function formatInvestigationMarkdown(pack) {
+    const p = pack && typeof pack === "object" ? pack : {};
+    const author = p.author_declared || {};
+    const facts = p.collected_facts || {};
+    const pins = Array.isArray(facts.pinned_evidences) ? facts.pinned_evidences : [];
+    const lines = [
+      `# ${author.title || "Untitled Investigation"}`,
+      "",
+      `- **Repository**: ${facts.repo_name || "unknown"}`,
+      `- **Branch**: ${facts.branch || "unknown"}`,
+      `- **Commit SHA**: ${facts.commit_sha || "unknown"}`,
+      `- **Commit Date**: ${facts.commit_date || "unknown"}`,
+      `- **View Hash**: ${facts.view_hash || ""}`,
+      `- **Saved At**: ${p.saved_at || ""}`,
+      "",
+      "## Author-Declared Notes",
+      "",
+      `- **Research Question**: ${author.question || "(none)"}`,
+      "",
+      author.user_notes ? String(author.user_notes) : "(no author notes recorded)",
+      "",
+      "## Collected Facts & Pinned Evidences",
+      "",
+    ];
+    if (facts.active_query_summary) lines.push(`- **Active Query**: ${facts.active_query_summary}`);
+    if (facts.active_comparison_summary) lines.push(`- **Active Comparison**: ${facts.active_comparison_summary}`);
+    if (!pins.length) {
+      lines.push("- (no pinned evidences)");
+    } else {
+      for (const pin of pins) {
+        if (pin.kind === "edge") {
+          lines.push(`- **[edge]** ${pin.label || `${pin.source} -> ${pin.target}`} (scope: ${pin.scope || "modules"})`);
+        } else if (pin.kind === "ref") {
+          lines.push(`- **[ref]** ${pin.label || pin.id}`);
+        } else {
+          const metricsText = pin.metrics && Object.keys(pin.metrics).length
+            ? ` · ${Object.entries(pin.metrics).map(([k, v]) => `${k}=${v}`).join(", ")}`
+            : "";
+          lines.push(`- **[entity]** ${pin.label || pin.id}${metricsText}`);
+        }
+      }
+    }
+    return lines.join("\n") + "\n";
+  }
+
+  /**
+   * Compare a saved Investigation Pack against the active commit snapshot to detect drift.
+   */
+  function checkInvestigationDrift(pack, currentCommit) {
+    const facts = (pack && pack.collected_facts) || {};
+    const savedSha = String(facts.commit_sha || "");
+    const curSha = currentCommit
+      ? String(currentCommit.short_sha || (currentCommit.sha ? String(currentCommit.sha).slice(0, 7) : ""))
+      : "";
+    const commitChanged = Boolean(savedSha && curSha && savedSha !== curSha);
+
+    const entityMap = new Map();
+    if (currentCommit) {
+      for (const c of currentCommit.contexts || []) {
+        if (c && c.id) entityMap.set(String(c.id), c);
+      }
+      for (const m of currentCommit.modules || []) {
+        if (m && m.id) entityMap.set(String(m.id), m);
+        for (const cls of (m && m.classes) || []) {
+          if (cls && cls.id) entityMap.set(String(cls.id), cls);
+        }
+        for (const fn of (m && m.functions) || []) {
+          if (fn && fn.id) entityMap.set(String(fn.id), fn);
+        }
+      }
+    }
+
+    const edgeSets = {
+      contexts: new Set(((currentCommit && currentCommit.edges && currentCommit.edges.context_deps) || []).map((e) => `${e.source}->${e.target}`)),
+      modules: new Set(((currentCommit && currentCommit.edges && currentCommit.edges.module_deps) || []).map((e) => `${e.source}->${e.target}`)),
+      calls: new Set(((currentCommit && currentCommit.edges && currentCommit.edges.calls) || []).map((e) => `${e.source}->${e.target}`)),
+    };
+
+    const missingEntities = [];
+    const removedEdges = [];
+    const changedMetrics = [];
+    const unavailableFields = [];
+
+    for (const pin of Array.isArray(facts.pinned_evidences) ? facts.pinned_evidences : []) {
+      if (pin.kind === "edge") {
+        const key = `${pin.source}->${pin.target}`;
+        const scopeSet = edgeSets[pin.scope] || edgeSets.modules;
+        if (!scopeSet.has(key)) removedEdges.push(key);
+      } else if (pin.kind === "entity" && pin.id) {
+        const cur = entityMap.get(String(pin.id));
+        if (!cur) {
+          missingEntities.push(String(pin.id));
+        } else if (pin.metrics && typeof pin.metrics === "object") {
+          for (const [mKey, beforeVal] of Object.entries(pin.metrics)) {
+            const afterVal = cur[mKey];
+            if (afterVal === undefined || afterVal === null) {
+              unavailableFields.push({ id: String(pin.id), metric: mKey });
+            } else if (afterVal !== beforeVal) {
+              changedMetrics.push({ id: String(pin.id), metric: mKey, before: beforeVal, after: afterVal });
+            }
+          }
+        }
+      }
+    }
+
+    const hasDrift = commitChanged || missingEntities.length > 0 || removedEdges.length > 0 || changedMetrics.length > 0 || unavailableFields.length > 0;
+    const parts = [];
+    if (commitChanged) parts.push(`commit ${savedSha} → ${curSha}`);
+    if (missingEntities.length) parts.push(`${missingEntities.length} missing entit${missingEntities.length === 1 ? "y" : "ies"}`);
+    if (removedEdges.length) parts.push(`${removedEdges.length} removed edge${removedEdges.length === 1 ? "" : "s"}`);
+    if (changedMetrics.length) parts.push(`${changedMetrics.length} changed metric${changedMetrics.length === 1 ? "" : "s"}`);
+    if (unavailableFields.length) parts.push(`${unavailableFields.length} unavailable field${unavailableFields.length === 1 ? "" : "s"}`);
+    const summary = hasDrift ? `Drift detected: ${parts.join(" · ")}` : "No drift detected against current snapshot.";
+
+    return {
+      hasDrift,
+      commitChanged,
+      missingEntities,
+      removedEdges,
+      changedMetrics,
+      unavailableFields,
+      summary,
+    };
+  }
+
+  const INVEST_STORAGE_KEY = "atl_investigations_v1";
+
+  function loadSavedInvestigations() {
+    try {
+      const raw = window.localStorage.getItem(INVEST_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((item) => item && typeof item === "object" && item.author_declared && item.collected_facts) : [];
+    } catch (_err) {
+      return [];
+    }
+  }
+
+  function saveSavedInvestigations(list) {
+    try {
+      window.localStorage.setItem(INVEST_STORAGE_KEY, JSON.stringify(list));
+    } catch (_err) {
+      // Ignore quota or unavailable localStorage errors gracefully.
+    }
+  }
+
+  function collectScopeNodeOptions(commit, scope) {
+    if (!commit) return [];
+    if (scope === "contexts") {
+      return (commit.contexts || []).map((c) => ({ id: String(c.id), label: String(c.name || c.id) }));
+    }
+    if (scope === "modules") {
+      return (commit.modules || []).map((m) => ({ id: String(m.id), label: String(m.module_name || m.short_name || m.id) }));
+    }
+    const callIds = new Set();
+    for (const e of (commit.edges && commit.edges.calls) || []) {
+      if (e && e.source) callIds.add(String(e.source));
+      if (e && e.target) callIds.add(String(e.target));
+    }
+    return Array.from(callIds).sort().map((id) => ({ id, label: id }));
+  }
+
+  function populateSelectOptions(sel, items, selectedVal, placeholder) {
+    if (!sel) return;
+    clear(sel);
+    if (placeholder) sel.appendChild(el("option", { value: "", text: placeholder }));
+    for (const item of items) {
+      sel.appendChild(el("option", { value: item.id, text: item.label, selected: item.id === selectedVal }));
+    }
+  }
+
+  function openEdgeInspectorFromHop(hop, scope) {
+    const commit = getActiveCommit();
+    if (!commit || !hop) return;
+    const edgeKind = scope === "contexts" ? "context" : (scope === "calls" ? "call" : "module");
+    state.selectedEdge = {
+      source: hop.source,
+      target: hop.target,
+      edgeKind,
+      weight: hop.weight,
+      evidences: hop.evidences || [],
+      isCycle: Boolean(hop.isCycle),
+    };
+    state.showRulesInInspector = false;
+    state.showCyclesInInspector = false;
+    state.activeDocId = null;
+    const insp = document.getElementById("inspector");
+    if (insp) insp.classList.remove("is-collapsed");
+    renderInspector();
+  }
+
+  function highlightPathOnBlueprint(pathObj, scope) {
+    if (!pathObj || !Array.isArray(pathObj.nodes) || !pathObj.nodes.length) return;
+    state.zoomLevel = scope === "contexts" ? 0 : (scope === "calls" ? 3 : 1);
+    const graphTab = document.getElementById("tab-graph");
+    if (graphTab) activateTab(graphTab);
+    window.setTimeout(() => {
+      if (!cyInstance || cyInstance.destroyed()) return;
+      const nodeSet = new Set(pathObj.nodes);
+      const edgeSet = new Set((pathObj.hops || []).map((h) => `${h.source}->${h.target}`));
+      cyInstance.batch(() => {
+        cyInstance.elements().removeClass("is-selected blast-edge-down dimmed").addClass("dimmed");
+        cyInstance.nodes().forEach((n) => {
+          if (nodeSet.has(n.id())) {
+            n.removeClass("dimmed").addClass("is-selected");
+          }
+        });
+        cyInstance.edges().forEach((e) => {
+          if (edgeSet.has(`${e.data("source")}->${e.data("target")}`)) {
+            e.removeClass("dimmed").addClass("blast-edge-down");
+          }
+        });
+      });
+    }, 60);
+  }
+
+  function renderPathResults() {
+    const listEl = document.getElementById("path-results-list");
+    if (!listEl) return;
+    clear(listEl);
+    const res = state.pathResult;
+    if (!res) {
+      listEl.appendChild(el("div", { className: "path-empty-reason", text: "Choose source and target nodes, then click Find Paths." }));
+      return;
+    }
+    if (!res.found) {
+      listEl.appendChild(el("div", { className: "path-empty-reason", text: res.emptyReason }));
+      return;
+    }
+    if (res.truncated) {
+      listEl.appendChild(el("div", { className: "query-warnings", text: `Search truncated at maxPaths=${res.params.maxPaths} (maxDepth=${res.params.maxDepth}).` }));
+    }
+    res.paths.forEach((p, idx) => {
+      const card = el("div", {
+        className: `path-result-card${idx === state.pathSelectedIdx ? " is-selected" : ""}`,
+        onClick: () => {
+          state.pathSelectedIdx = idx;
+          renderPathResults();
+        },
+      });
+      card.appendChild(el("div", { className: "path-result-header" },
+        el("strong", { text: `Path ${idx + 1} (${p.hops.length} hop${p.hops.length === 1 ? "" : "s"})` }),
+        el("span", { className: "mono", text: p.nodes.join(" → ") })
+      ));
+      const hopsRow = el("div", { className: "path-hops-row" });
+      for (const hop of p.hops) {
+        const evCount = Array.isArray(hop.evidences) ? hop.evidences.length : 0;
+        hopsRow.appendChild(el("button", {
+          type: "button",
+          className: `path-hop-btn${hop.isCycle ? " is-cycle" : ""}`,
+          text: `${hop.source} → ${hop.target}${evCount ? ` (${evCount} ev)` : ""}`,
+          title: "Open Edge Inspector with file:line evidences",
+          onClick: (e) => {
+            e.stopPropagation();
+            openEdgeInspectorFromHop(hop, res.params.scope);
+          },
+        }));
+      }
+      card.appendChild(hopsRow);
+      listEl.appendChild(card);
+    });
+  }
+
+  function renderPathsPane() {
+    const commit = getActiveCommit();
+    const scopeSel = document.getElementById("path-scope-select");
+    const modeSel = document.getElementById("path-mode-select");
+    const dirSel = document.getElementById("path-direction-select");
+    const depthInput = document.getElementById("path-max-depth");
+    if (scopeSel) scopeSel.value = state.pathScope;
+    if (modeSel) modeSel.value = state.pathMode;
+    if (dirSel) dirSel.value = state.pathDirection;
+    if (depthInput) depthInput.value = String(state.pathMaxDepth);
+
+    const nodes = collectScopeNodeOptions(commit, state.pathScope);
+    if (!state.pathSourceId && nodes.length >= 1) state.pathSourceId = nodes[0].id;
+    if (!state.pathTargetId && nodes.length >= 2) state.pathTargetId = nodes[1].id;
+    populateSelectOptions(document.getElementById("path-source-select"), nodes, state.pathSourceId, "Select source...");
+    populateSelectOptions(document.getElementById("path-target-select"), nodes, state.pathTargetId, "Select target...");
+    renderPathResults();
+  }
+
+  function syncSimArgVisibility() {
+    const nodeGrp = document.getElementById("sim-node-group");
+    const edgeGrp = document.getElementById("sim-edge-group");
+    const repGrp = document.getElementById("sim-replace-group");
+    if (nodeGrp) nodeGrp.hidden = state.simOp !== "remove_node";
+    if (edgeGrp) edgeGrp.hidden = state.simOp === "remove_node";
+    if (repGrp) repGrp.hidden = state.simOp !== "replace_edge";
+  }
+
+  function renderSimResults() {
+    const grid = document.getElementById("sim-results-grid");
+    if (!grid) return;
+    clear(grid);
+    const res = state.simLastResult;
+    if (!res) return;
+    if (res.error) {
+      grid.appendChild(el("div", { className: "query-warnings", text: res.error }));
+      return;
+    }
+
+    const makeListChips = (ids) => {
+      const wrap = el("div", { className: "sim-affected-list" });
+      if (!ids.length) {
+        wrap.appendChild(el("span", { className: "subbar-note", text: "None" }));
+        return wrap;
+      }
+      const commit = getActiveCommit();
+      for (const id of ids) {
+        wrap.appendChild(el("button", {
+          type: "button",
+          className: "btn btn-sm",
+          text: id,
+          onClick: () => {
+            const list = res.scope === "contexts" ? (commit && commit.contexts) || [] : (commit && commit.modules) || [];
+            const rec = list.find((item) => item && item.id === id);
+            if (rec) {
+              selectEntity({
+                kind: res.scope === "contexts" ? "context" : "module",
+                id: rec.id,
+                name: rec.name || rec.short_name || rec.module_name || rec.id,
+                context: res.scope === "contexts" ? rec.id : rec.context,
+                module: res.scope === "contexts" ? null : rec.id,
+                data: rec,
+              });
+            }
+          },
+        }));
+      }
+      return wrap;
+    };
+
+    const beforeCard = el("div", { className: "sim-summary-card" },
+      el("h3", { className: "card-title", text: "Before (Baseline)" }),
+      el("div", { text: `Edges: ${res.edgesBeforeCount}` }),
+      el("div", { text: `Tarjan SCC Cycles: ${res.cyclesBefore.length}` }),
+      el("div", { text: `Rule Violations: ${res.violationsBefore.length}` })
+    );
+    const afterCard = el("div", { className: "sim-summary-card" },
+      el("h3", { className: "card-title", text: "After (Simulated)" }),
+      el("div", { text: `Edges: ${res.edgesAfterCount}` }),
+      el("div", { text: `Tarjan SCC Cycles: ${res.cyclesAfter.length} (resolved: ${res.cyclesResolved.length}, created: ${res.cyclesCreated.length})` }),
+      el("div", { text: `Rule Violations: ${res.violationsAfter.length} (resolved: ${res.violationsResolved.length}, created: ${res.violationsCreated.length})` })
+    );
+    const depCard = el("div", { className: "sim-summary-card" },
+      el("h3", { className: "card-title", text: `Affected Dependents (Direct: ${res.affectedDirectDependents.length} · Transitive: ${res.affectedTransitiveDependents.length})` }),
+      makeListChips(res.affectedTransitiveDependents)
+    );
+    const orphanCard = el("div", { className: "sim-summary-card" },
+      el("h3", { className: "card-title", text: `Newly Orphaned Nodes (${res.newOrphans.length})` }),
+      makeListChips(res.newOrphans)
+    );
+    grid.appendChild(beforeCard);
+    grid.appendChild(afterCard);
+    grid.appendChild(depCard);
+    grid.appendChild(orphanCard);
+  }
+
+  function renderSimulatePane() {
+    const commit = getActiveCommit();
+    const scopeSel = document.getElementById("sim-scope-select");
+    const opSel = document.getElementById("sim-op-select");
+    if (scopeSel) scopeSel.value = state.simScope;
+    if (opSel) opSel.value = state.simOp;
+    const nodes = collectScopeNodeOptions(commit, state.simScope);
+    if (!state.simNodeId && nodes.length >= 1) state.simNodeId = nodes[0].id;
+    if (!state.simEdgeSource && nodes.length >= 1) state.simEdgeSource = nodes[0].id;
+    if (!state.simEdgeTarget && nodes.length >= 2) state.simEdgeTarget = nodes[1].id;
+    if (!state.simReplacementTarget && nodes.length >= 3) state.simReplacementTarget = nodes[2].id;
+    populateSelectOptions(document.getElementById("sim-node-select"), nodes, state.simNodeId, "Select node...");
+    populateSelectOptions(document.getElementById("sim-edge-source-select"), nodes, state.simEdgeSource, "Select source...");
+    populateSelectOptions(document.getElementById("sim-edge-target-select"), nodes, state.simEdgeTarget, "Select target...");
+    populateSelectOptions(document.getElementById("sim-replace-target-select"), nodes, state.simReplacementTarget, "Select target...");
+    syncSimArgVisibility();
+    renderSimResults();
+  }
+
+  function pinToInvestigationNotebook(pinObj) {
+    if (!pinObj) return;
+    const key = pinObj.kind === "edge"
+      ? `edge:${pinObj.scope || "modules"}:${pinObj.source}->${pinObj.target}`
+      : `${pinObj.kind}:${pinObj.id}`;
+    if (!state.notebookPins.some((p) => (p.kind === "edge" ? `edge:${p.scope || "modules"}:${p.source}->${p.target}` : `${p.kind}:${p.id}`) === key)) {
+      state.notebookPins.push(pinObj);
+    }
+    state.investigateMode = "notebook";
+    const invTab = document.getElementById("tab-investigate");
+    if (invTab) activateTab(invTab);
+  }
+
+  function getCurrentNotebookPackFromUI() {
+    const titleEl = document.getElementById("nb-title");
+    const qEl = document.getElementById("nb-question");
+    const nEl = document.getElementById("nb-notes");
+    return buildInvestigationPack({
+      title: titleEl ? titleEl.value.trim() : "Untitled Investigation",
+      question: qEl ? qEl.value.trim() : "",
+      userNotes: nEl ? nEl.value : "",
+      pins: state.notebookPins,
+      stateObj: state,
+      commit: getActiveCommit(),
+      payloadObj: payload,
+      viewHash: serializeAtlasHashState(state, getActiveCommit()),
+      activeQuerySummary: state.queryLastResult ? `${state.queryLastResult.matchedCount}/${state.queryLastResult.totalEvaluated} (${state.queryLastResult.conditionsText})` : "",
+    });
+  }
+
+  function renderNotebookPane() {
+    const pinsCount = document.getElementById("nb-pins-count");
+    if (pinsCount) pinsCount.textContent = `${state.notebookPins.length} pin${state.notebookPins.length === 1 ? "" : "s"}`;
+
+    const driftEl = document.getElementById("nb-drift-banner");
+    if (driftEl) {
+      if (state.notebookDrift && state.notebookDrift.hasDrift) {
+        driftEl.hidden = false;
+        driftEl.textContent = state.notebookDrift.summary;
+      } else {
+        driftEl.hidden = true;
+        driftEl.textContent = "";
+      }
+    }
+
+    const pinsList = document.getElementById("nb-pins-list");
+    if (pinsList) {
+      clear(pinsList);
+      if (!state.notebookPins.length) {
+        pinsList.appendChild(el("div", { className: "subbar-note", text: "Use \"Pin to Notebook\" inside any Node, Edge, or ADR Inspector to collect facts here." }));
+      } else {
+        state.notebookPins.forEach((pin, idx) => {
+          pinsList.appendChild(el("div", { className: "nb-pin-row" },
+            el("span", { className: "mono", text: `[${pin.kind}] ${pin.label || pin.id || `${pin.source} -> ${pin.target}`}` }),
+            el("button", {
+              type: "button",
+              className: "btn btn-sm",
+              text: "Remove",
+              onClick: () => {
+                state.notebookPins.splice(idx, 1);
+                renderNotebookPane();
+              },
+            })
+          ));
+        });
+      }
+    }
+
+    const savedList = document.getElementById("nb-saved-list");
+    if (savedList) {
+      clear(savedList);
+      const saved = loadSavedInvestigations();
+      if (!saved.length) {
+        savedList.appendChild(el("div", { className: "subbar-note", text: "No saved investigations yet." }));
+      } else {
+        for (const pack of saved) {
+          const author = pack.author_declared || {};
+          const facts = pack.collected_facts || {};
+          savedList.appendChild(el("div", { className: "nb-saved-card" },
+            el("div", { className: "nb-saved-meta" },
+              el("strong", { text: author.title || "Untitled Investigation" }),
+              el("span", { className: "subbar-note mono", text: `${facts.repo_name || ""} · ${facts.commit_sha || ""} · ${(facts.pinned_evidences || []).length} pin(s)` })
+            ),
+            el("div", { className: "nb-saved-actions" },
+              el("button", {
+                type: "button",
+                className: "btn btn-sm",
+                text: "Reopen",
+                onClick: () => {
+                  const titleEl = document.getElementById("nb-title");
+                  const qEl = document.getElementById("nb-question");
+                  const nEl = document.getElementById("nb-notes");
+                  if (titleEl) titleEl.value = author.title || "";
+                  if (qEl) qEl.value = author.question || "";
+                  if (nEl) nEl.value = author.user_notes || "";
+                  state.notebookPins = Array.isArray(facts.pinned_evidences) ? JSON.parse(JSON.stringify(facts.pinned_evidences)) : [];
+                  state.notebookDrift = checkInvestigationDrift(pack, getActiveCommit());
+                  if (facts.view_hash && facts.view_hash.startsWith("#v=1")) {
+                    restoreAtlasHashState(facts.view_hash);
+                  }
+                  renderNotebookPane();
+                },
+              }),
+              el("button", {
+                type: "button",
+                className: "btn btn-sm",
+                text: "Delete",
+                onClick: () => {
+                  saveSavedInvestigations(loadSavedInvestigations().filter((item) => item.id !== pack.id));
+                  renderNotebookPane();
+                },
+              })
+            )
+          ));
+        }
+      }
+    }
+  }
+
+  function initWave20bWorkbench() {
+    const pathScopeSel = document.getElementById("path-scope-select");
+    if (pathScopeSel) {
+      pathScopeSel.addEventListener("change", () => {
+        state.pathScope = pathScopeSel.value || "contexts";
+        state.pathSourceId = "";
+        state.pathTargetId = "";
+        state.pathResult = null;
+        renderPathsPane();
+      });
+    }
+    const pathSrc = document.getElementById("path-source-select");
+    if (pathSrc) pathSrc.addEventListener("change", () => { state.pathSourceId = pathSrc.value; });
+    const pathTgt = document.getElementById("path-target-select");
+    if (pathTgt) pathTgt.addEventListener("change", () => { state.pathTargetId = pathTgt.value; });
+    const pathMode = document.getElementById("path-mode-select");
+    if (pathMode) pathMode.addEventListener("change", () => { state.pathMode = pathMode.value || "shortest"; });
+    const pathDir = document.getElementById("path-direction-select");
+    if (pathDir) pathDir.addEventListener("change", () => { state.pathDirection = pathDir.value || "forward"; });
+    const pathDepth = document.getElementById("path-max-depth");
+    if (pathDepth) pathDepth.addEventListener("change", () => { state.pathMaxDepth = Number(pathDepth.value || 8); });
+    const pathSwap = document.getElementById("btn-path-swap");
+    if (pathSwap) {
+      pathSwap.addEventListener("click", () => {
+        const tmp = state.pathSourceId;
+        state.pathSourceId = state.pathTargetId;
+        state.pathTargetId = tmp;
+        renderPathsPane();
+      });
+    }
+    const findPathsBtn = document.getElementById("btn-find-paths");
+    if (findPathsBtn) {
+      findPathsBtn.addEventListener("click", () => {
+        state.pathResult = findDeterministicPaths(getActiveCommit(), {
+          sourceId: state.pathSourceId,
+          targetId: state.pathTargetId,
+          scope: state.pathScope,
+          mode: state.pathMode,
+          direction: state.pathDirection,
+          maxPaths: 10,
+          maxDepth: state.pathMaxDepth,
+        });
+        state.pathSelectedIdx = 0;
+        renderPathResults();
+      });
+    }
+    const highlightPathBtn = document.getElementById("btn-highlight-path");
+    if (highlightPathBtn) {
+      highlightPathBtn.addEventListener("click", () => {
+        if (!state.pathResult || !state.pathResult.found) return;
+        const pathObj = state.pathResult.paths[state.pathSelectedIdx] || state.pathResult.paths[0];
+        highlightPathOnBlueprint(pathObj, state.pathResult.params.scope);
+      });
+    }
+
+    const simScope = document.getElementById("sim-scope-select");
+    if (simScope) {
+      simScope.addEventListener("change", () => {
+        state.simScope = simScope.value || "contexts";
+        state.simNodeId = "";
+        state.simEdgeSource = "";
+        state.simEdgeTarget = "";
+        state.simReplacementTarget = "";
+        state.simLastResult = null;
+        renderSimulatePane();
+      });
+    }
+    const simOp = document.getElementById("sim-op-select");
+    if (simOp) {
+      simOp.addEventListener("change", () => {
+        state.simOp = simOp.value || "remove_node";
+        syncSimArgVisibility();
+      });
+    }
+    const simNode = document.getElementById("sim-node-select");
+    if (simNode) simNode.addEventListener("change", () => { state.simNodeId = simNode.value; });
+    const simSrc = document.getElementById("sim-edge-source-select");
+    if (simSrc) simSrc.addEventListener("change", () => { state.simEdgeSource = simSrc.value; });
+    const simTgt = document.getElementById("sim-edge-target-select");
+    if (simTgt) simTgt.addEventListener("change", () => { state.simEdgeTarget = simTgt.value; });
+    const simRep = document.getElementById("sim-replace-target-select");
+    if (simRep) simRep.addEventListener("change", () => { state.simReplacementTarget = simRep.value; });
+    const runSimBtn = document.getElementById("btn-run-sim");
+    if (runSimBtn) {
+      runSimBtn.addEventListener("click", () => {
+        state.simLastResult = simulateStructuralCut(getActiveCommit(), {
+          scope: state.simScope,
+          op: state.simOp,
+          nodeId: state.simNodeId,
+          edgeSource: state.simEdgeSource,
+          edgeTarget: state.simEdgeTarget,
+          replacementTarget: state.simReplacementTarget,
+        });
+        renderSimResults();
+      });
+    }
+    const discardSimBtn = document.getElementById("btn-discard-sim");
+    if (discardSimBtn) {
+      discardSimBtn.addEventListener("click", () => {
+        state.simLastResult = null;
+        renderSimResults();
+      });
+    }
+
+    const saveNbBtn = document.getElementById("btn-save-investigation");
+    if (saveNbBtn) {
+      saveNbBtn.addEventListener("click", () => {
+        const pack = getCurrentNotebookPackFromUI();
+        const existing = loadSavedInvestigations();
+        existing.unshift(pack);
+        saveSavedInvestigations(existing);
+        state.notebookDrift = null;
+        renderNotebookPane();
+      });
+    }
+    const exportNbMd = document.getElementById("btn-export-nb-md");
+    if (exportNbMd) {
+      exportNbMd.addEventListener("click", () => {
+        const md = formatInvestigationMarkdown(getCurrentNotebookPackFromUI());
+        downloadBlob(new Blob([md], { type: "text/markdown;charset=utf-8" }), "atl-investigation-pack.md");
+      });
+    }
+    const exportNbJson = document.getElementById("btn-export-nb-json");
+    if (exportNbJson) {
+      exportNbJson.addEventListener("click", () => {
+        const jsonText = JSON.stringify(getCurrentNotebookPackFromUI(), null, 2);
+        downloadBlob(new Blob([jsonText], { type: "application/json;charset=utf-8" }), "atl-investigation-pack.json");
+      });
     }
   }
 
