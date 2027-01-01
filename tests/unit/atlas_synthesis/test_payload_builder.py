@@ -1310,3 +1310,60 @@ def test_build_atlas_payload_wave21b_config_map_and_module_roles() -> None:
     assert "api_token" in mods["atl.config"]["config_refs"]
     assert mods["atl.svc"]["config_role"] == "secret_reader"
     assert "api_token" in mods["atl.svc"]["config_refs"]
+
+
+def test_build_atlas_payload_wave22a_public_surface_and_diff() -> None:
+    """Attaches public_surface and public_surface_diff against parent[0] snapshot."""
+    sha1 = "1" * 40
+    sha2 = "2" * 40
+    c1 = _commit(sha1, paths=("src/atl/api.py", "pyproject.toml"))
+    c2 = _commit(
+        sha2,
+        parent=sha1,
+        parents=(sha1,),
+        paths=("src/atl/api.py",),
+    )
+
+    mod_api = ModuleSnapshot(
+        module="atl.api",
+        path="src/atl/api.py",
+        context="api",
+        layer="domain",
+        loc=5,
+    )
+    snap1 = RepoSnapshot(rev=sha1, commit_sha=sha1, modules=(mod_api,))
+    snap2 = RepoSnapshot(rev=sha2, commit_sha=sha2, modules=(mod_api,))
+
+    sources: dict[tuple[str, str], str] = {
+        (sha1, "pyproject.toml"): '[project]\nname = "atl"\nversion = "1.0.0"\n',
+        (sha1, "src/atl/api.py"): "def fetch(url: str) -> str:\n    return url\n",
+        (sha2, "pyproject.toml"): '[project]\nname = "atl"\nversion = "1.1.0"\n',
+        (sha2, "src/atl/api.py"): "def fetch(url: str, timeout: int) -> str:\n    return url\n",
+    }
+
+    payload = build_atlas_payload(
+        [c1, c2],
+        [snap1, snap2],
+        [[], []],
+        repo_name="ATL",
+        root_pkg="atl",
+        source_lookup=lambda rev, path: sources.get((rev, path)),
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    first = payload["commits"][0]
+    second = payload["commits"][1]
+
+    assert first["public_surface"]["compat_rules_version"] == "1.0.0"
+    assert first["public_surface"]["versioning_policy_declared"] is True
+    assert first["public_surface_diff"]["changes"] == []
+    assert first["public_surface_diff"]["summary"]["total_changes"] == 0
+
+    diff2 = second["public_surface_diff"]
+    assert diff2["compat_rules_version"] == "1.0.0"
+    assert diff2["base_version"] == "1.0.0"
+    assert diff2["target_version"] == "1.1.0"
+    assert len(diff2["changes"]) == 1
+    assert diff2["changes"][0]["rule_id"] == "PS002"
+    assert diff2["changes"][0]["verdict_label"] == "potentially incompatible under rule PS002"
+
