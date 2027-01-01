@@ -107,6 +107,12 @@ def test_synthesize_atlas_memoizes_source_reads_and_persists(tmp_path: Path) -> 
         (rev, "CODEOWNERS"): 1,
         (rev, ".github/CODEOWNERS"): 1,
         (rev, "docs/CODEOWNERS"): 1,
+        (rev, ".github/workflows/ci.yml"): 1,
+        (rev, ".github/workflows/pages.yml"): 1,
+        (rev, ".github/workflows/release.yml"): 1,
+        (rev, "Makefile"): 1,
+        (rev, "ci_results.json"): 1,
+        (rev, "runtime_overlay.json"): 1,
     }
     assert len(store.saved) == 1
     assert store.saved[0][0] == out_path

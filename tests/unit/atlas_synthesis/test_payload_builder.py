@@ -1718,3 +1718,57 @@ def test_build_atlas_payload_emits_ownership_and_duplication_maps() -> None:
     assert dmap["summary"]["exact_groups"] == 1
     assert mods["atl.a"]["clone_summary"]["group_count"] == 1
     assert mods["atl.b"]["clone_summary"]["occurrence_count"] == 1
+
+
+def test_build_atlas_payload_attaches_delivery_map_and_runtime_overlay() -> None:
+    """Verify payload_builder wires delivery_map and runtime_overlay cleanly."""
+    sha1 = "c" * 40
+    c1 = _commit(sha1, paths=("src/atl/a.py", ".github/workflows/custom.yaml"))
+    snap1 = RepoSnapshot(
+        rev=sha1,
+        commit_sha=sha1,
+        modules=(ModuleSnapshot(module="atl.a", path="src/atl/a.py", context="core", loc=4),),
+    )
+    sources: dict[tuple[str, str], str] = {
+        (sha1, ".github/workflows/custom.yaml"): (
+            "name: Custom\n"
+            "on: [push]\n"
+            "jobs:\n"
+            "  check:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - name: Run check\n"
+            "        run: uv run ruff check .\n"
+        ),
+        (sha1, "Makefile"): "lint:\n\tuv run ruff check .\n",
+        (sha1, "runtime_overlay.json"): (
+            '{"schema_version":"1.0","source":"trace","commit_sha":"'
+            + sha1[:7]
+            + '","collected_at":"2027-01-01T00:00:00Z","command_or_env":"pytest",'
+            '"observed_modules":[{"module":"atl.a","call_count":3}],"observed_edges":[]}'
+        ),
+    }
+
+    payload = build_atlas_payload(
+        [c1],
+        [snap1],
+        [[]],
+        repo_name="ATL",
+        root_pkg="atl",
+        source_lookup=lambda rev, path: sources.get((rev, path)),
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    commit_entry = payload["commits"][0]
+    delivery = commit_entry["delivery_map"]
+    assert delivery["rules_version"] == "1.0.0"
+    assert [wf["name"] for wf in delivery["workflows"]] == ["Custom"]
+    assert any(
+        t["kind"] == "makefile_target" and t["name"] == "lint" for t in delivery["manifest_targets"]
+    )
+
+    overlay = commit_entry["runtime_overlay"]
+    assert overlay["available"] is True
+    assert overlay["schema_version"] == "1.0"
+    assert overlay["commit_match"] == "exact"
+    assert overlay["summary"]["observed_module_count"] == 1
