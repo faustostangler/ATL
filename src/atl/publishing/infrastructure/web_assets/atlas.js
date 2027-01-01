@@ -118,6 +118,180 @@
     return "";
   }
 
+  function formatByteSize(bytes) {
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n <= 0) return "0 B";
+    if (n < 1024) return `${Math.round(n)} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+  }
+
+  function validateRepoInput(raw) {
+    const text = typeof raw === "string" ? raw.trim() : "";
+    if (!text) return { ok: false, error: "Please enter a local path or remote Git URL." };
+    if (/[\x00-\x1f\x7f]/.test(text)) return { ok: false, error: "Repository input must not contain control characters." };
+    if (/\s/.test(text) && /^(https?|ssh|git):\/\//i.test(text)) {
+      return { ok: false, error: "Remote URL must not contain whitespace." };
+    }
+    if (text.startsWith("-")) return { ok: false, error: "Repository path or URL cannot start with '-'." };
+    if (/^file:\/\//i.test(text)) return { ok: false, error: "file:// URLs are blocked. Enter a local filesystem path instead." };
+    if (/^ext::/i.test(text)) return { ok: false, error: "ext:: Git transports are not allowed." };
+    if (/^https?:\/\//i.test(text)) {
+      const m = text.match(/^https?:\/\/([^/\s]+)\/([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i);
+      if (!m) return { ok: false, error: "Enter a full repository URL like https://github.com/owner/repo" };
+      return { ok: true, kind: "remote", value: text };
+    }
+    if (/^git@[^:\s]+:[^/\s]+\/[^/\s]+(?:\.git)?$/i.test(text)) {
+      return { ok: true, kind: "remote", value: text };
+    }
+    if (/^ssh:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+(?:\.git)?\/?$/i.test(text)) {
+      return { ok: true, kind: "remote", value: text };
+    }
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
+      return { ok: false, error: "Unsupported URL scheme. Use HTTPS, SSH, git@, or a local path." };
+    }
+    return { ok: true, kind: "local", value: text };
+  }
+
+  function computeNodeSizeScale(items, metric, commit, edges) {
+    const metaMap = {
+      uniform: { label: "Uniform", unit: "" },
+      loc: { label: "LOC", unit: "LOC" },
+      complexity_max: { label: "Max CC", unit: "CC" },
+      churn: { label: "All-Time Churn", unit: "commits" },
+      recent_churn: { label: "Recent Churn", unit: "commits" },
+      symbols: { label: "Symbols", unit: "symbols" },
+      fan_in: { label: "Fan-In", unit: "deps" },
+      fan_out: { label: "Fan-Out", unit: "deps" },
+      doc_coverage: { label: "Doc Coverage", unit: "%" },
+      mapped_tests: { label: "Mapped Tests", unit: "tests" },
+    };
+    const key = metaMap[metric] ? metric : "uniform";
+    const meta = metaMap[key];
+    const valuesById = new Map();
+    const list = Array.isArray(items) ? items : [];
+
+    if (key === "uniform") {
+      for (const item of list) {
+        if (!item || !item.id) continue;
+        valuesById.set(item.id, { value: null, unavailable: false, width: 215, height: 68 });
+      }
+      return { metric: key, label: meta.label, unit: meta.unit, min: 0, max: 0, available: true, valuesById };
+    }
+
+    const fanInCounts = new Map();
+    const fanOutCounts = new Map();
+    const edgeList = Array.isArray(edges) ? edges : [];
+    for (const e of edgeList) {
+      const s = e && (e.source || e[0]);
+      const t = e && (e.target || e[1]);
+      if (!s || !t || s === t) continue;
+      fanOutCounts.set(s, (fanOutCounts.get(s) || 0) + 1);
+      fanInCounts.set(t, (fanInCounts.get(t) || 0) + 1);
+    }
+
+    const rawValues = [];
+    for (const item of list) {
+      if (!item || !item.id) continue;
+      let val = null;
+      if (key === "loc") {
+        if (typeof item.loc === "number" && Number.isFinite(item.loc)) val = item.loc;
+      } else if (key === "complexity_max") {
+        if (typeof item.complexity_max === "number" && Number.isFinite(item.complexity_max)) val = item.complexity_max;
+        else if (typeof item.complexity === "number" && Number.isFinite(item.complexity)) val = item.complexity;
+      } else if (key === "churn") {
+        if (typeof item.churn === "number" && Number.isFinite(item.churn)) val = item.churn;
+      } else if (key === "recent_churn") {
+        if (typeof item.recent_churn_20 === "number" && Number.isFinite(item.recent_churn_20)) val = item.recent_churn_20;
+        else if (typeof item.recent_churn === "number" && Number.isFinite(item.recent_churn)) val = item.recent_churn;
+      } else if (key === "symbols") {
+        if (typeof item.symbols === "number" && Number.isFinite(item.symbols)) val = item.symbols;
+        else if (Array.isArray(item.classes) || Array.isArray(item.functions)) {
+          const clsCount = Array.isArray(item.classes) ? item.classes.length : 0;
+          const fnCount = Array.isArray(item.functions) ? item.functions.length : 0;
+          const methCount = Array.isArray(item.classes)
+            ? item.classes.reduce((acc, c) => acc + (Array.isArray(c.methods) ? c.methods.length : 0), 0)
+            : 0;
+          val = clsCount + fnCount + methCount;
+        }
+      } else if (key === "fan_in") {
+        val = fanInCounts.get(item.id) || 0;
+      } else if (key === "fan_out") {
+        val = fanOutCounts.get(item.id) || 0;
+      } else if (key === "doc_coverage") {
+        if (typeof item.docstring_coverage === "number" && Number.isFinite(item.docstring_coverage)) {
+          val = item.docstring_coverage <= 1 ? Math.round(item.docstring_coverage * 100) : Math.round(item.docstring_coverage);
+        } else if (typeof item.doc_coverage === "number" && Number.isFinite(item.doc_coverage)) {
+          val = item.doc_coverage <= 1 ? Math.round(item.doc_coverage * 100) : Math.round(item.doc_coverage);
+        }
+      } else if (key === "mapped_tests") {
+        if (Array.isArray(item.mapped_tests)) val = item.mapped_tests.length;
+        else if (typeof item.mapped_tests === "number" && Number.isFinite(item.mapped_tests)) val = item.mapped_tests;
+      }
+
+      if (val === null || !Number.isFinite(val)) {
+        valuesById.set(item.id, { value: null, unavailable: true, width: 215, height: 68 });
+      } else {
+        rawValues.push({ id: item.id, value: val });
+      }
+    }
+
+    if (!rawValues.length) {
+      return { metric: key, label: meta.label, unit: meta.unit, min: null, max: null, available: false, valuesById };
+    }
+
+    let min = rawValues[0].value;
+    let max = rawValues[0].value;
+    for (const rv of rawValues) {
+      if (rv.value < min) min = rv.value;
+      if (rv.value > max) max = rv.value;
+    }
+
+    const span = max - min;
+    for (const rv of rawValues) {
+      const ratio = span > 0 ? Math.max(0, Math.min(1, (rv.value - min) / span)) : 0.5;
+      const width = Math.round(195 + ratio * (310 - 195));
+      const height = Math.round(62 + ratio * (112 - 62));
+      valuesById.set(rv.id, { value: rv.value, unavailable: false, width, height });
+    }
+
+    return { metric: key, label: meta.label, unit: meta.unit, min, max, available: true, valuesById };
+  }
+
+  function getActiveGraphSizeScale(commit) {
+    if (!commit) return computeNodeSizeScale([], state.graphSizeMetric, null, []);
+    if (state.zoomLevel === 0) {
+      const ctxs = getEffectiveContexts(commit).filter((c) => state.showStubs || (c.populated_files || 0) > 0);
+      return computeNodeSizeScale(ctxs, state.graphSizeMetric, commit, (commit.edges && commit.edges.context_deps) || []);
+    }
+    if (state.zoomLevel === 1) {
+      let mods = getVisibleModules(commit).filter((m) => state.showStubs || m.is_populated);
+      if (state.scope.context) mods = mods.filter((m) => normCtx(m.context) === normCtx(state.scope.context));
+      return computeNodeSizeScale(mods, state.graphSizeMetric, commit, (commit.edges && commit.edges.module_deps) || []);
+    }
+    if (state.zoomLevel === 2) {
+      let mods = getVisibleModules(commit).filter((m) => state.showStubs || m.is_populated);
+      if (state.scope.module) mods = mods.filter((m) => m.id === state.scope.module);
+      else if (state.scope.context) mods = mods.filter((m) => normCtx(m.context) === normCtx(state.scope.context));
+      const classes = [];
+      for (const m of mods) for (const cls of m.classes || []) classes.push(cls);
+      return computeNodeSizeScale(classes, state.graphSizeMetric, commit, (commit.edges && commit.edges.class_relations) || []);
+    }
+    let mods = getVisibleModules(commit).filter((m) => state.showStubs || m.is_populated);
+    if (state.scope.module) mods = mods.filter((m) => m.id === state.scope.module);
+    else if (state.scope.context) mods = mods.filter((m) => normCtx(m.context) === normCtx(state.scope.context));
+    const callables = [];
+    for (const m of mods) {
+      for (const cls of m.classes || []) {
+        if (state.scope.cls && cls.name !== state.scope.cls) continue;
+        for (const meth of cls.methods || []) callables.push(meth);
+      }
+      if (!state.scope.cls) for (const fn of m.functions || []) callables.push(fn);
+    }
+    return computeNodeSizeScale(callables, state.graphSizeMetric, commit, (commit.edges && commit.edges.call_edges) || []);
+  }
+
   function getCommitChurnState(commit) {
     let maxModChurn = 0;
     let maxCtxChurn = 0;
@@ -388,11 +562,13 @@
     targetIndex: bootBounds.initialCommitIndex,
     playing: false,
     playTimer: null,
+    playSpeed: 1,
 
     activeTab: "panel-graph",
 
     // Axis Z (Semantic Zoom)
     zoomLevel: 0, // 0: Contexts, 1: Modules, 2: Classes, 3: Call Graph
+    graphSizeMetric: "uniform",
     showStubs: true,
     includeGenerated: false,
     scope: { context: null, module: null, cls: null },
@@ -428,9 +604,18 @@
     dsmCyclesOnly: false,
     selectedDsmCellKey: null,
     treeFilter: "",
+    treeKindFilter: "all",
+    treeSort: "name",
     treeExpanded: new Set(),
+    attentionFilter: "all",
+    hotspotWindow: "commits:20",
+    hotspotCategoryFilter: "all",
+    hotspotHideFrozen: false,
     lineageFilter: "",
     lineageState: "all",
+    lineageSortCol: "last",
+    lineageSortDir: "desc",
+    lineageLimit: 100,
     searchActiveIdx: 0,
     diffCache: null,
     diffCacheKey: "",
@@ -1181,6 +1366,40 @@
     document.getElementById("btn-prev-commit").addEventListener("click", () => stepCommit(-1));
     document.getElementById("btn-next-commit").addEventListener("click", () => stepCommit(1));
     document.getElementById("btn-play-toggle").addEventListener("click", togglePlay);
+    const playSpeedSel = document.getElementById("play-speed-select");
+    if (playSpeedSel) {
+      playSpeedSel.addEventListener("change", () => {
+        const nextSpeed = Number(playSpeedSel.value);
+        state.playSpeed = Number.isFinite(nextSpeed) && nextSpeed > 0 ? nextSpeed : 1;
+        if (state.playing) {
+          clearInterval(state.playTimer);
+          state.playTimer = null;
+          state.playing = false;
+          togglePlay();
+        }
+      });
+    }
+    const returnLatestBtn = document.getElementById("btn-return-latest");
+    if (returnLatestBtn) {
+      returnLatestBtn.addEventListener("click", () => {
+        const indices = getActiveBranchIndices();
+        if (!indices.length) return;
+        stopPlayIfRunning();
+        const latestPos = indices.length - 1;
+        if (state.branchPos === latestPos) return;
+        stepCommit(latestPos - state.branchPos);
+      });
+    }
+    const sizeMetricSel = document.getElementById("graph-size-metric");
+    if (sizeMetricSel) {
+      sizeMetricSel.value = state.graphSizeMetric;
+      sizeMetricSel.addEventListener("change", () => {
+        state.graphSizeMetric = sizeMetricSel.value || "uniform";
+        renderUniversalLegend(document.getElementById("universal-legend-bar"), state.activeTab, getActiveCommit());
+        renderBlueprintGraph();
+        renderInspector();
+      });
+    }
     document.getElementById("mode-snapshot").addEventListener("click", () => setMode("snapshot"));
     document.getElementById("mode-diff").addEventListener("click", () => setMode("diff"));
 
@@ -1343,6 +1562,54 @@
       state.treeFilter = e.target.value.trim().toLowerCase();
       renderTree();
     });
+    document.querySelectorAll(".tree-kind-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.treeKindFilter = btn.dataset.kind || "all";
+        document.querySelectorAll(".tree-kind-btn").forEach((b) => {
+          b.setAttribute("aria-pressed", String(b === btn));
+        });
+        renderTree();
+      });
+    });
+    const treeSortSel = document.getElementById("tree-sort-select");
+    if (treeSortSel) {
+      treeSortSel.addEventListener("change", (e) => {
+        state.treeSort = e.target.value || "name";
+        renderTree();
+      });
+    }
+    const attentionSel = document.getElementById("attention-filter-select");
+    if (attentionSel) {
+      attentionSel.addEventListener("change", (e) => {
+        state.attentionFilter = e.target.value || "all";
+        if (state.activeTab === "panel-graph") renderBlueprintGraph();
+        else if (state.activeTab === "panel-treemap") renderTreemap();
+        else if (state.activeTab === "panel-tree") renderTree();
+      });
+    }
+    const hotspotWindowSel = document.getElementById("hotspot-window-select");
+    if (hotspotWindowSel) {
+      hotspotWindowSel.addEventListener("change", (e) => {
+        state.hotspotWindow = e.target.value || "commits:20";
+        renderHotspotScatter();
+      });
+    }
+    document.querySelectorAll(".hotspot-cat-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.hotspotCategoryFilter = btn.dataset.category || "all";
+        document.querySelectorAll(".hotspot-cat-btn").forEach((b) => {
+          b.setAttribute("aria-pressed", String(b === btn));
+        });
+        renderHotspotScatter();
+      });
+    });
+    const hideFrozenChk = document.getElementById("chk-hotspot-hide-frozen");
+    if (hideFrozenChk) {
+      hideFrozenChk.addEventListener("change", (e) => {
+        state.hotspotHideFrozen = e.target.checked;
+        renderHotspotScatter();
+      });
+    }
     document.getElementById("btn-tree-expand").addEventListener("click", () => {
       const c = getActiveCommit();
       if (!c) return;
@@ -1357,12 +1624,34 @@
 
     document.getElementById("lineage-filter").addEventListener("input", (e) => {
       state.lineageFilter = e.target.value.trim().toLowerCase();
+      state.lineageLimit = 100;
       renderLineageTable();
     });
     document.getElementById("lineage-state-filter").addEventListener("change", (e) => {
       state.lineageState = e.target.value;
+      state.lineageLimit = 100;
       renderLineageTable();
     });
+    document.querySelectorAll(".lineage-sort-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const col = btn.dataset.sort;
+        if (!col) return;
+        if (state.lineageSortCol === col) {
+          state.lineageSortDir = state.lineageSortDir === "asc" ? "desc" : "asc";
+        } else {
+          state.lineageSortCol = col;
+          state.lineageSortDir = col === "created" || col === "last" ? "desc" : "asc";
+        }
+        renderLineageTable();
+      });
+    });
+    const lineageMoreBtn = document.getElementById("btn-lineage-show-more");
+    if (lineageMoreBtn) {
+      lineageMoreBtn.addEventListener("click", () => {
+        state.lineageLimit += 100;
+        renderLineageTable();
+      });
+    }
 
     document.getElementById("btn-toggle-inspector").addEventListener("click", () => toggleInspector());
     document.getElementById("btn-close-inspector").addEventListener("click", () => toggleInspector(false));
@@ -1544,6 +1833,8 @@
     btn.setAttribute("aria-pressed", "true");
     btn.setAttribute("aria-label", "Pause commit evolution");
     if (state.branchPos >= indices.length - 1) state.branchPos = -1;
+    const speed = Number(state.playSpeed) > 0 ? Number(state.playSpeed) : 1;
+    const intervalMs = Math.max(200, Math.round(1200 / speed));
     state.playTimer = setInterval(() => {
       const curIndices = getActiveBranchIndices();
       if (state.branchPos >= curIndices.length - 1) {
@@ -1551,7 +1842,7 @@
         return;
       }
       stepCommit(1);
-    }, 1200);
+    }, intervalMs);
   }
 
   function setMode(mode) {
@@ -1821,73 +2112,69 @@
     labelEl.title = "Stubs are modules with zero extracted classes, functions, constants, or type aliases (e.g. package __init__.py files)";
   }
 
-  function renderUniversalLegend(container, viewKind, commit) {
-    if (!container) return;
-    clear(container);
-
+  function collectExportLegendEntries(viewKind, commit) {
     const lens = state.lens;
     const swatches = [];
-    let question = "";
-    let scaleNote = "";
+    let title = "";
+    let subtitle = "";
 
-    const addSwatch = (color, label, dashed) => {
-      swatches.push(el("span", { className: "legend-item" },
-        el("span", {
-          className: dashed ? "legend-swatch legend-swatch-dashed" : "legend-swatch",
-          style: dashed ? "" : `background:${color}`,
-        }),
-        label
-      ));
+    const add = (color, label, dashed) => {
+      swatches.push({ color, label, dashed: Boolean(dashed) });
     };
 
     if (viewKind === "panel-dsm") {
-      question = "DSM Matrix · Row imports Column · Out / In totals";
-      addSwatch("#dbeafe", "1 → max imports");
-      addSwatch("#1d4ed8", "Heavy coupling");
-      addSwatch("#22c55e", "New in diff");
-      addSwatch("#ffe4e6", "↻ Cycle edge");
-      addSwatch("#e2e8f0", "Self (diagonal)");
-      scaleNote = "Out / In totals shown on margins · Click cell to inspect";
+      title = "DSM Matrix · Which modules/contexts depend on which others?";
+      add("#dbeafe", "1 → max imports", false);
+      add("#1d4ed8", "Heavy coupling", false);
+      add("#22c55e", "New in diff", false);
+      add("#ffe4e6", "↻ Cycle edge", false);
+      add("#e2e8f0", "Self (diagonal)", false);
+      subtitle = "Row imports Column · Out / In totals shown on margins";
     } else if (lens === "diff") {
-      question = "Diff Lens · Color = Base A → Target B change";
-      addSwatch("#dcfce7", "Added (+)");
-      addSwatch("#fef3c7", "Modified (~)");
-      addSwatch("#ffe4e6", "Removed (-)");
-      addSwatch("#f8fafc", "Unchanged", true);
+      title = "Diff Lens · What changed between Base A and Target B?";
+      add("#dcfce7", "Added (+)", false);
+      add("#fef3c7", "Modified (~)", false);
+      add("#ffe4e6", "Removed (-)", false);
+      add("#f8fafc", "Unchanged", true);
+      subtitle = "Color = structural change status relative to Base A";
     } else if (lens === "hotspots") {
       const churnState = getCommitChurnState(commit);
-      question = "Hotspots Lens · Color = Churn × Max CC";
+      title = "Hotspots & Dormancy · Where do change frequency and complexity collide?";
       if (!churnState.available) {
-        scaleNote = "Hotspot scale unavailable (no churn data)";
+        add("#f8fafc", "Unavailable (no churn data)", true);
+        subtitle = "Hotspot scale unavailable (no churn data) · Rebuild index to populate history";
       } else {
         let maxHeat = 1;
         for (const m of getVisibleModules(commit)) {
           maxHeat = Math.max(maxHeat, (m.churn || 0) * (m.complexity_max || 1));
         }
-        addSwatch("#dbeafe", "Cool (0–25%)");
-        addSwatch("#fef3c7", "Warm (25–55%)");
-        addSwatch("#fed7aa", "Hot (55–80%)");
-        addSwatch("#ffe4e6", "Critical (80–100%)");
-        scaleNote = `0 → ${maxHeat} commits×CC`;
+        add("#dbeafe", "Cool (0–25%)", false);
+        add("#fef3c7", "Warm (25–55%)", false);
+        add("#fed7aa", "Hot (55–80%)", false);
+        add("#ffe4e6", "Critical (80–100%)", false);
+        subtitle = `Formula: Churn × Max CC · Scale: 0 → ${maxHeat} commits×CC`;
       }
     } else if (lens === "quality") {
-      question = "Quality Lens · Color = test & docstring health";
-      addSwatch("#dcfce7", "Tests + >=70% docs");
-      addSwatch("#fef3c7", "Partial tests or >=40% docs");
-      addSwatch("#ffe4e6", "Missing tests & low docs");
-      addSwatch("#f8fafc", "Stub / no symbols", true);
+      title = "Quality Lens · Which modules have test mappings and docstring coverage?";
+      add("#dcfce7", "Tests + >=70% docs", false);
+      add("#fef3c7", "Partial tests or >=40% docs", false);
+      add("#ffe4e6", "Missing tests & low docs", false);
+      add("#f8fafc", "Stub / no symbols", true);
+      subtitle = "Formula: mapped_tests count combined with docstring_coverage ratio";
     } else if (lens === "adr") {
-      question = `ADR / SPEC Lens · Highlight = linked to ${state.adrRef || "selected ref"}`;
-      addSwatch("#1e293b", `Linked to ${state.adrRef || "selected ref"}`);
-      addSwatch("#f8fafc", "Not linked", true);
+      title = `ADR / SPEC Lens · Which components trace to ${state.adrRef || "selected ref"}?`;
+      add("#1e293b", `Linked to ${state.adrRef || "selected ref"}`, false);
+      add("#f8fafc", "Not linked", true);
+      subtitle = "Match derived from explicit ADR/SPEC references in docstrings and metadata";
     } else {
-      question = "Architecture Lens · Color = architectural layer";
-      addSwatch("#fef3c7", "Core / Kernel");
-      addSwatch("#f3e8ff", "Contracts");
-      addSwatch("#ccfbf1", "Infra / Adapters");
-      addSwatch("#e0f2fe", "Services / Layers");
-      addSwatch("#dcfce7", "Domain / Tests");
-      addSwatch("#f8fafc", "Stub", true);
+      title = "Architecture Lens · How are responsibilities grouped by architectural layer?";
+      add("#fef3c7", "Core / Kernel", false);
+      add("#f3e8ff", "Contracts", false);
+      add("#ccfbf1", "Infra / Adapters", false);
+      add("#e0f2fe", "Services / Layers", false);
+      add("#dcfce7", "Domain / Tests", false);
+      add("#f8fafc", "Stub", true);
+      subtitle = "Color = declared architectural zone/layer";
     }
 
     if (viewKind === "panel-treemap") {
@@ -1900,21 +2187,50 @@
       const lensNames = {
         architecture: "Architecture layer",
         diff: "Diff change",
-        hotspots: "Churn × Max CC",
+        hotspots: "Hotspots & Dormancy",
         quality: "Test & doc health",
         adr: `ADR link (${state.adrRef || "ref"})`,
       };
-      question = `Treemap · Area = ${metricNames[state.treemapMetric] || state.treemapMetric} · Color = ${lensNames[lens] || lens}`;
+      title = `Treemap · Area = ${metricNames[state.treemapMetric] || state.treemapMetric} · Color = ${lensNames[lens] || lens}`;
     } else if (viewKind === "panel-graph") {
-      scaleNote = scaleNote || "Solid arrow = dependency · Dashed = stub/raise";
+      const sizeScale = getActiveGraphSizeScale(commit);
+      let sizeNote = "";
+      if (sizeScale.metric === "uniform") {
+        sizeNote = "Size = Uniform";
+      } else if (!sizeScale.available) {
+        sizeNote = `Size = ${sizeScale.label} (unavailable for this level)`;
+        add("#f8fafc", `${sizeScale.label} unavailable`, true);
+      } else {
+        sizeNote = `Size = ${sizeScale.label} (${sizeScale.min} -> ${sizeScale.max} ${sizeScale.unit})`;
+        add("#f8fafc", "Metric unavailable (dashed)", true);
+      }
+      subtitle = subtitle ? `${subtitle} · ${sizeNote}` : `${sizeNote} · Solid arrow = dependency`;
     }
 
-    container.appendChild(el("span", { className: "legend-question", text: question }));
+    return { title, subtitle, swatches };
+  }
+
+  function renderUniversalLegend(container, viewKind, commit) {
+    if (!container) return;
+    clear(container);
+
+    const legend = collectExportLegendEntries(viewKind, commit);
+    const swatches = legend.swatches.map((sw) =>
+      el("span", { className: "legend-item" },
+        el("span", {
+          className: sw.dashed ? "legend-swatch legend-swatch-dashed" : "legend-swatch",
+          style: sw.dashed ? "" : `background:${sw.color}`,
+        }),
+        sw.label
+      )
+    );
+
+    container.appendChild(el("span", { className: "legend-question", text: legend.title }));
     if (swatches.length) {
       container.appendChild(el("div", { className: "legend-swatches" }, swatches));
     }
-    if (scaleNote) {
-      container.appendChild(el("span", { className: "legend-scale-note", text: scaleNote }));
+    if (legend.subtitle) {
+      container.appendChild(el("span", { className: "legend-scale-note", text: legend.subtitle }));
     }
   }
 
@@ -2394,7 +2710,10 @@
     const indices = getActiveBranchIndices();
     const diff = computeDiff(getBaseCommit(), c);
     document.getElementById("btn-prev-commit").disabled = state.branchPos <= 0;
-    document.getElementById("btn-next-commit").disabled = state.branchPos >= Math.max(0, indices.length - 1);
+    const atLatest = state.branchPos >= Math.max(0, indices.length - 1);
+    document.getElementById("btn-next-commit").disabled = atLatest;
+    const latestBtn = document.getElementById("btn-return-latest");
+    if (latestBtn) latestBtn.disabled = atLatest;
     if (!c) {
       document.getElementById("commit-index-badge").textContent = "Commit 0 of 0";
       document.getElementById("commit-ts").textContent = "";
@@ -2737,22 +3056,75 @@
       elements.push({ group: "nodes", data: { id, label: label.toUpperCase(), isGroup: true } });
     };
 
+    const modDeps = (commit.edges && commit.edges.module_deps) || [];
+    const depsCountMap = computeModuleDependentsMap(commit);
+    const activeRules = getActiveHotspotRules();
+    const attFilter = state.attentionFilter || "all";
+
     const addNode = (id, parent, label, width, height, style, entity, extra) => {
       nodeIds.add(id);
+      let finalLabel = label;
+      let attDimmed = false;
+      if (entity && entity.kind === "module" && entity.data && attFilter !== "all") {
+        const cls = classifyModuleHotspotDormancy(
+          entity.data,
+          commit,
+          depsCountMap.get(entity.data.id) || 0,
+          activeRules
+        );
+        if (cls.badge) finalLabel = `${cls.badge} ${finalLabel}`;
+        if (!moduleMatchesAttentionFilter(cls, attFilter)) attDimmed = true;
+      } else if (entity && entity.kind === "module" && entity.data && state.lens === "hotspots") {
+        const cls = classifyModuleHotspotDormancy(
+          entity.data,
+          commit,
+          depsCountMap.get(entity.data.id) || 0,
+          activeRules
+        );
+        if (cls.badge) finalLabel = `${cls.badge} ${finalLabel}`;
+      }
+      const activeSizeScale = getActiveGraphSizeScale(commit);
+      const sizeEntry = activeSizeScale.metric !== "uniform" ? activeSizeScale.valuesById.get(id) : null;
+      let nodeW = width;
+      let nodeH = height;
+      let nodeBorderStyle = style.style || "solid";
+      let nodeStroke = style.stroke;
+      let sizeUnavailable = false;
+      let nodeClasses = "";
+      if (sizeEntry) {
+        nodeW = sizeEntry.width;
+        nodeH = sizeEntry.height;
+        if (sizeEntry.unavailable) {
+          sizeUnavailable = true;
+          nodeBorderStyle = "dashed";
+          nodeStroke = "#94a3b8";
+          nodeClasses = "metric-unavailable";
+          finalLabel = `${finalLabel}\n${activeSizeScale.label}: N/A`;
+        } else if (sizeEntry.value !== null) {
+          finalLabel = `${finalLabel}\n${activeSizeScale.label}: ${sizeEntry.value}${activeSizeScale.unit ? " " + activeSizeScale.unit : ""}`;
+        }
+      }
       elements.push({
         group: "nodes",
+        classes: nodeClasses,
         data: Object.assign({
           id,
           parent: parent || undefined,
-          label,
-          origLabel: label,
-          w: width,
-          h: height,
+          label: finalLabel,
+          origLabel: finalLabel,
+          w: nodeW,
+          h: nodeH,
           fill: style.fill,
-          stroke: style.stroke,
+          stroke: nodeStroke,
           textColor: style.text,
-          borderStyle: style.style || "solid",
+          borderStyle: nodeBorderStyle,
+          sizeMetric: activeSizeScale.metric,
+          sizeLabel: activeSizeScale.label,
+          sizeUnit: activeSizeScale.unit,
+          sizeValue: sizeEntry ? sizeEntry.value : null,
+          sizeUnavailable,
           entity,
+          attentionDimmed: attDimmed,
         }, extra || {}),
       });
     };
@@ -3125,10 +3497,24 @@
           },
         },
         {
+          selector: ".metric-unavailable",
+          style: {
+            "border-style": "dashed",
+            "border-color": "#94a3b8",
+            "border-width": 2,
+          },
+        },
+        {
           selector: ".is-selected",
           style: {
             "border-color": "#0f172a",
             "border-width": 3.5,
+          },
+        },
+        {
+          selector: "node[?attentionDimmed]",
+          style: {
+            opacity: 0.24,
           },
         },
         {
@@ -4039,10 +4425,25 @@
       .text((d) => trunc(d.data.headerText || d.data.label, Math.floor((d.x1 - d.x0 - 12) / 6.0)));
 
     // Render leaf tiles and collect undersized tiles for pill fallback list.
+    const attFilter = state.attentionFilter || "all";
+    const tmDepsCount = computeModuleDependentsMap(commit);
+    const tmRules = getActiveHotspotRules();
     const smallTiles = [];
     const leaves = root.leaves();
     const cells = gRoot.selectAll("g.tm-cell").data(leaves).join("g")
-      .attr("class", "svg-node tm-cell")
+      .attr("class", (d) => {
+        let cls = "svg-node tm-cell";
+        if (attFilter !== "all" && d.data.entity && d.data.entity.kind === "module" && d.data.entity.data) {
+          const info = classifyModuleHotspotDormancy(
+            d.data.entity.data,
+            commit,
+            tmDepsCount.get(d.data.entity.data.id) || 0,
+            tmRules
+          );
+          if (!moduleMatchesAttentionFilter(info, attFilter)) cls += " is-dimmed-attention";
+        }
+        return cls;
+      })
       .attr("data-entity-id", (d) => d.data.entity.id)
       .attr("transform", (d) => `translate(${d.x0},${d.y0})`)
       .on("click", (ev, d) => {
@@ -4660,6 +5061,305 @@
     });
   }
 
+  // ── Pure Wave 18a Helpers: Highlighting & Operational Dormancy ──────────────
+  function appendHighlightedText(parent, text, query) {
+    const raw = String(text == null ? "" : text);
+    const q = String(query || "").trim();
+    if (!q) {
+      parent.appendChild(document.createTextNode(raw));
+      return;
+    }
+
+    const lowerRaw = raw.toLowerCase();
+    const lowerQ = q.toLowerCase();
+    let cursor = 0;
+
+    while (cursor < raw.length) {
+      const idx = lowerRaw.indexOf(lowerQ, cursor);
+      if (idx === -1) {
+        parent.appendChild(document.createTextNode(raw.slice(cursor)));
+        break;
+      }
+      if (idx > cursor) {
+        parent.appendChild(document.createTextNode(raw.slice(cursor, idx)));
+      }
+      const mark = document.createElement("mark");
+      mark.className = "tree-match";
+      mark.textContent = raw.slice(idx, idx + q.length);
+      parent.appendChild(mark);
+      cursor = idx + q.length;
+    }
+  }
+
+  function classifyModuleHotspotDormancy(mod, commit, dependentsCount, rules) {
+    const m = mod || {};
+    const c = commit || {};
+    const cfg = Object.assign({
+      windowMode: "commits",
+      windowValue: 20,
+      minAgeCommits: 5,
+      hotspotMinRecentChurn: 3,
+      highCC: 10,
+      highLoc: 200,
+      goodDocCov: 0.5,
+    }, rules || {});
+
+    const deps = Number(dependentsCount || 0);
+    const cc = Number(m.complexity_max || 0);
+    const loc = Number(m.loc || 0);
+    const docCov = Number(m.docstring_coverage || 0);
+    const commitIdx = typeof c.index === "number" ? c.index : null;
+    const commitTs = typeof c.ts === "number" ? c.ts : null;
+
+    const predicates = [];
+    let caveat = "";
+    let hasRecency = false;
+    let recentChurn = 0;
+    let usedFallback = false;
+
+    // Resolve recent churn deterministically from touch_indices / touch_timestamps.
+    if (cfg.windowMode === "days" && Array.isArray(m.touch_timestamps) && commitTs !== null) {
+      hasRecency = true;
+      const cutoff = commitTs - cfg.windowValue * 86400;
+      const seen = new Set();
+      for (const ts of m.touch_timestamps) {
+        if (typeof ts === "number" && ts >= cutoff && ts <= commitTs) seen.add(ts);
+      }
+      recentChurn = seen.size;
+      predicates.push(`recentChurn(${cfg.windowValue}d)=${recentChurn}`);
+    } else if (Array.isArray(m.touch_indices) && commitIdx !== null) {
+      hasRecency = true;
+      const cutoff = commitIdx - cfg.windowValue + 1;
+      const seen = new Set();
+      for (const ti of m.touch_indices) {
+        if (typeof ti === "number" && ti >= cutoff && ti <= commitIdx) seen.add(ti);
+      }
+      recentChurn = seen.size;
+      predicates.push(`recentChurn(${cfg.windowValue}c)=${recentChurn}`);
+    } else if (
+      cfg.windowMode === "commits" &&
+      cfg.windowValue === 20 &&
+      typeof m.recent_churn_20 === "number"
+    ) {
+      hasRecency = true;
+      recentChurn = m.recent_churn_20;
+      predicates.push(`recentChurn(20c)=${recentChurn}`);
+    } else {
+      usedFallback = true;
+      recentChurn = typeof m.churn === "number" ? m.churn : 0;
+      caveat = "All-time churn fallback (rebuild for recency)";
+      predicates.push(`allTimeChurn=${recentChurn}`);
+    }
+
+    const ageCommits = typeof m.age_commits === "number" ? m.age_commits : null;
+    const lastTouchIdx = typeof m.last_touch_index === "number" ? m.last_touch_index : null;
+    const commitsSinceTouch = lastTouchIdx !== null && commitIdx !== null
+      ? Math.max(0, commitIdx - lastTouchIdx)
+      : (typeof m.commits_since_last_touch === "number" ? m.commits_since_last_touch : null);
+
+    if (ageCommits !== null) predicates.push(`age=${ageCommits}c`);
+    if (commitsSinceTouch !== null) predicates.push(`idle=${commitsSinceTouch}c`);
+    predicates.push(`CC=${cc}`);
+    predicates.push(`LOC=${loc}`);
+    predicates.push(`deps=${deps}`);
+
+    // 1. Explicitly declared frozen code takes highest precedence.
+    if (m.declared_frozen === true) {
+      return {
+        category: "declared_frozen",
+        label: "Declared Frozen",
+        badge: "[FROZEN]",
+        predicates: ["declared_frozen=true"].concat(predicates),
+        caveat: caveat || "Explicitly marked frozen in repository metadata.",
+        recentChurn,
+        ageCommits,
+        commitsSinceTouch,
+        dependentsCount: deps,
+      };
+    }
+
+    // 2. Hotspot candidate: high recent churn paired with high CC or LOC.
+    const isHighComplexityOrSize = cc >= cfg.highCC || loc >= cfg.highLoc;
+    if (recentChurn >= cfg.hotspotMinRecentChurn && isHighComplexityOrSize) {
+      return {
+        category: "hotspot_candidate",
+        label: "Hotspot",
+        badge: "[HOT]",
+        predicates: [`churn>=${cfg.hotspotMinRecentChurn}`, `CC>=${cfg.highCC} or LOC>=${cfg.highLoc}`].concat(predicates),
+        caveat,
+        recentChurn,
+        ageCommits,
+        commitsSinceTouch,
+        dependentsCount: deps,
+      };
+    }
+
+    // Refuse dormancy classification when recency metadata is missing.
+    const hasDormancyBasis = lastTouchIdx !== null || ageCommits !== null;
+    if (usedFallback && !hasDormancyBasis) {
+      return {
+        category: "active_normal",
+        label: "Active",
+        badge: "",
+        predicates,
+        caveat,
+        recentChurn,
+        ageCommits,
+        commitsSinceTouch,
+        dependentsCount: deps,
+      };
+    }
+
+    // New-module guard: modules younger than minAgeCommits are never dormant.
+    if (ageCommits !== null && ageCommits < cfg.minAgeCommits) {
+      return {
+        category: "active_normal",
+        label: "Active",
+        badge: "",
+        predicates: [`newModule(age<${cfg.minAgeCommits})`].concat(predicates),
+        caveat,
+        recentChurn,
+        ageCommits,
+        commitsSinceTouch,
+        dependentsCount: deps,
+      };
+    }
+
+    const isDormantWindow = hasRecency
+      ? (cfg.windowMode === "days"
+        ? recentChurn === 0
+        : (commitsSinceTouch !== null ? commitsSinceTouch >= cfg.windowValue : recentChurn === 0))
+      : false;
+
+    if (isDormantWindow) {
+      // 3. Risk dormancy: mature, untouched, high CC/LOC.
+      if (isHighComplexityOrSize) {
+        return {
+          category: "risk_dormancy_candidate",
+          label: "Risk Dormancy",
+          badge: "[RISK-DORM]",
+          predicates: ["mature", "untouched", `CC>=${cfg.highCC} or LOC>=${cfg.highLoc}`].concat(predicates),
+          caveat,
+          recentChurn,
+          ageCommits,
+          commitsSinceTouch,
+          dependentsCount: deps,
+        };
+      }
+
+      // 4. Structural orphan: mature, untouched, zero resolved static dependents.
+      if (deps === 0) {
+        return {
+          category: "structural_orphan_candidate",
+          label: "Structural Orphan",
+          badge: "[ORPHAN]",
+          predicates: ["mature", "untouched", "dependents=0"].concat(predicates),
+          caveat: "No resolved static dependents; does not prove dead code (dynamic, CLI, or external entry points may exist).",
+          recentChurn,
+          ageCommits,
+          commitsSinceTouch,
+          dependentsCount: deps,
+        };
+      }
+
+      // 5. Stable foundation: mature, untouched, depended upon, low CC, good docs.
+      if (deps > 0 && cc < cfg.highCC && docCov >= cfg.goodDocCov) {
+        return {
+          category: "stable_foundation_candidate",
+          label: "Stable Foundation",
+          badge: "[STABLE]",
+          predicates: ["mature", "untouched", "dependents>0", `doc>=${Math.round(cfg.goodDocCov * 100)}%`].concat(predicates),
+          caveat,
+          recentChurn,
+          ageCommits,
+          commitsSinceTouch,
+          dependentsCount: deps,
+        };
+      }
+
+      // 6. Other mature untouched modules.
+      return {
+        category: "dormant_other",
+        label: "Dormant (Other)",
+        badge: "[DORMANT]",
+        predicates: ["mature", "untouched"].concat(predicates),
+        caveat,
+        recentChurn,
+        ageCommits,
+        commitsSinceTouch,
+        dependentsCount: deps,
+      };
+    }
+
+    return {
+      category: "active_normal",
+      label: "Active",
+      badge: "",
+      predicates,
+      caveat,
+      recentChurn,
+      ageCommits,
+      commitsSinceTouch,
+      dependentsCount: deps,
+    };
+  }
+
+  function getActiveHotspotRules() {
+    const raw = String(state.hotspotWindow || "commits:20");
+    const parts = raw.split(":");
+    const windowMode = parts[0] === "days" ? "days" : "commits";
+    const windowValue = Math.max(1, Number(parts[1]) || 20);
+    return {
+      windowMode,
+      windowValue,
+      minAgeCommits: 5,
+      hotspotMinRecentChurn: 3,
+      highCC: 10,
+      highLoc: 200,
+      goodDocCov: 0.5,
+    };
+  }
+
+  function computeModuleDependentsMap(commit) {
+    const map = new Map();
+    if (!commit || !commit.edges) return map;
+    for (const e of commit.edges.module_deps || []) {
+      const s = e.source || e[0];
+      const t = e.target || e[1];
+      if (!s || !t || s === t) continue;
+      map.set(t, (map.get(t) || 0) + 1);
+    }
+    return map;
+  }
+
+  function moduleMatchesAttentionFilter(classification, filterValue) {
+    if (!filterValue || filterValue === "all") return true;
+    const cat = classification && classification.category;
+    if (filterValue === "hotspots") return cat === "hotspot_candidate";
+    if (filterValue === "dormant") {
+      return (
+        cat === "risk_dormancy_candidate" ||
+        cat === "stable_foundation_candidate" ||
+        cat === "structural_orphan_candidate" ||
+        cat === "dormant_other"
+      );
+    }
+    if (filterValue === "risk_dormancy") return cat === "risk_dormancy_candidate";
+    if (filterValue === "orphans") return cat === "structural_orphan_candidate";
+    if (filterValue === "hide_frozen") return cat !== "declared_frozen";
+    return true;
+  }
+
+  function hotspotCategoryStyle(category) {
+    if (category === "hotspot_candidate") return { fill: "#fee2e2", stroke: "#dc2626", pill: "pill-rose" };
+    if (category === "risk_dormancy_candidate") return { fill: "#fef3c7", stroke: "#d97706", pill: "pill-amber" };
+    if (category === "stable_foundation_candidate") return { fill: "#dcfce7", stroke: "#16a34a", pill: "pill-green" };
+    if (category === "structural_orphan_candidate") return { fill: "#f3e8ff", stroke: "#9333ea", pill: "pill-purple" };
+    if (category === "declared_frozen") return { fill: "#e2e8f0", stroke: "#475569", pill: "pill-slate" };
+    if (category === "dormant_other") return { fill: "#f1f5f9", stroke: "#64748b", pill: "pill-slate" };
+    return { fill: "#dbeafe", stroke: "#2563eb", pill: "pill-blue" };
+  }
+
   // ── Tab 4: Forest-to-Leaf Tree (accessible HTML/DOM) ────────────────────────
   function renderTree() {
     const container = document.getElementById("tree-container");
@@ -4668,55 +5368,125 @@
     if (!commit) return;
     const diff = computeDiff(getBaseCommit(), commit);
     const q = state.treeFilter;
-    let count = 0;
+    const kindFilter = state.treeKindFilter || "all";
+    const sortBy = state.treeSort || "name";
+    const attFilter = state.attentionFilter || "all";
+    const churnState = getCommitChurnState(commit);
+    const depsCountMap = computeModuleDependentsMap(commit);
+    const activeRules = getActiveHotspotRules();
+    const isFiltered = Boolean(q) || kindFilter !== "all";
+    let visibleNodes = 0;
+    let directMatches = 0;
 
-    const match = (s) => !q || String(s || "").toLowerCase().includes(q);
+    const textHit = (s) => !q || String(s || "").toLowerCase().includes(q);
+    const kindHit = (k) => kindFilter === "all" || kindFilter === k;
+
+    const sortItems = (arr, metricsFn) => {
+      return arr.slice().sort((a, b) => {
+        const ma = metricsFn(a);
+        const mb = metricsFn(b);
+        if (sortBy === "loc") return mb.loc - ma.loc || ma.name.localeCompare(mb.name);
+        if (sortBy === "cc") return mb.cc - ma.cc || ma.name.localeCompare(mb.name);
+        if (sortBy === "churn") return mb.churn - ma.churn || ma.name.localeCompare(mb.name);
+        return ma.name.localeCompare(mb.name);
+      });
+    };
+
     const rootUl = el("ul", { className: "tree-root", role: "tree" });
 
-    const visibleContexts = getEffectiveContexts(commit);
+    const visibleContexts = sortItems(getEffectiveContexts(commit), (c) => ({
+      name: String(c.name || c.id || ""),
+      loc: Number(c.loc || 0),
+      cc: Number(c.complexity_sum || 0),
+      churn: Number(c.churn || 0),
+    }));
     const visibleMods = getVisibleModules(commit);
+
     for (const ctx of visibleContexts) {
-      const ctxMods = visibleMods.filter((m) => normCtx(m.context) === normCtx(ctx.id));
+      const ctxMods = sortItems(
+        visibleMods.filter((m) => normCtx(m.context) === normCtx(ctx.id)),
+        (m) => ({
+          name: String(m.short_name || m.module_name || m.id || ""),
+          loc: Number(m.loc || 0),
+          cc: Number(m.complexity_max || 0),
+          churn: Number(m.churn || 0),
+        })
+      );
       const ctxKey = `ctx:${ctx.id}`;
-      const ctxHit = match(ctx.id) || match(ctx.name);
+      const ctxDirectHit = isFiltered && kindHit("context") && (textHit(ctx.id) || textHit(ctx.name));
       const childLis = [];
 
       for (const mod of ctxMods) {
         const modKey = `mod:${mod.id}`;
-        const modHit = ctxHit || match(mod.module_name) || match(mod.repo_path);
+        const modDirectHit = isFiltered && kindHit("module") && (textHit(mod.module_name) || textHit(mod.short_name) || textHit(mod.repo_path));
+        const modTextAllowChildren = !q || textHit(ctx.id) || textHit(ctx.name) || textHit(mod.module_name) || textHit(mod.repo_path);
         const symLis = [];
 
-        for (const cls of mod.classes || []) {
-          const clsHit = modHit || match(cls.name);
+        const sortedClasses = sortItems(mod.classes || [], (c) => ({
+          name: String(c.name || ""),
+          loc: Number(c.loc || 0),
+          cc: Number(c.complexity || c.complexity_max || 0),
+          churn: 0,
+        }));
+        for (const cls of sortedClasses) {
+          const clsDirectHit = isFiltered && kindHit("class") && (textHit(cls.name) || modTextAllowChildren);
+          const clsTextAllowMethods = !q || modTextAllowChildren || textHit(cls.name);
           const methLis = [];
-          for (const meth of cls.methods || []) {
-            if (!clsHit && !match(meth.name)) continue;
-            count += 1;
-            methLis.push(buildTreeLeaf(`${meth.name}()`, "method", meth.id, mod.id, ctx.id, meth, [
-              el("span", { className: "pill pill-blue", text: `CC ${meth.complexity || 1}` }),
-            ]));
+          const sortedMethods = sortItems(cls.methods || [], (m) => ({
+            name: String(m.name || ""),
+            loc: Number(m.loc || 0),
+            cc: Number(m.complexity || 1),
+            churn: 0,
+          }));
+          for (const meth of sortedMethods) {
+            const methDirect = kindHit("method") && (q ? (textHit(meth.name) || clsTextAllowMethods) : true);
+            if (!isFiltered || methDirect) {
+              visibleNodes += 1;
+              if (isFiltered && methDirect) directMatches += 1;
+              methLis.push(buildTreeLeaf(`${meth.name}()`, "method", meth.id, mod.id, ctx.id, meth, [
+                el("span", { className: "pill pill-blue", text: `CC ${meth.complexity || 1}` }),
+              ], q));
+            }
           }
-          if (clsHit || methLis.length) {
-            count += 1;
+          const showCls = !isFiltered || clsDirectHit || methLis.length > 0;
+          if (showCls) {
+            visibleNodes += 1;
+            if (isFiltered && clsDirectHit) directMatches += 1;
             const clsKey = `cls:${cls.id}`;
-            const exp = Boolean(q) || state.treeExpanded.has(clsKey);
+            const exp = isFiltered || state.treeExpanded.has(clsKey);
             symLis.push(buildTreeBranch(cls.name, "class", cls.id, mod.id, ctx.id, cls, clsKey, exp, methLis, [
               el("span", { className: "pill pill-purple", text: `${(cls.fields || []).length}f/${(cls.methods || []).length}m` }),
-            ]));
+            ], q));
           }
         }
-        for (const fn of mod.functions || []) {
-          if (!modHit && !match(fn.name)) continue;
-          count += 1;
-          symLis.push(buildTreeLeaf(`${fn.name}()`, "function", fn.id, mod.id, ctx.id, fn, [
-            el("span", { className: "pill pill-teal", text: `CC ${fn.complexity || 1}` }),
-          ]));
+
+        const sortedFns = sortItems(mod.functions || [], (f) => ({
+          name: String(f.name || ""),
+          loc: Number(f.loc || 0),
+          cc: Number(f.complexity || 1),
+          churn: 0,
+        }));
+        for (const fn of sortedFns) {
+          const fnDirect = kindHit("function") && (q ? (textHit(fn.name) || modTextAllowChildren) : true);
+          if (!isFiltered || fnDirect) {
+            visibleNodes += 1;
+            if (isFiltered && fnDirect) directMatches += 1;
+            symLis.push(buildTreeLeaf(`${fn.name}()`, "function", fn.id, mod.id, ctx.id, fn, [
+              el("span", { className: "pill pill-teal", text: `CC ${fn.complexity || 1}` }),
+            ], q));
+          }
         }
 
-        if (modHit || symLis.length) {
-          count += 1;
+        if (!isFiltered || modDirectHit || symLis.length > 0) {
+          visibleNodes += 1;
+          if (isFiltered && modDirectHit) directMatches += 1;
           const st = diff.moduleStatus.get(mod.id);
           const badges = [];
+          const hdCls = classifyModuleHotspotDormancy(mod, commit, depsCountMap.get(mod.id) || 0, activeRules);
+          const dimmed = attFilter !== "all" && !moduleMatchesAttentionFilter(hdCls, attFilter);
+          if (hdCls.badge && (attFilter !== "all" || state.lens === "hotspots")) {
+            badges.push(el("span", { className: `attention-badge pill ${hotspotCategoryStyle(hdCls.category).pill}`, text: hdCls.badge }));
+          }
           if (st === "added") badges.push(el("span", { className: "pill pill-green", text: "+" }));
           else if (st === "modified") badges.push(el("span", { className: "pill pill-amber", text: "~" }));
           if (state.includeGenerated && isModuleGenerated(mod)) {
@@ -4725,27 +5495,35 @@
           badges.push(el("span", { className: "pill pill-slate", text: `${mod.loc || 0} LOC` }));
           const ccInfo = formatModuleCC(mod);
           badges.push(el("span", { className: "pill pill-blue", title: ccInfo.sumText, text: ccInfo.maxText }));
+          if (churnState.available && typeof mod.churn === "number") {
+            badges.push(el("span", { className: "pill pill-amber", title: `Reachable churn: ${mod.churn}`, text: `${mod.churn} ch` }));
+          }
           badges.push(el("span", { className: "pill pill-slate", text: `${Math.round((mod.docstring_coverage || 0) * 100)}% doc` }));
           if ((mod.mapped_tests || []).length) {
             badges.push(el("span", { className: "pill pill-green", text: `${mod.mapped_tests.length} tst` }));
           }
-          const exp = Boolean(q) || state.treeExpanded.has(modKey);
-          childLis.push(buildTreeBranch(mod.short_name || mod.module_name, "module", mod.id, mod.id, ctx.id, mod, modKey, exp, symLis, badges));
+          const exp = isFiltered || state.treeExpanded.has(modKey);
+          childLis.push(buildTreeBranch(mod.short_name || mod.module_name, "module", mod.id, mod.id, ctx.id, mod, modKey, exp, symLis, badges, q, dimmed));
         }
       }
 
-      if (ctxHit || childLis.length) {
-        count += 1;
-        const exp = Boolean(q) || state.treeExpanded.has(ctxKey) || (commit.contexts || []).length <= 6;
+      if (!isFiltered || ctxDirectHit || childLis.length > 0) {
+        visibleNodes += 1;
+        if (isFiltered && ctxDirectHit) directMatches += 1;
+        const exp = isFiltered || state.treeExpanded.has(ctxKey) || (commit.contexts || []).length <= 6;
         rootUl.appendChild(buildTreeBranch(ctx.name || ctx.id, "context", ctx.id, null, ctx.id, ctx, ctxKey, exp, childLis, [
           el("span", { className: "pill pill-amber", text: `${ctx.populated_files || 0}/${ctx.files || 0} files` }),
           el("span", { className: "pill pill-slate", text: `${ctx.loc || 0} LOC` }),
-        ]));
+        ], q));
       }
     }
 
     container.appendChild(rootUl);
-    document.getElementById("tree-count").textContent = `${count} visible nodes`;
+    const treeCountEl = document.getElementById("tree-count");
+    treeCountEl.textContent = isFiltered
+      ? `${directMatches} matches · ${visibleNodes} visible (incl. ancestors)`
+      : `${visibleNodes} nodes`;
+    treeCountEl.title = `${visibleNodes} visible nodes`;
   }
 
   const TREE_BADGE_TITLES = {
@@ -4756,7 +5534,7 @@
     MTH: "Method",
   };
 
-  function buildTreeBranch(label, kind, id, modId, ctxId, data, key, expanded, children, badges) {
+  function buildTreeBranch(label, kind, id, modId, ctxId, data, key, expanded, children, badges, query, dimmed) {
     const isSel = state.selected && state.selected.id === id;
     const badgeCode = kind.slice(0, 3).toUpperCase();
     const toggleBtn = el("button", {
@@ -4771,23 +5549,27 @@
         renderTree();
       },
     });
+    const nameSpan = el("span", { className: "tree-name" });
+    appendHighlightedText(nameSpan, label, query);
     const row = el("div", {
-      className: `tree-row${isSel ? " is-selected" : ""}`,
+      className: `tree-row${isSel ? " is-selected" : ""}${dimmed ? " is-dimmed-attention" : ""}`,
       onClick: () => selectEntity({ kind, id, name: label, module: modId, context: ctxId, data }),
-    }, toggleBtn, el("span", { className: "pill pill-slate", title: TREE_BADGE_TITLES[badgeCode] || kind, text: badgeCode }), el("span", { className: "tree-name", text: label }), el("span", { className: "tree-badges" }, badges));
+    }, toggleBtn, el("span", { className: "pill pill-slate", title: TREE_BADGE_TITLES[badgeCode] || kind, text: badgeCode }), nameSpan, el("span", { className: "tree-badges" }, badges));
     const li = el("li", { role: "treeitem", "aria-expanded": String(expanded) }, row);
     if (expanded && children.length) li.appendChild(el("ul", { className: "tree-children", role: "group" }, children));
     return li;
   }
 
-  function buildTreeLeaf(label, kind, id, modId, ctxId, data, badges) {
+  function buildTreeLeaf(label, kind, id, modId, ctxId, data, badges, query) {
     const isSel = state.selected && state.selected.id === id;
     const badgeCode = kind === "method" ? "MTH" : (kind === "function" ? "FN" : kind.slice(0, 3).toUpperCase());
+    const nameSpan = el("span", { className: "tree-name" });
+    appendHighlightedText(nameSpan, label, query);
     return el("li", { role: "treeitem" },
       el("div", {
         className: `tree-row${isSel ? " is-selected" : ""}`,
         onClick: () => selectEntity({ kind, id, name: label, module: modId, context: ctxId, data }),
-      }, el("span", { className: "tree-toggle", text: "•" }), el("span", { className: "pill pill-slate", title: TREE_BADGE_TITLES[badgeCode] || kind, text: badgeCode }), el("span", { className: "tree-name", text: label }), el("span", { className: "tree-badges" }, badges))
+      }, el("span", { className: "tree-toggle", text: "•" }), el("span", { className: "pill pill-slate", title: TREE_BADGE_TITLES[badgeCode] || kind, text: badgeCode }), nameSpan, el("span", { className: "tree-badges" }, badges))
     );
   }
 
@@ -4804,9 +5586,9 @@
     const activeIndices = getActiveBranchIndices();
     const branchCommits = activeIndices.map((idx) => commits[idx]).filter(Boolean);
     if (!branchCommits.length || !d3Lib) return;
-    const W = 560;
-    const H = 250;
-    const m = { top: 20, right: 48, bottom: 32, left: 44 };
+    const W = 600;
+    const H = 265;
+    const m = { top: 30, right: 54, bottom: 38, left: 50 };
     const pw = W - m.left - m.right;
     const ph = H - m.top - m.bottom;
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
@@ -4816,9 +5598,27 @@
     const yLoc = d3Lib.scaleLinear().domain([0, Math.max(1, d3Lib.max(branchCommits, (c) => (c.metrics && c.metrics.total_loc) || 0) || 1)]).nice().range([ph, 0]);
     const yTst = d3Lib.scaleLinear().domain([0, Math.max(1, d3Lib.max(branchCommits, (c) => (c.metrics && c.metrics.total_tests) || 0) || 1)]).nice().range([ph, 0]);
 
+    const jumpToCommit = (c) => {
+      const pos = activeIndices.indexOf(c.index);
+      if (pos >= 0) {
+        state.branchPos = pos;
+        state.commitIndex = c.index;
+        const slider = document.getElementById("time-slider");
+        slider.value = String(pos);
+        syncSliderProgress(slider);
+        state.diffCache = null;
+        renderAll();
+      }
+    };
+
     const g = d3Lib.select(svg).append("g").attr("transform", `translate(${m.left},${m.top})`);
     g.append("g").call(d3Lib.axisLeft(ySym).ticks(5)).selectAll("text").attr("font-size", 10);
     g.append("g").attr("transform", `translate(${pw},0)`).call(d3Lib.axisRight(yLoc).ticks(5)).selectAll("text").attr("font-size", 10).attr("fill", "#3b82f6");
+
+    // Explicit axis titles.
+    g.append("text").attr("x", pw / 2).attr("y", ph + 30).attr("text-anchor", "middle").attr("font-size", 10.5).attr("fill", "#475569").text("Commit #");
+    g.append("text").attr("transform", `translate(-38,${ph / 2}) rotate(-90)`).attr("text-anchor", "middle").attr("font-size", 10.5).attr("fill", "#475569").text("Symbols");
+    g.append("text").attr("transform", `translate(${pw + 42},${ph / 2}) rotate(90)`).attr("text-anchor", "middle").attr("font-size", 10.5).attr("fill", "#3b82f6").text("LOC");
 
     g.selectAll("rect.evo-bar").data(branchCommits).join("rect")
       .attr("class", "evo-bar")
@@ -4829,22 +5629,46 @@
       .attr("rx", 3)
       .attr("fill", (c) => c.index === state.commitIndex ? "#1e293b" : "#cbd5e1")
       .style("cursor", "pointer")
-      .on("click", (_ev, c) => {
-        const pos = activeIndices.indexOf(c.index);
-        if (pos >= 0) {
-          state.branchPos = pos;
-          state.commitIndex = c.index;
-          const slider = document.getElementById("time-slider");
-          slider.value = String(pos);
-          syncSliderProgress(slider);
-          state.diffCache = null;
-          renderAll();
-        }
-      })
+      .on("click", (_ev, c) => jumpToCommit(c))
       .append("title").text((c) => {
         const pos = activeIndices.indexOf(c.index);
         return `#${pos + 1} ${c.short_sha}: ${(c.metrics && c.metrics.total_symbols) || 0} sym, ${(c.metrics && c.metrics.total_tests) || 0} tests, ${(c.metrics && c.metrics.total_loc) || 0} LOC`;
       });
+
+    // Vertical dashed milestone annotations for Wave N and ADR-NNNN subjects.
+    const milestoneRe = /\b(Wave\s+\d+|ADR-\d{3,4})\b/i;
+    const seenMilestones = new Set();
+    let lastLabelX = -999;
+    for (const c of branchCommits) {
+      const mHit = String(c.subject || "").match(milestoneRe);
+      if (!mHit) continue;
+      const label = mHit[1].replace(/\s+/g, " ");
+      if (seenMilestones.has(label.toUpperCase())) continue;
+      seenMilestones.add(label.toUpperCase());
+      const cx = (x(String(c.index)) || 0) + x.bandwidth() / 2;
+      const mg = g.append("g").style("cursor", "pointer").on("click", () => jumpToCommit(c));
+      mg.append("line")
+        .attr("x1", cx)
+        .attr("x2", cx)
+        .attr("y1", 0)
+        .attr("y2", ph)
+        .attr("stroke", "#6366f1")
+        .attr("stroke-width", 1)
+        .attr("stroke-dasharray", "3 3")
+        .attr("opacity", 0.75);
+      if (cx - lastLabelX >= 48) {
+        mg.append("text")
+          .attr("x", cx)
+          .attr("y", -8)
+          .attr("text-anchor", "middle")
+          .attr("font-size", 9)
+          .attr("font-weight", 700)
+          .attr("fill", "#4338ca")
+          .text(label);
+        lastLabelX = cx;
+      }
+      mg.append("title").text(`${label} · ${c.short_sha}: ${c.subject || ""}`);
+    }
 
     const tstLine = d3Lib.line().x((c) => (x(String(c.index)) || 0) + x.bandwidth() / 2).y((c) => yTst((c.metrics && c.metrics.total_tests) || 0));
     const locLine = d3Lib.line().x((c) => (x(String(c.index)) || 0) + x.bandwidth() / 2).y((c) => yLoc((c.metrics && c.metrics.total_loc) || 0));
@@ -4855,10 +5679,17 @@
   function renderHotspotScatter() {
     const svg = document.getElementById("hotspot-svg");
     const emptyEl = document.getElementById("hotspot-empty");
+    const candEl = document.getElementById("hotspot-candidates");
+    const ruleSummaryEl = document.getElementById("hotspot-rule-summary");
     clear(svg);
     if (emptyEl) clear(emptyEl);
+    if (candEl) clear(candEl);
     const commit = getActiveCommit();
     if (!commit || !d3Lib) return;
+    const rules = getActiveHotspotRules();
+    if (ruleSummaryEl) {
+      ruleSummaryEl.textContent = `Rules: Window ${rules.windowValue} ${rules.windowMode} · Min age ${rules.minAgeCommits} commits (younger never dormant) · Hotspot ≥${rules.hotspotMinRecentChurn} touches & (CC ≥${rules.highCC} or LOC ≥${rules.highLoc}) · Good doc ≥${Math.round(rules.goodDocCov * 100)}%`;
+    }
     const churnState = getCommitChurnState(commit);
     if (!churnState.available) {
       svg.hidden = true;
@@ -4879,48 +5710,147 @@
     svg.hidden = false;
     if (emptyEl) emptyEl.hidden = true;
 
-    const mods = getVisibleModules(commit).filter((mod) => mod.is_populated);
+    const depsCountMap = computeModuleDependentsMap(commit);
+    const catFilter = state.hotspotCategoryFilter || "all";
+    const classified = getVisibleModules(commit)
+      .filter((mod) => mod.is_populated)
+      .map((mod) => ({
+        mod,
+        cls: classifyModuleHotspotDormancy(mod, commit, depsCountMap.get(mod.id) || 0, rules),
+      }))
+      .filter((item) => {
+        if (state.hotspotHideFrozen && item.cls.category === "declared_frozen") return false;
+        if (catFilter !== "all" && item.cls.category !== catFilter) return false;
+        return true;
+      });
+
     const W = 560;
-    const H = 250;
-    const m = { top: 28, right: 32, bottom: 38, left: 54 };
+    const H = 260;
+    const m = { top: 24, right: 28, bottom: 38, left: 52 };
     const pw = W - m.left - m.right;
     const ph = H - m.top - m.bottom;
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
 
-    const maxChurn = Math.max(1, d3Lib.max(mods, (d) => d.churn || 0) || 1);
-    const maxCC = Math.max(1, d3Lib.max(mods, (d) => d.complexity_max || 1) || 1);
-    const maxLoc = Math.max(1, d3Lib.max(mods, (d) => d.loc || 1) || 1);
+    const maxChurn = Math.max(1, d3Lib.max(classified, (d) => d.cls.recentChurn) || 1);
+    const maxCC = Math.max(1, d3Lib.max(classified, (d) => d.mod.complexity_max || 1) || 1);
+    const maxLoc = Math.max(1, d3Lib.max(classified, (d) => d.mod.loc || 1) || 1);
     const padY = Math.max(0.5, maxCC * 0.18);
     const x = d3Lib.scaleLinear().domain([0, Math.max(2, Math.ceil(maxChurn * 1.15))]).range([0, pw]);
     const y = d3Lib.scaleLinear().domain([0, maxCC + padY]).range([ph, 0]);
-    const rScale = d3Lib.scaleSqrt().domain([0, maxLoc]).range([5, 20]);
+    const rScale = d3Lib.scaleSqrt().domain([0, maxLoc]).range([5, 19]);
 
     const g = d3Lib.select(svg).append("g").attr("transform", `translate(${m.left},${m.top})`);
     g.append("g").attr("transform", `translate(0,${ph})`).call(d3Lib.axisBottom(x).ticks(Math.min(maxChurn, 6)).tickFormat(d3Lib.format("d"))).selectAll("text").attr("font-size", 10);
     g.append("g").call(d3Lib.axisLeft(y).ticks(5)).selectAll("text").attr("font-size", 10);
-    g.append("text").attr("x", pw / 2).attr("y", ph + 30).attr("text-anchor", "middle").attr("font-size", 10.5).attr("fill", "#475569").text("Churn (distinct reachable commits)");
-    g.append("text").attr("transform", `translate(-40,${ph / 2}) rotate(-90)`).attr("text-anchor", "middle").attr("font-size", 10.5).attr("fill", "#475569").text("Max CC");
+    g.append("text").attr("x", pw / 2).attr("y", ph + 30).attr("text-anchor", "middle").attr("font-size", 10.5).attr("fill", "#475569").text("Recent Churn (window touches)");
+    g.append("text").attr("transform", `translate(-38,${ph / 2}) rotate(-90)`).attr("text-anchor", "middle").attr("font-size", 10.5).attr("fill", "#475569").text("Max CC");
 
-    g.selectAll("circle").data(mods).join("circle")
-      .attr("cx", (d) => x(d.churn || 0))
-      .attr("cy", (d) => y(d.complexity_max || 0))
-      .attr("r", (d) => rScale(d.loc || 1))
-      .attr("fill", (d) => heatColor((d.churn || 0) * (d.complexity_max || 1), maxChurn * maxCC).fill)
-      .attr("stroke", (d) => heatColor((d.churn || 0) * (d.complexity_max || 1), maxChurn * maxCC).stroke)
-      .attr("stroke-width", 1.6)
-      .attr("opacity", 0.88)
+    g.selectAll("circle").data(classified).join("circle")
+      .attr("cx", (d) => x(d.cls.recentChurn))
+      .attr("cy", (d) => y(d.mod.complexity_max || 0))
+      .attr("r", (d) => rScale(d.mod.loc || 1))
+      .attr("fill", (d) => hotspotCategoryStyle(d.cls.category).fill)
+      .attr("stroke", (d) => hotspotCategoryStyle(d.cls.category).stroke)
+      .attr("stroke-width", 1.8)
+      .attr("stroke-dasharray", (d) => {
+        const missingDocs = (d.mod.docstring_coverage || 0) < 0.01;
+        const missingTests = !(d.mod.mapped_tests && d.mod.mapped_tests.length);
+        return (missingDocs || missingTests) ? "4 2" : "none";
+      })
+      .attr("opacity", 0.9)
       .style("cursor", "pointer")
-      .on("click", (_ev, d) => selectEntity({ kind: "module", id: d.id, name: d.short_name || d.module_name, module: d.id, context: d.context, data: d }))
+      .on("click", (_ev, d) => selectEntity({ kind: "module", id: d.mod.id, name: d.mod.short_name || d.mod.module_name, module: d.mod.id, context: d.mod.context, data: d.mod }))
       .append("title").text((d) => {
-        const ccInfo = formatModuleCC(d);
+        const ccInfo = formatModuleCC(d.mod);
         const ccDesc = ccInfo.available ? `${ccInfo.sumText}, ${ccInfo.maxText}` : "CC N/A";
-        return `${d.module_name}: churn ${d.churn || 0} commits, ${ccDesc}, ${d.loc || 0} LOC`;
+        const caveatPart = d.cls.caveat ? ` | ${d.cls.caveat}` : "";
+        return `${d.mod.module_name} [${d.cls.label}]: ${d.cls.predicates.join(", ")}, ${ccDesc}${caveatPart}`;
       });
+
+    if (candEl) {
+      const catRank = {
+        hotspot_candidate: 0,
+        risk_dormancy_candidate: 1,
+        structural_orphan_candidate: 2,
+        stable_foundation_candidate: 3,
+        dormant_other: 4,
+        declared_frozen: 5,
+        active_normal: 6,
+      };
+      const ranked = classified.slice().sort((a, b) => {
+        const ra = catRank[a.cls.category] !== undefined ? catRank[a.cls.category] : 9;
+        const rb = catRank[b.cls.category] !== undefined ? catRank[b.cls.category] : 9;
+        if (ra !== rb) return ra - rb;
+        const sa = a.cls.recentChurn * Math.max(1, a.mod.complexity_max || 1);
+        const sb = b.cls.recentChurn * Math.max(1, b.mod.complexity_max || 1);
+        return sb - sa;
+      });
+
+      if (!ranked.length) {
+        candEl.appendChild(el("p", { className: "hotspot-empty-msg", text: "No modules match the active category filter." }));
+      } else {
+        for (const item of ranked.slice(0, 40)) {
+          const st = hotspotCategoryStyle(item.cls.category);
+          const attForCat = item.cls.category === "hotspot_candidate"
+            ? "hotspots"
+            : item.cls.category === "risk_dormancy_candidate"
+              ? "risk_dormancy"
+              : item.cls.category === "structural_orphan_candidate"
+                ? "orphans"
+                : "all";
+          candEl.appendChild(el("div", { className: "hotspot-candidate-card" },
+            el("div", { className: "hotspot-candidate-head" },
+              el("span", { className: "hotspot-candidate-name", text: item.mod.short_name || item.mod.module_name }),
+              el("span", { className: `pill ${st.pill}`, text: item.cls.badge || item.cls.label })
+            ),
+            el("div", { className: "hotspot-candidate-metrics" },
+              el("span", { className: "pill pill-slate", text: `Recent ${item.cls.recentChurn}` }),
+              el("span", { className: "pill pill-blue", text: `CC ${item.mod.complexity_max || 0}` }),
+              el("span", { className: "pill pill-slate", text: `${item.mod.loc || 0} LOC` }),
+              el("span", { className: "pill pill-slate", text: `${item.cls.dependentsCount} deps` })
+            ),
+            el("div", { className: "hotspot-candidate-predicates", text: item.cls.predicates.join(" · ") }),
+            item.cls.caveat ? el("div", { className: "hotspot-candidate-caveat", text: item.cls.caveat }) : null,
+            el("div", { className: "hotspot-candidate-actions" },
+              el("button", {
+                type: "button",
+                className: "btn btn-sm",
+                text: "View in Blueprint",
+                onClick: () => {
+                  state.scope = { context: item.mod.context || null, module: null, cls: null };
+                  state.zoomLevel = 1;
+                  state.lens = "hotspots";
+                  state.attentionFilter = attForCat;
+                  const lensSel = document.getElementById("lens-select");
+                  if (lensSel) lensSel.value = "hotspots";
+                  const attSel = document.getElementById("attention-filter-select");
+                  if (attSel) attSel.value = attForCat;
+                  document.querySelectorAll(".zoom-btn").forEach((b) => {
+                    b.setAttribute("aria-pressed", String(Number(b.dataset.zoom) === 1));
+                  });
+                  activateTab("panel-graph");
+                  selectEntity({
+                    kind: "module",
+                    id: item.mod.id,
+                    name: item.mod.short_name || item.mod.module_name,
+                    module: item.mod.id,
+                    context: item.mod.context,
+                    data: item.mod,
+                  });
+                },
+              })
+            )
+          ));
+        }
+      }
+    }
   }
 
   function renderLineageTable() {
     const tbody = document.getElementById("lineage-tbody");
     const summaryEl = document.getElementById("lineage-scope-summary");
+    const resultCountEl = document.getElementById("lineage-result-count");
+    const paginationEl = document.getElementById("lineage-pagination");
     clear(tbody);
     const q = state.lineageFilter;
     const stFilter = state.lineageState;
@@ -4930,8 +5860,8 @@
     const allBranchesTotal = allEntries.length;
     let branchActive = 0;
     let branchRemoved = 0;
-    let filteredTotal = 0;
-    let shown = 0;
+    let branchRenamed = 0;
+    const rows = [];
 
     for (const item of allEntries) {
       const history = Array.isArray(item.history) ? item.history : [];
@@ -4940,8 +5870,10 @@
 
       const firstEv = matching[0];
       const lastEv = matching[matching.length - 1];
-      const st = String(lastEv.change || "").toLowerCase() === "removed" ? "removed" : "active";
+      const rawChange = String(lastEv.change || "").toLowerCase();
+      const st = rawChange === "removed" ? "removed" : (rawChange === "renamed" ? "renamed" : "active");
       if (st === "removed") branchRemoved += 1;
+      else if (st === "renamed") branchRenamed += 1;
       else branchActive += 1;
 
       if (stFilter !== "all" && st !== stFilter) continue;
@@ -4949,29 +5881,70 @@
       const summaryText = lastEv.subject || lastEv.change || item.summary || item.last_subject || "";
       if (q && !`${item.module} ${item.kind} ${item.symbol} ${summaryText}`.toLowerCase().includes(q)) continue;
 
-      filteredTotal += 1;
-      if (shown >= 500) continue;
+      rows.push({
+        item,
+        firstEv,
+        lastEv,
+        st,
+        summaryText,
+        firstDate: formatHumanDate(firstEv.iso_date, firstEv.ts) || "",
+        lastDate: formatHumanDate(lastEv.iso_date, lastEv.ts) || "",
+      });
+    }
 
-      const badgeCls = st === "removed" ? "pill-rose" : "pill-green";
-      const firstDate = formatHumanDate(firstEv.iso_date, firstEv.ts);
-      const lastDate = formatHumanDate(lastEv.iso_date, lastEv.ts);
-      shown += 1;
-      tbody.appendChild(el("tr", { onClick: () => jumpToLineageItem(item, lastEv.index) },
-        el("td", { className: "mono", text: item.module || "" }),
-        el("td", {}, el("span", { className: "pill pill-slate", text: item.kind || "" })),
-        el("td", { className: "mono", text: item.symbol || "" }),
-        el("td", {}, el("span", { className: `pill ${badgeCls}`, text: st })),
-        el("td", { className: "mono", title: firstDate || null, text: firstEv.sha ? String(firstEv.sha).slice(0, 7) : "" }),
-        el("td", { className: "mono", title: lastDate || null, text: lastEv.sha ? String(lastEv.sha).slice(0, 7) : "" }),
-        el("td", { text: trunc(summaryText, 60) })
+    const col = state.lineageSortCol || "last";
+    const dir = state.lineageSortDir === "asc" ? 1 : -1;
+    rows.sort((a, b) => {
+      if (col === "module") return dir * String(a.item.module || "").localeCompare(String(b.item.module || ""));
+      if (col === "kind") return dir * String(a.item.kind || "").localeCompare(String(b.item.kind || ""));
+      if (col === "symbol") return dir * String(a.item.symbol || "").localeCompare(String(b.item.symbol || ""));
+      if (col === "state") return dir * a.st.localeCompare(b.st);
+      if (col === "created") return dir * ((a.firstEv.index || 0) - (b.firstEv.index || 0));
+      return dir * ((a.lastEv.index || 0) - (b.lastEv.index || 0));
+    });
+
+    const filteredTotal = rows.length;
+    const limit = state.lineageLimit || 100;
+    const visibleRows = rows.slice(0, limit);
+
+    for (const r of visibleRows) {
+      const badgeCls = r.st === "removed" ? "pill-rose" : (r.st === "renamed" ? "pill-purple" : "pill-green");
+      const firstSha = r.firstEv.sha ? String(r.firstEv.sha).slice(0, 7) : "";
+      const lastSha = r.lastEv.sha ? String(r.lastEv.sha).slice(0, 7) : "";
+      const firstCell = r.firstDate && firstSha ? `${r.firstDate} · ${firstSha}` : (r.firstDate || firstSha);
+      const lastCell = r.lastDate && lastSha ? `${r.lastDate} · ${lastSha}` : (r.lastDate || lastSha);
+      tbody.appendChild(el("tr", { onClick: () => jumpToLineageItem(r.item, r.lastEv.index) },
+        el("td", { className: "mono", text: r.item.module || "" }),
+        el("td", {}, el("span", { className: "pill pill-slate", text: r.item.kind || "" })),
+        el("td", { className: "mono", text: r.item.symbol || "" }),
+        el("td", {}, el("span", { className: `pill ${badgeCls}`, text: r.st })),
+        el("td", { className: "mono", text: firstCell }),
+        el("td", { className: "mono", text: lastCell }),
+        el("td", { text: trunc(r.summaryText, 60) })
       ));
+    }
+
+    document.querySelectorAll("#lineage-table thead th[data-sort]").forEach((th) => {
+      const active = th.dataset.sort === col;
+      th.setAttribute("aria-sort", active ? (dir === 1 ? "ascending" : "descending") : "none");
+    });
+
+    if (resultCountEl) {
+      resultCountEl.textContent = `Showing ${visibleRows.length} of ${filteredTotal} matches`;
+    }
+    if (paginationEl) {
+      paginationEl.hidden = filteredTotal <= visibleRows.length;
+      const moreBtn = document.getElementById("btn-lineage-show-more");
+      if (moreBtn && filteredTotal > visibleRows.length) {
+        moreBtn.textContent = `Show more (${filteredTotal - visibleRows.length} remaining)`;
+      }
     }
 
     if (summaryEl) {
       clear(summaryEl);
       const activeCommit = getActiveCommit();
       const snapshotSym = (activeCommit && activeCommit.metrics && activeCommit.metrics.total_symbols) || 0;
-      const branchTotal = branchActive + branchRemoved;
+      const branchTotal = branchActive + branchRemoved + branchRenamed;
       summaryEl.appendChild(el("span", {
         className: "pill pill-blue",
         title: "Active classes, methods, functions, and type aliases in this commit snapshot",
@@ -4980,15 +5953,11 @@
       summaryEl.appendChild(el("span", {
         className: "pill pill-green",
         title: "Includes classes, methods, functions, fields, and constants across active branch history",
-        text: `Branch (${state.activeBranch}): ${branchTotal} tracked (${branchActive} active · ${branchRemoved} removed)`,
+        text: `Branch (${state.activeBranch}): ${branchTotal} tracked (${branchActive} active · ${branchRemoved} removed · ${branchRenamed} renamed)`,
       }));
       summaryEl.appendChild(el("span", {
         className: "pill pill-slate",
         text: `All branches: ${allBranchesTotal} lineage entries`,
-      }));
-      summaryEl.appendChild(el("span", {
-        className: `pill ${filteredTotal > shown ? "pill-amber" : "pill-slate"}`,
-        text: `Showing ${shown} / ${filteredTotal}`,
       }));
     }
   }
@@ -6324,11 +7293,33 @@
     document.getElementById("btn-open-search").addEventListener("click", openSearchDialog);
     input.addEventListener("input", () => renderSearchResults(input.value.trim().toLowerCase()));
     input.addEventListener("keydown", (e) => {
-      const rows = Array.from(document.querySelectorAll(".search-item"));
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (dialog.open) dialog.close();
+        return;
+      }
+      const rows = Array.from(document.querySelectorAll("#search-results .search-item"));
       if (!rows.length) return;
-      if (e.key === "ArrowDown") { e.preventDefault(); state.searchActiveIdx = (state.searchActiveIdx + 1) % rows.length; updateSearchHighlight(rows); }
-      else if (e.key === "ArrowUp") { e.preventDefault(); state.searchActiveIdx = (state.searchActiveIdx - 1 + rows.length) % rows.length; updateSearchHighlight(rows); }
-      else if (e.key === "Enter") { e.preventDefault(); rows[state.searchActiveIdx]?.click(); }
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        state.searchActiveIdx = (state.searchActiveIdx + 1) % rows.length;
+        updateSearchHighlight(rows);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        state.searchActiveIdx = (state.searchActiveIdx - 1 + rows.length) % rows.length;
+        updateSearchHighlight(rows);
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        state.searchActiveIdx = 0;
+        updateSearchHighlight(rows);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        state.searchActiveIdx = rows.length - 1;
+        updateSearchHighlight(rows);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        rows[state.searchActiveIdx]?.click();
+      }
     });
     dialog.addEventListener("close", () => { dialog.returnValue = ""; });
     if (!("closedBy" in HTMLDialogElement.prototype)) {
@@ -6385,26 +7376,77 @@
     rows[state.searchActiveIdx]?.scrollIntoView({ block: "nearest" });
   }
 
+  function appendSearchMatchHighlight(parent, text, query) {
+    const str = String(text || "");
+    const q = String(query || "").trim();
+    if (!q) {
+      parent.appendChild(document.createTextNode(str));
+      return;
+    }
+    const lowerStr = str.toLowerCase();
+    const lowerQ = q.toLowerCase();
+    let idx = 0;
+    let found = lowerStr.indexOf(lowerQ, idx);
+    while (found >= 0) {
+      if (found > idx) parent.appendChild(document.createTextNode(str.slice(idx, found)));
+      const mark = document.createElement("mark");
+      mark.className = "search-match";
+      mark.textContent = str.slice(found, found + q.length);
+      parent.appendChild(mark);
+      idx = found + q.length;
+      found = lowerStr.indexOf(lowerQ, idx);
+    }
+    if (idx < str.length) parent.appendChild(document.createTextNode(str.slice(idx)));
+  }
+
   function renderSearchResults(q) {
     const ul = document.getElementById("search-results");
     clear(ul);
-    const hits = searchItems.filter((it) => !q || it.label.toLowerCase().includes(q) || it.sub.toLowerCase().includes(q)).slice(0, 40);
+    const query = String(q || "").trim().toLowerCase();
+    const matched = searchItems.filter((it) => !query || it.label.toLowerCase().includes(query) || it.sub.toLowerCase().includes(query));
+
+    const symbolHits = [];
+    const fileHits = [];
+    const refHits = [];
+    for (const it of matched) {
+      if (it.kind === "ref") refHits.push(it);
+      else if (it.kind === "module" || it.kind === "context") fileHits.push(it);
+      else symbolHits.push(it);
+    }
+
+    const groups = [
+      { title: `Symbols (${symbolHits.length})`, items: symbolHits.slice(0, 20) },
+      { title: `Files / Modules (${fileHits.length})`, items: fileHits.slice(0, 15) },
+      { title: `ADRs / SPECs (${refHits.length})`, items: refHits.slice(0, 15) },
+    ];
+
     state.searchActiveIdx = 0;
-    hits.forEach((it, idx) => {
-      ul.appendChild(el("li", {}, el("button", {
-        type: "button",
-        className: `search-item${idx === 0 ? " is-active" : ""}`,
-        role: "option",
-        onClick: () => {
-          document.getElementById("search-dialog").close();
-          if (it.kind === "ref") {
-            openDocumentReader(it.id);
-          } else {
-            selectEntity({ kind: it.kind, id: it.id, name: it.label, module: it.module, context: it.context, data: it.data });
-          }
-        },
-      }, el("span", {}, el("span", { className: "mono", text: it.label }), " ", el("span", { className: "search-item-sub", text: it.sub })), el("span", { className: "pill pill-slate", text: it.kind }))));
-    });
+    let flatIdx = 0;
+    for (const group of groups) {
+      ul.appendChild(el("li", { className: "search-group-header", role: "presentation", text: group.title }));
+      for (const it of group.items) {
+        const labelSpan = el("span", { className: "mono" });
+        appendSearchMatchHighlight(labelSpan, it.label, query);
+        const subSpan = el("span", { className: "search-item-sub" });
+        appendSearchMatchHighlight(subSpan, it.sub, query);
+        const isFirst = flatIdx === 0;
+        flatIdx += 1;
+        ul.appendChild(el("li", {}, el("button", {
+          type: "button",
+          className: `search-item${isFirst ? " is-active" : ""}`,
+          role: "option",
+          onClick: () => {
+            document.getElementById("search-dialog").close();
+            if (it.kind === "ref") {
+              openDocumentReader(it.id);
+            } else {
+              selectEntity({ kind: it.kind, id: it.id, name: it.label, module: it.module, context: it.context, data: it.data });
+              if (!state.inspectorOpen) toggleInspector(true);
+            }
+          },
+        }, el("span", {}, labelSpan, " ", subSpan), el("span", { className: "pill pill-slate", text: it.kind }))));
+      }
+    }
   }
 
   // ── Unified Exports Popover Menu ────────────────────────────────────────────
@@ -6413,6 +7455,7 @@
     if (!summaryEl) return;
     const c = getActiveCommit();
     const repo = String(payload.repo_name || "ATL");
+    const selfTag = isSelfViewPayload(payload) ? " (Self-view)" : "";
     const sha = c ? (c.short_sha || String(c.sha || "").slice(0, 7)) : "n/a";
     const dateStr = c ? (formatHumanDate(c.iso_date, c.file_ts) || "") : "";
     const activeTabBtn = document.querySelector(`[role="tab"][data-panel="${state.activeTab}"]`);
@@ -6420,7 +7463,14 @@
     const scopePart = state.scope.module
       ? state.scope.module.split(".").pop()
       : (state.scope.context || "All");
-    summaryEl.textContent = `${repo} · ${state.activeBranch} · ${sha}${dateStr ? ` (${dateStr})` : ""} · ${projLabel} · Lens: ${state.lens} · Scope: ${scopePart}`;
+    const sizeScale = getActiveGraphSizeScale(c);
+    const legend = collectExportLegendEntries(state.activeTab, c);
+    summaryEl.textContent = [
+      `Repo: ${repo}${selfTag} · Branch: ${state.activeBranch}`,
+      `Commit: ${sha}${dateStr ? ` (${dateStr})` : ""}`,
+      `View: ${projLabel} · Lens: ${state.lens} · Size: ${sizeScale.label} · Scope: ${scopePart}`,
+      `Legend: ${legend.swatches.map((s) => s.label).join(", ")}`,
+    ].join("\n");
   }
 
   function closeExportsPopover() {
@@ -6553,17 +7603,48 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  function buildExportLegendSvgGroup(w, yTop, legendH, legend) {
+    const g = svgEl("g", {});
+    g.appendChild(svgEl("rect", { x: 0, y: yTop, width: w, height: legendH, fill: "#ffffff" }));
+    g.appendChild(svgEl("line", { x1: 0, y1: yTop, x2: w, y2: yTop, stroke: "#cbd5e1", "stroke-width": 1 }));
+    g.appendChild(svgEl("text", { x: 20, y: yTop + 18, "font-family": "sans-serif", "font-size": 11, "font-weight": 700, fill: "#0f172a" }, trunc(legend.title, 125)));
+    let curX = 20;
+    const swY = yTop + 28;
+    for (const sw of legend.swatches) {
+      const boxW = 12;
+      const labelText = String(sw.label || "");
+      const estW = boxW + 6 + labelText.length * 6.4 + 14;
+      if (curX + estW > w - 16) break;
+      const rectAttrs = { x: curX, y: swY, width: boxW, height: boxW, rx: 2, fill: sw.color || "#f8fafc", stroke: sw.dashed ? "#64748b" : "#94a3b8", "stroke-width": 1 };
+      if (sw.dashed) rectAttrs["stroke-dasharray"] = "3 2";
+      g.appendChild(svgEl("rect", rectAttrs));
+      g.appendChild(svgEl("text", { x: curX + boxW + 5, y: swY + 10, "font-family": "sans-serif", "font-size": 10, fill: "#334155" }, labelText));
+      curX += estW;
+    }
+    if (legend.subtitle) {
+      g.appendChild(svgEl("text", { x: 20, y: yTop + 56, "font-family": "monospace", "font-size": 10, fill: "#475569" }, trunc(legend.subtitle, 140)));
+    }
+    return g;
+  }
+
   function buildExportSVGString(src) {
     const c = getActiveCommit();
     const w = Math.max(960, Math.round(src.getBoundingClientRect().width || 1000));
     const h = Math.max(600, Math.round(src.getBoundingClientRect().height || 640));
-    const headerH = 56;
-    const totalH = h + headerH;
+    const headerH = 60;
+    const legendH = 68;
+    const totalH = h + headerH + legendH;
     const clone = src.cloneNode(true);
     clone.setAttribute("x", "0");
     clone.setAttribute("y", String(headerH));
     clone.setAttribute("width", String(w));
     clone.setAttribute("height", String(h));
+
+    const selfTag = isSelfViewPayload(payload) ? " · Self-view" : "";
+    const legend = collectExportLegendEntries(state.activeTab, c);
+    const metaLine = c
+      ? `${state.activeBranch} · ${formatHumanDate(c.iso_date, c.file_ts)} · ${c.short_sha} · ${c.subject}`
+      : `${state.activeBranch}`;
 
     const wrapper = svgEl("svg", { xmlns: SVG_NS, width: w, height: totalH, viewBox: `0 0 ${w} ${totalH}` },
       svgEl("defs", {}, svgEl("pattern", { id: "bp-grid", width: 28, height: 28, patternUnits: "userSpaceOnUse" },
@@ -6572,34 +7653,46 @@
       svgEl("rect", { width: w, height: totalH, fill: "url(#bp-grid)" }),
       svgEl("rect", { width: w, height: headerH, fill: "#ffffff" }),
       svgEl("line", { x1: 0, y1: headerH, x2: w, y2: headerH, stroke: "#cbd5e1", "stroke-width": 1 }),
-      svgEl("text", { x: 20, y: 26, "font-family": "sans-serif", "font-size": 16, "font-weight": 700, fill: "#0f172a" }, `${payload.repo_name || "ATL"} Code Atlas`),
-      svgEl("text", { x: 20, y: 44, "font-family": "monospace", "font-size": 11, fill: "#475569" }, trunc(c ? `${formatHumanDate(c.iso_date, c.file_ts)} · ${c.short_sha} · ${c.subject}` : "", 120)),
-      clone
+      svgEl("text", { x: 20, y: 26, "font-family": "sans-serif", "font-size": 16, "font-weight": 700, fill: "#0f172a" }, `${payload.repo_name || "ATL"} Code Atlas${selfTag}`),
+      svgEl("text", { x: 20, y: 46, "font-family": "monospace", "font-size": 11, fill: "#475569" }, trunc(metaLine, 130)),
+      clone,
+      buildExportLegendSvgGroup(w, headerH + h, legendH, legend)
     );
     return { svg: new XMLSerializer().serializeToString(wrapper), w, h: totalH };
   }
 
   function exportCurrentSVG() {
     if (state.activeTab === "panel-graph" && cyInstance) {
-      // Export Cytoscape PNG wrapped in an SVG container for lossless Blueprint header framing.
       const dataUrl = cyInstance.png({ full: true, scale: 2, bg: "#f8fafc" });
       const c = getActiveCommit();
-      const wrapper = svgEl("svg", { xmlns: SVG_NS, width: 1400, height: 900, viewBox: "0 0 1400 900" },
-        svgEl("rect", { width: 1400, height: 900, fill: "#f8fafc" }),
-        svgEl("rect", { width: 1400, height: 56, fill: "#ffffff" }),
-        svgEl("text", { x: 20, y: 26, "font-family": "sans-serif", "font-size": 16, "font-weight": 700, fill: "#0f172a" }, `${payload.repo_name || "ATL"} Code Atlas`),
-        svgEl("text", { x: 20, y: 44, "font-family": "monospace", "font-size": 11, fill: "#475569" }, trunc(c ? `${formatHumanDate(c.iso_date, c.file_ts)} · ${c.short_sha} · ${c.subject}` : "", 120)),
-        svgEl("image", { href: dataUrl, x: 0, y: 56, width: 1400, height: 844, preserveAspectRatio: "xMidYMid meet" })
+      const w = 1400;
+      const headerH = 60;
+      const bodyH = 772;
+      const legendH = 68;
+      const totalH = headerH + bodyH + legendH;
+      const selfTag = isSelfViewPayload(payload) ? " · Self-view" : "";
+      const legend = collectExportLegendEntries("panel-graph", c);
+      const metaLine = c
+        ? `${state.activeBranch} · ${formatHumanDate(c.iso_date, c.file_ts)} · ${c.short_sha} · ${c.subject}`
+        : `${state.activeBranch}`;
+      const wrapper = svgEl("svg", { xmlns: SVG_NS, width: w, height: totalH, viewBox: `0 0 ${w} ${totalH}` },
+        svgEl("rect", { width: w, height: totalH, fill: "#f8fafc" }),
+        svgEl("rect", { width: w, height: headerH, fill: "#ffffff" }),
+        svgEl("line", { x1: 0, y1: headerH, x2: w, y2: headerH, stroke: "#cbd5e1", "stroke-width": 1 }),
+        svgEl("text", { x: 20, y: 26, "font-family": "sans-serif", "font-size": 16, "font-weight": 700, fill: "#0f172a" }, `${payload.repo_name || "ATL"} Code Atlas${selfTag}`),
+        svgEl("text", { x: 20, y: 46, "font-family": "monospace", "font-size": 11, fill: "#475569" }, trunc(metaLine, 130)),
+        svgEl("image", { href: dataUrl, x: 0, y: headerH, width: w, height: bodyH, preserveAspectRatio: "xMidYMid meet" }),
+        buildExportLegendSvgGroup(w, headerH + bodyH, legendH, legend)
       );
       downloadBlob(new Blob([new XMLSerializer().serializeToString(wrapper)], { type: "image/svg+xml;charset=utf-8" }), `${String(payload.repo_name || "atl").toLowerCase().replace(/[^a-z0-9_-]+/g, "-")}-code-atlas.svg`);
-      announce("Exported SVG diagram.");
+      announce("Exported SVG diagram with identity header and legend footer.");
       return;
     }
     const src = getActiveSVG();
     if (!src) return;
     const res = buildExportSVGString(src);
     downloadBlob(new Blob([res.svg], { type: "image/svg+xml;charset=utf-8" }), `${String(payload.repo_name || "atl").toLowerCase().replace(/[^a-z0-9_-]+/g, "-")}-code-atlas.svg`);
-    announce("Exported SVG diagram.");
+    announce("Exported SVG diagram with identity header and legend footer.");
   }
 
   function exportCurrentPNG() {
@@ -6607,25 +7700,79 @@
       const dataUrl = cyInstance.png({ full: true, scale: 2, bg: "#f8fafc" });
       const img = new Image();
       img.onload = () => {
-        const headerH = 96;
+        const headerH = 104;
+        const legendH = 128;
         const canvas = document.createElement("canvas");
-        canvas.width = img.width;
-        canvas.height = img.height + headerH;
+        canvas.width = Math.max(1200, img.width);
+        canvas.height = img.height + headerH + legendH;
         const ctx = canvas.getContext("2d");
         ctx.fillStyle = "#f8fafc";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(0, 0, canvas.width, headerH);
+        ctx.strokeStyle = "#cbd5e1";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(0, headerH);
+        ctx.lineTo(canvas.width, headerH);
+        ctx.stroke();
+
+        const selfTag = isSelfViewPayload(payload) ? " · Self-view" : "";
         ctx.fillStyle = "#0f172a";
         ctx.font = "bold 30px sans-serif";
-        ctx.fillText(`${payload.repo_name || "ATL"} Code Atlas`, 36, 44);
+        ctx.fillText(`${payload.repo_name || "ATL"} Code Atlas${selfTag}`, 36, 44);
         const c = getActiveCommit();
         ctx.fillStyle = "#475569";
         ctx.font = "20px monospace";
-        ctx.fillText(trunc(c ? `${formatHumanDate(c.iso_date, c.file_ts)} · ${c.short_sha} · ${c.subject}` : "", 110), 36, 76);
-        ctx.drawImage(img, 0, headerH);
+        const metaLine = c
+          ? `${state.activeBranch} · ${formatHumanDate(c.iso_date, c.file_ts)} · ${c.short_sha} · ${c.subject}`
+          : `${state.activeBranch}`;
+        ctx.fillText(trunc(metaLine, 120), 36, 80);
+
+        const drawX = Math.round((canvas.width - img.width) / 2);
+        ctx.drawImage(img, drawX, headerH);
+
+        const yFoot = headerH + img.height;
+        const legend = collectExportLegendEntries("panel-graph", c);
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, yFoot, canvas.width, legendH);
+        ctx.strokeStyle = "#cbd5e1";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(0, yFoot);
+        ctx.lineTo(canvas.width, yFoot);
+        ctx.stroke();
+
+        ctx.fillStyle = "#0f172a";
+        ctx.font = "bold 20px sans-serif";
+        ctx.fillText(trunc(legend.title, 120), 36, yFoot + 34);
+        let curX = 36;
+        const swY = yFoot + 52;
+        ctx.font = "18px sans-serif";
+        for (const sw of legend.swatches) {
+          const labelText = String(sw.label || "");
+          const textW = ctx.measureText(labelText).width;
+          if (curX + 26 + textW + 28 > canvas.width - 24) break;
+          ctx.fillStyle = sw.color || "#f8fafc";
+          ctx.fillRect(curX, swY, 20, 20);
+          ctx.save();
+          if (sw.dashed) ctx.setLineDash([5, 3]);
+          ctx.strokeStyle = sw.dashed ? "#64748b" : "#94a3b8";
+          ctx.lineWidth = 2;
+          ctx.strokeRect(curX, swY, 20, 20);
+          ctx.restore();
+          ctx.fillStyle = "#334155";
+          ctx.fillText(labelText, curX + 28, swY + 16);
+          curX += 28 + textW + 28;
+        }
+        if (legend.subtitle) {
+          ctx.fillStyle = "#475569";
+          ctx.font = "17px monospace";
+          ctx.fillText(trunc(legend.subtitle, 130), 36, yFoot + 106);
+        }
+
         canvas.toBlob((blob) => { if (blob) downloadBlob(blob, `${String(payload.repo_name || "atl").toLowerCase().replace(/[^a-z0-9_-]+/g, "-")}-code-atlas-2x.png`); }, "image/png");
-        announce("Exported 2x PNG diagram.");
+        announce("Exported 2x PNG diagram with identity header and legend footer.");
       };
       img.src = dataUrl;
       return;
@@ -6888,6 +8035,52 @@
     renderProjectRepertoireModal();
   }
 
+  async function renameWorkspaceProject(slug, displayName) {
+    const cleaned = String(displayName || "").trim();
+    if (!cleaned) return { ok: false, error: "Display name must not be empty." };
+    try {
+      const resp = await fetch(`/api/projects/${encodeURIComponent(slug)}/rename`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ display_name: cleaned }),
+      });
+      const body = await resp.json().catch(() => null);
+      if (!resp.ok || !body) {
+        return { ok: false, error: (body && body.error) ? String(body.error) : `Rename failed (HTTP ${resp.status})` };
+      }
+      upsertProjectMetadata(body);
+      renderProjectSelect();
+      announce(`Renamed project to ${body.display_name || cleaned}`);
+      return { ok: true, metadata: body };
+    } catch (err) {
+      return { ok: false, error: err && err.message ? String(err.message) : "Network error renaming project" };
+    }
+  }
+
+  async function removeWorkspaceProjectFromList(slug, displayLabel) {
+    try {
+      const resp = await fetch(`/api/projects/${encodeURIComponent(slug)}/remove`, {
+        method: "POST",
+        headers: { Accept: "application/json" },
+      });
+      const body = await resp.json().catch(() => null);
+      if (!resp.ok) {
+        const msg = (body && body.error) ? String(body.error) : `Remove failed (HTTP ${resp.status})`;
+        setProjectStatus(msg, "error");
+        return { ok: false, error: msg };
+      }
+      workspaceState.projects = workspaceState.projects.filter((p) => p.slug !== slug);
+      renderProjectSelect();
+      setProjectStatus(`Removed ${displayLabel} from list`, "ok");
+      announce(`Removed ${displayLabel} from ATL list and cache`);
+      return { ok: true };
+    } catch (err) {
+      const msg = err && err.message ? String(err.message) : "Network error removing project";
+      setProjectStatus(msg, "error");
+      return { ok: false, error: msg };
+    }
+  }
+
   function renderProjectRepertoireModal() {
     const grid = document.getElementById("project-card-grid");
     const emptyEl = document.getElementById("project-card-empty");
@@ -6909,6 +8102,13 @@
       }
     }
 
+    // Count duplicate repo_name entries to highlight full-path disambiguation.
+    const nameCounts = new Map();
+    for (const p of workspaceState.projects) {
+      const key = String(p.display_name || p.repo_name || p.slug || "").toLowerCase();
+      nameCounts.set(key, (nameCounts.get(key) || 0) + 1);
+    }
+
     const filterMode = workspaceState.repertoireFilter || "all";
     const query = String(workspaceState.repertoireSearch || "").trim().toLowerCase();
     const filtered = workspaceState.projects.filter((proj) => {
@@ -6917,8 +8117,16 @@
       if (filterMode === "local" && isRemote) return false;
       if (filterMode === "remote" && !isRemote) return false;
       if (!query) return true;
-      const hay = `${proj.repo_name || ""} ${proj.repo_path || ""} ${proj.source_url || ""} ${proj.slug || ""}`.toLowerCase();
+      const hay = `${proj.display_name || ""} ${proj.repo_name || ""} ${proj.repo_path || ""} ${proj.source_url || ""} ${proj.slug || ""}`.toLowerCase();
       return hay.includes(query);
+    });
+
+    // Pin the currently active project to the top of the grid.
+    filtered.sort((a, b) => {
+      const aActive = Boolean(workspaceState.activeRepoPath && a.repo_path === workspaceState.activeRepoPath);
+      const bActive = Boolean(workspaceState.activeRepoPath && b.repo_path === workspaceState.activeRepoPath);
+      if (aActive !== bActive) return aActive ? -1 : 1;
+      return 0;
     });
 
     clear(grid);
@@ -6930,18 +8138,30 @@
       const isActive = Boolean(
         workspaceState.activeRepoPath && proj.repo_path === workspaceState.activeRepoPath
       );
+      const displayName = String(proj.display_name || proj.repo_name || proj.slug || "repo");
+      const isDuplicateName = (nameCounts.get(displayName.toLowerCase()) || 0) > 1;
       const displayLoc = isRemote && proj.source_url ? String(proj.source_url) : String(proj.repo_path || "");
-      const updatedText = proj.updated_at ? String(proj.updated_at).slice(0, 16).replace("T", " ") : "Not built yet";
+      const accessedRaw = proj.last_accessed_at || proj.updated_at || "";
+      const accessedText = accessedRaw
+        ? (formatHumanDate(accessedRaw) || String(accessedRaw).slice(0, 16).replace("T", " "))
+        : "Not accessed yet";
+      const sizeText = isCached && proj.payload_size_bytes > 0
+        ? formatByteSize(proj.payload_size_bytes)
+        : (isCached ? "0 B" : "Not cached");
+      const cacheExplain = isCached
+        ? (isRemote ? "Remote repo cached locally" : "Cached snapshot ready")
+        : "Not built yet — click to analyze";
+
       const cardClasses = ["project-card"];
       if (isCached) cardClasses.push("is-cached");
       if (isActive) cardClasses.push("is-active");
 
-      const badges = [
-        el("span", { className: isCached ? "pill pill-green" : "pill pill-slate", text: isCached ? "Cached" : "Not Built" }),
-        el("span", { className: isRemote ? "pill pill-purple" : "pill pill-blue", text: isRemote ? "Remote" : "Local" }),
-      ];
+      const badges = [];
+      if (isActive) badges.push(el("span", { className: "pill pill-dark", text: "ACTIVE" }));
+      badges.push(el("span", { className: isCached ? "pill pill-green" : "pill pill-slate", text: isCached ? "Cached" : "Not Built" }));
+      badges.push(el("span", { className: isRemote ? "pill pill-purple" : "pill pill-blue", text: isRemote ? "Remote" : "Local" }));
       if (proj.has_offline_html) badges.push(el("span", { className: "pill pill-teal", text: "HTML" }));
-      if (isActive) badges.push(el("span", { className: "pill pill-dark", text: "Active" }));
+      if (isDuplicateName) badges.push(el("span", { className: "pill pill-amber", text: "Duplicate name" }));
 
       const footerActions = [];
       if (isCached) {
@@ -6950,6 +8170,7 @@
             type: "button",
             className: "btn btn-sm",
             text: "Rebuild",
+            title: "Rebuild: re-walk Git history and re-parse AST snapshots from scratch",
             onClick: (ev) => {
               ev.stopPropagation();
               const picker = document.getElementById("project-picker-dialog");
@@ -6959,6 +8180,72 @@
           })
         );
       }
+      footerActions.push(
+        el("button", {
+          type: "button",
+          className: "btn btn-sm",
+          text: "Rename",
+          onClick: (ev) => {
+            ev.stopPropagation();
+            workspaceState.renamingSlug = workspaceState.renamingSlug === proj.slug ? "" : proj.slug;
+            renderProjectRepertoireModal();
+          },
+        })
+      );
+      if (!isActive) {
+        footerActions.push(
+          el("button", {
+            type: "button",
+            className: "btn btn-sm btn-danger-outline",
+            text: "Remove",
+            title: "Remove from ATL list and cache (never deletes your Git repository files)",
+            onClick: (ev) => {
+              ev.stopPropagation();
+              const confirmed = window.confirm(
+                `Remove '${displayName}' from ATL list and cache? Your Git repository files at ${displayLoc} will NOT be deleted.`
+              );
+              if (!confirmed) return;
+              void removeWorkspaceProjectFromList(proj.slug, displayName);
+            },
+          })
+        );
+      }
+
+      const renameControls = workspaceState.renamingSlug === proj.slug
+        ? el("form", {
+            className: "project-card-rename-form",
+            onClick: (ev) => ev.stopPropagation(),
+            onSubmit: async (ev) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+              const input = ev.target.querySelector("input");
+              const res = await renameWorkspaceProject(proj.slug, input ? input.value : "");
+              if (res.ok) {
+                workspaceState.renamingSlug = "";
+                renderProjectRepertoireModal();
+              }
+            },
+          },
+          el("input", {
+            type: "text",
+            className: "project-card-rename-input",
+            value: displayName,
+            maxlength: "80",
+            "aria-label": `New display name for ${displayName}`,
+          }),
+          el("button", { type: "submit", className: "btn btn-sm btn-active", text: "Save" }),
+          el("button", {
+            type: "button",
+            className: "btn btn-sm",
+            text: "Cancel",
+            onClick: (ev) => {
+              ev.stopPropagation();
+              workspaceState.renamingSlug = "";
+              renderProjectRepertoireModal();
+            },
+          })
+        )
+        : null;
 
       const card = el(
         "div",
@@ -6967,11 +8254,13 @@
           role: "listitem",
           tabindex: "0",
           onClick: () => {
+            if (workspaceState.renamingSlug === proj.slug) return;
             const picker = document.getElementById("project-picker-dialog");
             if (picker && picker.open) picker.close();
             void loadWorkspaceProject(proj.repo_path, false);
           },
           onKeydown: (ev) => {
+            if (workspaceState.renamingSlug === proj.slug) return;
             if (ev.key === "Enter" || ev.key === " ") {
               ev.preventDefault();
               const picker = document.getElementById("project-picker-dialog");
@@ -6987,16 +8276,21 @@
           el(
             "div",
             { className: "project-card-title-wrap" },
-            el("h2", { className: "project-card-name", title: String(proj.repo_name || ""), text: String(proj.repo_name || proj.slug || "repo") })
+            el("h2", { className: "project-card-name", title: `${displayName} — ${displayLoc}`, text: displayName })
           )
         ),
+        renameControls,
         el("div", { className: "project-card-badges" }, ...badges),
         el("p", { className: "project-card-path", title: displayLoc, text: displayLoc }),
+        el("div", { className: "project-card-meta-line" },
+          el("span", { text: `Last accessed: ${accessedText}` }),
+          el("span", { text: `Cache: ${sizeText}` })
+        ),
+        el("div", { className: "project-card-status-note", text: cacheExplain }),
         el(
           "div",
           { className: "project-card-footer" },
-          el("span", { text: updatedText }),
-          ...footerActions
+          el("div", { className: "project-card-actions" }, ...footerActions)
         )
       );
       grid.appendChild(card);
@@ -7404,18 +8698,34 @@
       });
     }
     if (repAddForm && repAddInput && repAddErr) {
+      repAddInput.addEventListener("input", () => {
+        const raw = repAddInput.value;
+        if (!raw.trim()) {
+          repAddErr.textContent = "";
+          repAddErr.hidden = true;
+          return;
+        }
+        const check = validateRepoInput(raw);
+        if (!check.ok) {
+          repAddErr.textContent = check.error;
+          repAddErr.hidden = false;
+        } else {
+          repAddErr.textContent = "";
+          repAddErr.hidden = true;
+        }
+      });
       repAddForm.addEventListener("submit", async (e) => {
         e.preventDefault();
-        const entered = repAddInput.value.trim();
-        if (!entered) {
-          repAddErr.textContent = "Please enter a local path or remote Git URL.";
+        const check = validateRepoInput(repAddInput.value);
+        if (!check.ok) {
+          repAddErr.textContent = check.error;
           repAddErr.hidden = false;
           return;
         }
         repAddErr.textContent = "";
         repAddErr.hidden = true;
         if (pickerDialog && pickerDialog.open) pickerDialog.close();
-        const ok = await loadWorkspaceProject(entered, false);
+        const ok = await loadWorkspaceProject(check.value, false);
         if (ok) {
           repAddInput.value = "";
         } else if (pickerDialog) {
@@ -7475,17 +8785,33 @@
       });
     }
     if (form && input && errNode && dialog) {
+      input.addEventListener("input", () => {
+        const raw = input.value;
+        if (!raw.trim()) {
+          errNode.textContent = "";
+          errNode.hidden = true;
+          return;
+        }
+        const check = validateRepoInput(raw);
+        if (!check.ok) {
+          errNode.textContent = check.error;
+          errNode.hidden = false;
+        } else {
+          errNode.textContent = "";
+          errNode.hidden = true;
+        }
+      });
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
-        const entered = input.value.trim();
-        if (!entered) {
-          errNode.textContent = "Please enter a local path or remote Git URL.";
+        const check = validateRepoInput(input.value);
+        if (!check.ok) {
+          errNode.textContent = check.error;
           errNode.hidden = false;
           return;
         }
         errNode.textContent = "";
         errNode.hidden = true;
-        const ok = await loadWorkspaceProject(entered, false);
+        const ok = await loadWorkspaceProject(check.value, false);
         if (ok) {
           dialog.close();
         } else {

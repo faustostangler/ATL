@@ -188,5 +188,38 @@ _Avoid_: Additive node count, single-focus-only highlight
 A strongly connected component of two or more contexts or modules (computed deterministically via Tarjan's algorithm in `atl.atlas_synthesis.domain.graph_builder`) emitted under `edges["cycles"]` so Blueprint Graph and DSM Matrix can highlight circular coupling via redundant non-color visual channels and `"Cycles only"` filtering.
 _Avoid_: Unclassified loop, color-only cycle warning
 
+**Recent Churn**:
+The count of distinct merge-aware commits touching a repository entity within a bounded recency window ending at the selected snapshot: either the last 20 commits (`recent_churn_20`) or the last 30 days (`recent_churn_30d`).
+_Avoid_: All-time churn, first-parent-only touch count
+
+**Operational Dormancy**:
+The deterministic classification of modules using merge-aware recency (`first_seen_*`, `last_touch_*`, `age_commits`, `age_days`, `commits_since_last_touch`, `days_since_last_touch`), `recent_churn_*`, coupling, and visible configurable rules/windows, excluding new modules (`ageCommits < minAgeCommits`) from dormant categories and surfacing an honest unavailable state when churn is absent.
+_Avoid_: Dead code detection, guessed staleness
+
+**Hotspot Candidate**:
+A module exhibiting high complexity or coupling combined with high recent churn (`hotspot_candidate`), flagged as a priority candidate for review or refactoring.
+_Avoid_: Confirmed bug, bad file
+
+**Stable Foundation Candidate**:
+A mature module (`age_commits >= min_age_commits`) with high fan-in and low recent churn (`stable_foundation_candidate`), indicating widely depended-upon infrastructure that changes infrequently.
+_Avoid_: Legacy junk, dead module
+
+**Risk Dormancy Candidate**:
+A mature module (`age_commits >= min_age_commits`) with high complexity or fan-in and prolonged inactivity (`risk_dormancy_candidate`), indicating concentrated knowledge or maintenance risk if future edits become necessary.
+_Avoid_: Abandoned repo, safe-to-delete code
+
+**Structural Orphan Candidate**:
+A mature dormant module with zero internal fan-in (`structural_orphan_candidate`), always paired with an explicit non-dead-code caveat noting that it may serve as an entry point, plugin, reflection target, test harness, or external API.
+_Avoid_: Dead code, unused file to delete
+
+**Declared Frozen**:
+A module explicitly marked as intentionally frozen via repository configuration or metadata (`declared_frozen`), excluded from risk-dormancy alerts while remaining visible in category filters.
+_Avoid_: Silently ignored file, auto-frozen module
+
+**Dual-Channel Node Sizing**:
+The Blueprint Graph visual encoding pairing active Lens **color** with an independent **size metric** selector (`uniform`, `loc`, `complexity_max`, `churn`, `recent_churn`, `symbols`, `fan_in`, `fan_out`, `doc_coverage`, `mapped_tests`), an explicit unit/min/max legend, and a dashed `.metric-unavailable` state when data is absent (never mapped to zero).
+_Avoid_: Single-channel node size, zero-filled missing metric
+
+
 
 

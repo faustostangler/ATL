@@ -25,7 +25,14 @@ class _AtlasRequestHandler(SimpleHTTPRequestHandler):
     """HTTP handler serving `atlas.html` for `/` and suppressing access spam."""
 
     def do_GET(self) -> None:
-        """Serve `atlas.html` when the client requests the root path `/`."""
+        """Serve `atlas.html` for `/` and return 204 for `/favicon.ico`."""
+
+        # Suppress noisy browser favicon 404 responses with explicit 204 No Content.
+        if urlsplit(self.path).path == "/favicon.ico":
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
 
         # Route bare root requests directly to the bundled single-file Cockpit.
         if self.path == "/":
@@ -146,8 +153,16 @@ class _WorkspaceRequestHandler(BaseHTTPRequestHandler):
         return parsed
 
     def do_GET(self) -> None:
-        """Handle GET requests for `/`, `/assets/<file>`, and `/api/projects`."""
+        """Handle GET requests for `/`, `/favicon.ico`, `/assets/*`, and `/api/projects`."""
         parsed_path = unquote(urlsplit(self.path).path)
+
+        # Suppress noisy browser favicon 404 responses with explicit 204 No Content.
+        if parsed_path == "/favicon.ico":
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self._send_security_headers()
+            self.end_headers()
+            return
 
         # Serve the lightweight HTML Server Shell at root.
         if parsed_path == "/":
@@ -269,6 +284,38 @@ class _WorkspaceRequestHandler(BaseHTTPRequestHandler):
                 result = self.workspace_service.cancel_project_refresh(slug)
             except InvalidSlugError as exc:
                 self._send_json(400, {"error": str(exc)})
+                return
+            self._send_json(200, result)
+            return
+
+        # Rename project display alias without altering slug or git repository path.
+        if parsed_path.startswith("/api/projects/") and parsed_path.endswith("/rename"):
+            slug = parsed_path.removeprefix("/api/projects/").removesuffix("/rename")
+            display_name = body.get("display_name")
+            if not isinstance(display_name, str):
+                self._send_json(400, {"error": "display_name must be a string"})
+                return
+            try:
+                updated_meta = self.workspace_service.rename_project(slug, display_name)
+            except (InvalidSlugError, ValueError) as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+            except (LookupError, FileNotFoundError) as exc:
+                self._send_json(404, {"error": str(exc)})
+                return
+            self._send_json(200, asdict(updated_meta))
+            return
+
+        # Remove project from repertoire list and cache without deleting target git repo.
+        if parsed_path.startswith("/api/projects/") and parsed_path.endswith("/remove"):
+            slug = parsed_path.removeprefix("/api/projects/").removesuffix("/remove")
+            try:
+                result = self.workspace_service.remove_project_from_list(slug)
+            except (InvalidSlugError, ValueError) as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+            except (LookupError, FileNotFoundError) as exc:
+                self._send_json(404, {"error": str(exc)})
                 return
             self._send_json(200, result)
             return
