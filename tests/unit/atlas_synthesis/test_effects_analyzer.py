@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -69,7 +71,9 @@ def test_version_and_canonical_categories_contract() -> None:
         ("import requests\ndef f(u):\n    return requests.get(u)\n", "network"),
         ("import httpx\ndef f(u):\n    return httpx.get(u)\n", "network"),
         (
-            "from http.server import ThreadingHTTPServer\ndef f():\n    return ThreadingHTTPServer\n",
+            "from http.server import ThreadingHTTPServer\n"
+            "def f():\n"
+            "    return ThreadingHTTPServer\n",
             "network",
         ),
         ("from http.server import HTTPServer\ndef f():\n    return HTTPServer\n", "network"),
@@ -106,7 +110,8 @@ def test_detects_all_canonical_effect_categories(code: str, expected_category: s
     assert expected_category in categories
     for ev in fn["effects"]:
         assert ev["file"] == "src/pkg/sample.py"
-        assert isinstance(ev["line"], int) and ev["line"] >= 1
+        assert isinstance(ev["line"], int)
+        assert ev["line"] >= 1
         assert ev["api"]
         assert ev["category"] in EFFECT_CATEGORIES
 
@@ -281,14 +286,16 @@ def test_compute_effect_boundary_paths_bfs_shortest_and_depth_limit() -> None:
 
 def test_summarize_commit_effects_with_explicit_denominators() -> None:
     """Verify repo and per-context summaries include analyzed and total denominators."""
-    modules_payload = [
+    modules_payload: list[dict[str, Any]] = [
         {
             "module_name": "pkg.alpha.svc",
             "context": "alpha",
             "effects": {
                 "table_version": "1.0.0",
                 "analyzed": True,
-                "category_counts": {cat: (2 if cat == "network" else 0) for cat in EFFECT_CATEGORIES},
+                "category_counts": {
+                    cat: (2 if cat == "network" else 0) for cat in EFFECT_CATEGORIES
+                },
                 "purity_summary": {
                     "declared_pure": 0,
                     "no_known_effect_collected": 1,
@@ -301,14 +308,18 @@ def test_summarize_commit_effects_with_explicit_denominators() -> None:
                 {
                     "id": "fn:pkg.alpha.svc.call",
                     "purity_state": "has_known_effects",
-                    "effects": [{"file": "a.py", "line": 3, "api": "requests.get", "category": "network"}],
+                    "effects": [
+                        {"file": "a.py", "line": 3, "api": "requests.get", "category": "network"}
+                    ],
                     "boundary_paths": [
                         {
                             "target": "fn:pkg.beta.io.write",
                             "path": ["fn:pkg.alpha.svc.call", "fn:pkg.beta.io.write"],
                             "depth": 1,
                             "categories": ["write"],
-                            "evidences": [{"file": "b.py", "line": 5, "api": "open", "category": "write"}],
+                            "evidences": [
+                                {"file": "b.py", "line": 5, "api": "open", "category": "write"}
+                            ],
                         }
                     ],
                 },
@@ -360,7 +371,10 @@ def test_summarize_commit_effects_with_explicit_denominators() -> None:
     assert len(summary["cross_context_boundary_paths"]) == 1
 
 
-@given(x=st.integers(min_value=-1000, max_value=1000), y=st.integers(min_value=-1000, max_value=1000))
+@given(
+    x=st.integers(min_value=-1000, max_value=1000),
+    y=st.integers(min_value=-1000, max_value=1000),
+)
 def test_classification_determinism_property(x: int, y: int) -> None:
     """Property: repeated analysis on identical source produces identical output."""
     source = f"def calc(a={x}, b={y}):\n    return a + b\n"

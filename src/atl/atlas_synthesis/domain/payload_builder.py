@@ -21,6 +21,14 @@ from atl.atlas_synthesis.domain.documents import (
     extract_doc_id_from_path,
     parse_adr_spec_document,
 )
+from atl.atlas_synthesis.domain.effects_analyzer import (
+    EFFECT_CATEGORIES,
+    EFFECTS_TABLE_VERSION,
+    PURITY_STATES,
+    analyze_module_effects,
+    compute_effect_boundary_paths,
+    summarize_commit_effects,
+)
 from atl.atlas_synthesis.domain.errors import SnapshotMismatchError
 from atl.atlas_synthesis.domain.graph_builder import build_edges, slice_snippet
 from atl.atlas_synthesis.domain.metrics import (
@@ -100,8 +108,10 @@ def _serialize_callable(
     rev: str,
     repo_path: str,
     source_lookup: SourceLookup | None,
+    *,
+    mod_effects: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Serialize a `FunctionInfo` record with its capped source snippet."""
+    """Serialize a `FunctionInfo` record with its capped source snippet and effect data."""
     source = source_lookup(rev, repo_path) if source_lookup is not None else None
     snippet = slice_snippet(
         source=source,
@@ -110,6 +120,16 @@ def _serialize_callable(
         decorator_count=len(fn.decorators),
     )
     qname = fn.qualified_name or fn.name
+    analyzed = bool(mod_effects and mod_effects.get("analyzed"))
+    fn_effect = mod_effects.get("by_function", {}).get(qname) if mod_effects else None
+    if fn_effect is not None:
+        purity_state = str(fn_effect["purity_state"])
+        effects_list = list(fn_effect["effects"])
+        unknown_calls = list(fn_effect["unknown_calls"])
+    else:
+        purity_state = "no_known_effect_collected" if analyzed else "unavailable"
+        effects_list = []
+        unknown_calls = []
     return {
         "id": f"fn:{module_name}.{qname}",
         "name": fn.name,
@@ -129,6 +149,10 @@ def _serialize_callable(
         "comments": list(fn.comments),
         "complexity": fn.complexity,
         "snippet": snippet,
+        "purity_state": purity_state,
+        "effects": effects_list,
+        "unknown_calls": unknown_calls,
+        "boundary_paths": [],
     }
 
 
@@ -139,10 +163,19 @@ def _serialize_class(
     repo_path: str,
     churn: int,
     source_lookup: SourceLookup | None,
+    *,
+    mod_effects: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Serialize a `ClassInfo` record including fields, enums, compositions, and methods."""
     methods = [
-        _serialize_callable(method, module_name, rev, repo_path, source_lookup)
+        _serialize_callable(
+            method,
+            module_name,
+            rev,
+            repo_path,
+            source_lookup,
+            mod_effects=mod_effects,
+        )
         for method in cls.methods
     ]
     return {
@@ -531,6 +564,13 @@ def _build_commit_entry(
         acc["type_aliases"] += len(mod.type_aliases)
         acc["complexity_sum"] += complexity_sum
 
+        mod_source = (
+            source_lookup(snapshot.rev, mod.path)
+            if (source_lookup is not None and mod.path.endswith(".py"))
+            else None
+        )
+        mod_effects = analyze_module_effects(mod_source, mod.path, mod.module)
+
         classes_payload = [
             _serialize_class(
                 cls=cls,
@@ -539,6 +579,7 @@ def _build_commit_entry(
                 repo_path=mod.path,
                 churn=state.cls_churn.get((mod.module, cls.name), 0),
                 source_lookup=source_lookup,
+                mod_effects=mod_effects,
             )
             for cls in mod.classes
         ]
@@ -549,6 +590,7 @@ def _build_commit_entry(
                 rev=snapshot.rev,
                 repo_path=mod.path,
                 source_lookup=source_lookup,
+                mod_effects=mod_effects,
             )
             for fn in mod.functions
         ]
@@ -613,6 +655,7 @@ def _build_commit_entry(
                 "coverage_pct": coverage_pct,
                 "quality_state": quality_state,
                 "source_preview": _build_source_preview(source_lookup, snapshot.rev, mod.path),
+                "effects": mod_effects,
                 "mapped_tests": mapped_tests,
                 "refs": sorted(state.mod_refs.get(mod.path, set())),
                 "classes": classes_payload,
@@ -660,6 +703,42 @@ def _build_commit_entry(
     max_churn = max((int(m["churn"]) for m in modules_payload), default=0)
 
     edges_payload = build_edges(snapshot)
+
+    # Compute shortest boundary call paths to effectful callables and attach per function.
+    func_effects_map: dict[str, list[dict[str, Any]]] = {}
+    for mod_dict in modules_payload:
+        for fn_dict in mod_dict["functions"]:
+            if fn_dict["effects"]:
+                func_effects_map[fn_dict["id"]] = fn_dict["effects"]
+        for cls_dict in mod_dict["classes"]:
+            for meth_dict in cls_dict["methods"]:
+                if meth_dict["effects"]:
+                    func_effects_map[meth_dict["id"]] = meth_dict["effects"]
+
+    boundary_paths_map = compute_effect_boundary_paths(
+        edges_payload["call_edges"],
+        func_effects_map,
+    )
+    for mod_dict in modules_payload:
+        for fn_dict in mod_dict["functions"]:
+            fn_dict["boundary_paths"] = boundary_paths_map.get(fn_dict["id"], [])
+        for cls_dict in mod_dict["classes"]:
+            for meth_dict in cls_dict["methods"]:
+                meth_dict["boundary_paths"] = boundary_paths_map.get(meth_dict["id"], [])
+
+    effects_summary = summarize_commit_effects(modules_payload, edges_payload)
+    empty_ctx_effects = {
+        "table_version": EFFECTS_TABLE_VERSION,
+        "total_modules": 0,
+        "analyzed_modules": 0,
+        "total_functions": 0,
+        "analyzed_functions": 0,
+        "category_counts": {cat: 0 for cat in EFFECT_CATEGORIES},
+        "purity_counts": {st: 0 for st in PURITY_STATES},
+    }
+    for ctx_dict in contexts_payload:
+        ctx_dict["effects"] = effects_summary["by_context"].get(ctx_dict["name"], empty_ctx_effects)
+
     architecture_rules_payload = evaluate_architecture_rules(
         rule_set,
         contexts_payload,
@@ -737,6 +816,7 @@ def _build_commit_entry(
         "edges": edges_payload,
         "architecture_rules": architecture_rules_payload,
         "coverage_status": coverage_report.to_dict(),
+        "effects_summary": effects_summary,
     }
 
 
