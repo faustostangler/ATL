@@ -30,7 +30,7 @@
           <button type="button" class="btn btn-sm btn-projects-trigger" id="btn-open-projects" title="Open Project Repertoire modal">Projects</button>
           <select id="project-select" class="select-input project-select" aria-label="Active workspace repository"></select>
           <button type="button" class="btn btn-sm" id="btn-add-repo" title="Load repository from local path or Git URL">+ Repo</button>
-          <button type="button" class="btn btn-sm" id="btn-rebuild-project" title="Force rebuild active project">Rebuild</button>
+          <button type="button" class="btn btn-sm" id="btn-rebuild-project" title="Rebuild: re-walk Git history and re-parse AST snapshots from scratch, replacing the cached index" aria-label="Rebuild: re-walk Git history and re-parse AST snapshots from scratch, replacing the cached index">Rebuild</button>
           <span class="pill pill-slate project-status-pill" id="project-status-pill" hidden></span>
           <span class="pill pill-slate snapshot-age-pill" id="snapshot-age-pill" hidden></span>
         </div>
@@ -69,6 +69,12 @@
         <div class="time-controls" aria-label="Commit timeline navigation">
           <button type="button" class="btn btn-icon btn-sm" id="btn-prev-commit" aria-label="Previous commit">←</button>
           <button type="button" class="btn btn-icon btn-sm" id="btn-play-toggle" aria-pressed="false" aria-label="Play commit evolution">▶</button>
+          <select id="play-speed-select" class="select-input play-speed-select" aria-label="Playback speed">
+            <option value="0.5">0.5x</option>
+            <option value="1" selected>1x</option>
+            <option value="2">2x</option>
+          </select>
+          <button type="button" class="btn btn-sm" id="btn-return-latest" title="Jump to latest commit on active branch" aria-label="Jump to latest commit on active branch">Latest</button>
           <button type="button" class="btn btn-icon btn-sm" id="btn-next-commit" aria-label="Next commit">→</button>
 
           <div class="slider-track-wrap">
@@ -119,7 +125,7 @@
         <select id="lens-select" class="select-input">
           <option value="architecture">Architecture</option>
           <option value="diff">Diff (+/~/-)</option>
-          <option value="hotspots">Hotspots (Churn × CC)</option>
+          <option value="hotspots">Hotspots &amp; Dormancy</option>
           <option value="quality">Quality (Tests &amp; Docs)</option>
           <option value="adr">ADR / SPEC</option>
         </select>
@@ -222,6 +228,20 @@
                 <button type="button" class="btn btn-sm" id="btn-z1-collapse-all">Collapse Contexts</button>
                 <button type="button" class="btn btn-sm" id="btn-z1-expand-all">Expand All</button>
               </div>
+
+              <label for="graph-size-metric" class="inline-label">Size</label>
+              <select id="graph-size-metric" class="select-input" aria-label="Blueprint node size metric">
+                <option value="uniform">Uniform</option>
+                <option value="loc">LOC</option>
+                <option value="complexity_max">Max CC</option>
+                <option value="churn">All-Time Churn</option>
+                <option value="recent_churn">Recent Churn</option>
+                <option value="symbols">Symbols</option>
+                <option value="fan_in">Fan-In</option>
+                <option value="fan_out">Fan-Out</option>
+                <option value="doc_coverage">Doc Coverage</option>
+                <option value="mapped_tests">Mapped Tests</option>
+              </select>
 
               <label for="attention-filter-select" class="inline-label">Attention</label>
               <select id="attention-filter-select" class="select-input" aria-label="Attention overlay filter">
@@ -495,10 +515,17 @@
 
       <div class="repertoire-forms">
         <form id="repertoire-add-form" class="repertoire-inline-form">
-          <input type="text" id="repertoire-add-input" class="search-input mono" placeholder="/path/to/repo or https://github.com/owner/repo" autocomplete="off" aria-label="Repository local path or remote Git URL">
+          <input type="text" id="repertoire-add-input" class="search-input mono" placeholder="/path/to/local/repo or https://github.com/owner/repo" autocomplete="off" aria-label="Repository local path or remote Git URL">
           <button type="submit" class="btn btn-active" id="btn-repertoire-add">Load &amp; Save</button>
         </form>
-        <p id="repertoire-add-error" class="repo-path-error" role="alert" hidden></p>
+        <div class="repertoire-examples" aria-label="Supported repository input examples">
+          <span class="repertoire-examples-label">Examples:</span>
+          <code class="mono">/path/to/local/repo</code>
+          <code class="mono">https://github.com/owner/repo</code>
+          <code class="mono">git@github.com:owner/repo.git</code>
+        </div>
+        <p id="repertoire-add-error" class="repo-path-error repertoire-validation-msg" role="alert" hidden></p>
+        <p id="repertoire-clone-disclosure" class="repertoire-disclosure">Local paths are read in place and never modified. Remote repositories are cloned to the local ATL cache using your system SSH/credential helper; ATL never stores credentials.</p>
 
         <form id="repertoire-workspace-form" class="repertoire-inline-form">
           <input type="text" id="repertoire-workspace-input" class="search-input mono" placeholder="Add local workspace folder to scan (e.g. /home/user/Projects)" autocomplete="off" aria-label="Local workspace directory to track">

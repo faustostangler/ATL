@@ -2934,3 +2934,125 @@ mark.tree-match,
   padding: 10px 0 4px;
   gap: 8px;
 }
+
+/* ── Wave 18b: Dual-Channel Sizing, Search, Repertoire, Exports & Play ────── */
+.metric-unavailable {
+  border-style: dashed;
+  border-color: #94a3b8;
+  opacity: 0.88;
+}
+
+.search-group-header {
+  padding: 6px 10px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+  list-style: none;
+}
+
+.search-match {
+  background: #fef08a;
+  color: #0f172a;
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+.repertoire-examples {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.repertoire-examples-label {
+  font-weight: 600;
+}
+
+.repertoire-examples code {
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  border-radius: 4px;
+  padding: 1px 5px;
+  color: #0f172a;
+}
+
+.repertoire-disclosure {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  padding: 6px 9px;
+  line-height: 1.4;
+}
+
+.repertoire-validation-msg {
+  font-size: 11.5px;
+  margin-top: 2px;
+}
+
+.project-card-rename-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.project-card-rename-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  padding: 3px 6px;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+}
+
+.project-card-meta-line {
+  font-size: 11px;
+  color: var(--text-muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.project-card-status-note {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.project-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.btn-danger-outline {
+  color: #b91c1c;
+  border-color: #fca5a5;
+}
+
+.btn-danger-outline:hover:not(:disabled) {
+  background: #fee2e2;
+  border-color: #ef4444;
+}
+
+.play-speed-select {
+  width: auto;
+  min-width: 58px;
+  padding: 2px 4px;
+  font-size: 11.5px;
+}
+
+.exports-popover-context {
+  white-space: pre-line;
+  line-height: 1.4;
+}
