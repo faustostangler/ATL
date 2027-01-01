@@ -530,7 +530,7 @@ def test_workspace_service_cancel_preserves_cached_payload_and_reports_progress(
 
 
 def test_workspace_service_rename_metadata_and_non_destructive_remove(tmp_path: Path) -> None:
-    """rename_project persists display_name; remove hides and deletes cache without touching repo."""
+    """rename_project persists alias; remove hides/deletes cache and preserves repo."""
     import pytest
 
     from atl.publishing.domain.errors import InvalidSlugError
@@ -556,7 +556,7 @@ def test_workspace_service_rename_metadata_and_non_destructive_remove(tmp_path: 
 
     # Validation rejects empty, oversized, and control-character names.
     for bad_name in ("", "   ", "x" * 81, "bad\nname", "bad\tname"):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="display_name"):
             service.rename_project(slug, bad_name)
 
     with pytest.raises(InvalidSlugError):

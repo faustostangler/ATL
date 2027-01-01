@@ -7,22 +7,27 @@ references, docstring coverage, commit categories, and brand mark derivation.
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 from atl.contracts.ast_types import ModuleSnapshot, RepoSnapshot, SymbolDelta
 from atl.contracts.git_types import WORKTREE_REV, CommitRecord
 
+_SECONDS_PER_DAY = 86_400
 _CONVENTIONAL_PREFIX_RE = re.compile(
     r"^(feat|docs|test|chore|refactor|fix)(?:\([^)]*\))?!?\s*:",
     re.IGNORECASE,
 )
 _BRAND_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 
+TouchMetaEntry = tuple[int, str, int]
+
 
 @dataclass(slots=True)
 class CumulativeState:
     """Clonable per-commit accumulator ensuring strict sibling-branch isolation.
 
-    Tracks distinct touching commit SHA sets alongside derived read-compatible
+    Tracks distinct touching commit SHA sets and per-SHA touch metadata
+    `(commit_index, short_sha, unix_ts)` alongside derived read-compatible
     integer churn dicts so multi-parent merges compute exact ancestor unions
     without double-counting shared commits.
     """
@@ -36,6 +41,8 @@ class CumulativeState:
     mod_touch_shas: dict[str, set[str]] = field(default_factory=dict)
     ctx_touch_shas: dict[str, set[str]] = field(default_factory=dict)
     cls_touch_shas: dict[tuple[str, str], set[str]] = field(default_factory=dict)
+    mod_touch_meta: dict[str, dict[str, TouchMetaEntry]] = field(default_factory=dict)
+    ctx_touch_meta: dict[str, dict[str, TouchMetaEntry]] = field(default_factory=dict)
 
     @classmethod
     def empty(cls) -> "CumulativeState":
@@ -50,6 +57,8 @@ class CumulativeState:
             mod_touch_shas={},
             ctx_touch_shas={},
             cls_touch_shas={},
+            mod_touch_meta={},
+            ctx_touch_meta={},
         )
 
     def copy(self) -> "CumulativeState":
@@ -64,6 +73,8 @@ class CumulativeState:
             mod_touch_shas={key: set(val) for key, val in self.mod_touch_shas.items()},
             ctx_touch_shas={key: set(val) for key, val in self.ctx_touch_shas.items()},
             cls_touch_shas={key: set(val) for key, val in self.cls_touch_shas.items()},
+            mod_touch_meta={key: dict(val) for key, val in self.mod_touch_meta.items()},
+            ctx_touch_meta={key: dict(val) for key, val in self.ctx_touch_meta.items()},
         )
 
     @classmethod
@@ -75,7 +86,7 @@ class CumulativeState:
         # Start from an isolated copy of the first parent state.
         merged = states[0].copy()
 
-        # Union ownership, SHA sets, references, and any manual churn counters.
+        # Union ownership, SHA sets, touch metadata, references, and any manual churn counters.
         for other in states[1:]:
             for path, ctx in other.path_to_context.items():
                 merged.path_to_context.setdefault(path, ctx)
@@ -88,6 +99,16 @@ class CumulativeState:
 
             for cls_key, shas in other.cls_touch_shas.items():
                 merged.cls_touch_shas.setdefault(cls_key, set()).update(shas)
+
+            for path, meta_map in other.mod_touch_meta.items():
+                target_meta = merged.mod_touch_meta.setdefault(path, {})
+                for sha, meta_tup in meta_map.items():
+                    target_meta.setdefault(sha, meta_tup)
+
+            for ctx, meta_map in other.ctx_touch_meta.items():
+                target_meta = merged.ctx_touch_meta.setdefault(ctx, {})
+                for sha, meta_tup in meta_map.items():
+                    target_meta.setdefault(sha, meta_tup)
 
             for path, count in other.mod_churn.items():
                 if path not in merged.mod_touch_shas and path not in merged.mod_churn:
@@ -125,15 +146,16 @@ def update_cumulative_metrics(
     commit: CommitRecord,
     snapshot: RepoSnapshot,
     deltas: Sequence[SymbolDelta],
+    commit_index: int = 0,
 ) -> CumulativeState:
-    """Advance cumulative churn and ADR/SPEC reference sets for one commit."""
+    """Advance cumulative churn, touch metadata, and ADR/SPEC reference sets for one commit."""
 
     # Register current snapshot file-to-context ownership before attributing touches.
     for mod in snapshot.modules:
         if mod.context:
             state.path_to_context[mod.path] = mod.context
 
-    # Carry forward prior history and ownership on renamed or copied files.
+    # Carry forward prior history, touch metadata, and ownership on renamed or copied files.
     for change in commit.changed_files:
         if change.previous_path:
             old_path = change.previous_path
@@ -142,17 +164,23 @@ def update_cumulative_metrics(
                 state.mod_touch_shas.setdefault(new_path, set()).update(
                     state.mod_touch_shas[old_path]
                 )
+            if old_path in state.mod_touch_meta:
+                target_meta = state.mod_touch_meta.setdefault(new_path, {})
+                for sha, meta_tup in state.mod_touch_meta[old_path].items():
+                    target_meta.setdefault(sha, meta_tup)
             if old_path in state.mod_refs:
                 state.mod_refs.setdefault(new_path, set()).update(state.mod_refs[old_path])
             if new_path not in state.path_to_context and old_path in state.path_to_context:
                 state.path_to_context[new_path] = state.path_to_context[old_path]
 
-    # Record distinct commit SHA touches and ADR/SPEC references per module.
+    # Record distinct commit SHA touches, touch metadata, and ADR/SPEC references per module.
+    touch_entry: TouchMetaEntry = (commit_index, commit.short_sha, commit.file_ts)
     touched_contexts: set[str] = set()
     for change in commit.changed_files:
         repo_path = change.repo_path
         mod_shas = state.mod_touch_shas.setdefault(repo_path, set())
         mod_shas.add(commit.sha)
+        state.mod_touch_meta.setdefault(repo_path, {}).setdefault(commit.sha, touch_entry)
         state.mod_churn[repo_path] = len(mod_shas)
         if commit.refs:
             state.mod_refs.setdefault(repo_path, set()).update(commit.refs)
@@ -160,10 +188,11 @@ def update_cumulative_metrics(
         if ctx is not None:
             touched_contexts.add(ctx)
 
-    # Record distinct commit SHA touches and references per bounded context.
+    # Record distinct commit SHA touches, touch metadata, and references per bounded context.
     for ctx in touched_contexts:
         ctx_shas = state.ctx_touch_shas.setdefault(ctx, set())
         ctx_shas.add(commit.sha)
+        state.ctx_touch_meta.setdefault(ctx, {}).setdefault(commit.sha, touch_entry)
         state.ctx_churn[ctx] = len(ctx_shas)
         if commit.refs:
             state.ctx_refs.setdefault(ctx, set()).update(commit.refs)
@@ -227,10 +256,86 @@ def derive_brand_mark(repo_name: str) -> str:
     return "".join(token[0] for token in tokens)[:4].upper()
 
 
+def summarize_touch_window(
+    touch_meta: dict[str, TouchMetaEntry] | None,
+    *,
+    current_index: int,
+    current_ts: int,
+    window_commits: int = 20,
+    window_days: int = 30,
+) -> dict[str, Any]:
+    """Summarize recency and bounded sliding-window churn from SHA-keyed touch metadata."""
+    if not touch_meta:
+        return {
+            "first_seen_sha": "",
+            "first_seen_ts": 0,
+            "first_seen_index": -1,
+            "last_touch_sha": "",
+            "last_touch_ts": 0,
+            "last_touch_index": -1,
+            "age_commits": 0,
+            "age_days": 0,
+            "commits_since_last_touch": 0,
+            "days_since_last_touch": 0,
+            "recent_churn_20": 0,
+            "recent_churn_30d": 0,
+            "touch_indices": [],
+            "touch_timestamps": [],
+        }
+
+    # Sort touch records chronologically by commit index, unix timestamp, and short SHA.
+    entries = sorted(touch_meta.values(), key=lambda item: (item[0], item[2], item[1]))
+    first_idx, first_short, first_ts = entries[0]
+    last_idx, last_short, last_ts = entries[-1]
+
+    # Compute age and inactivity distances in commits and whole days.
+    age_commits = max(0, current_index - first_idx)
+    age_days = (
+        max(0, (current_ts - first_ts) // _SECONDS_PER_DAY)
+        if (current_ts > 0 and first_ts > 0)
+        else 0
+    )
+    commits_since_last = max(0, current_index - last_idx)
+    days_since_last = (
+        max(0, (current_ts - last_ts) // _SECONDS_PER_DAY)
+        if (current_ts > 0 and last_ts > 0)
+        else 0
+    )
+
+    # Count distinct touches inside bounded commit and day sliding windows.
+    min_window_idx = current_index - window_commits + 1
+    min_window_ts = current_ts - window_days * _SECONDS_PER_DAY
+    recent_churn_20 = sum(1 for idx, _sha, _ts in entries if min_window_idx <= idx <= current_index)
+    recent_churn_30d = (
+        sum(1 for _idx, _sha, ts in entries if ts > 0 and min_window_ts <= ts <= current_ts)
+        if current_ts > 0
+        else 0
+    )
+
+    return {
+        "first_seen_sha": first_short,
+        "first_seen_ts": first_ts,
+        "first_seen_index": first_idx,
+        "last_touch_sha": last_short,
+        "last_touch_ts": last_ts,
+        "last_touch_index": last_idx,
+        "age_commits": age_commits,
+        "age_days": age_days,
+        "commits_since_last_touch": commits_since_last,
+        "days_since_last_touch": days_since_last,
+        "recent_churn_20": recent_churn_20,
+        "recent_churn_30d": recent_churn_30d,
+        "touch_indices": sorted(idx for idx, _sha, _ts in entries),
+        "touch_timestamps": sorted(ts for _idx, _sha, ts in entries),
+    }
+
+
 __all__: list[str] = [
     "CumulativeState",
+    "TouchMetaEntry",
     "classify_commit_category",
     "compute_docstring_coverage",
     "derive_brand_mark",
+    "summarize_touch_window",
     "update_cumulative_metrics",
 ]

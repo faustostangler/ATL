@@ -387,7 +387,7 @@ def test_merge_from_property_exact_union_without_double_count(
 
 
 def test_touch_meta_copy_merge_and_rename_carry_forward() -> None:
-    """Verify mod_touch_meta and ctx_touch_meta isolate on copy, union on merge, and follow renames."""
+    """Verify touch metadata isolates on copy, unions on merge, and follows renames."""
     mod_a = ModuleSnapshot(module="acme.a", path="src/a.py", context="alpha")
     mod_b = ModuleSnapshot(module="acme.b", path="src/b.py", context="beta")
 

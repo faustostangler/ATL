@@ -20,6 +20,7 @@ from atl.atlas_synthesis.domain.metrics import (
     classify_commit_category,
     compute_docstring_coverage,
     derive_brand_mark,
+    summarize_touch_window,
     update_cumulative_metrics,
 )
 from atl.contracts.ast_types import (
@@ -515,6 +516,11 @@ def _build_commit_entry(
             tests_by_mod.get(mod.module, []),
             key=lambda item: str(item["path"]),
         )
+        mod_recency = summarize_touch_window(
+            state.mod_touch_meta.get(mod.path),
+            current_index=index,
+            current_ts=commit.file_ts,
+        )
         modules_payload.append(
             {
                 "id": f"mod:{mod.module}",
@@ -546,6 +552,7 @@ def _build_commit_entry(
                     {"name": t.name, "value": t.value, "lineno": t.lineno} for t in mod.type_aliases
                 ],
                 "churn": state.mod_churn.get(mod.path, 0),
+                **mod_recency,
                 "complexity_max": complexity_max,
                 "complexity_sum": complexity_sum,
                 "docstring_coverage": compute_docstring_coverage(mod),
@@ -570,6 +577,11 @@ def _build_commit_entry(
             "type_aliases": acc["type_aliases"],
             "complexity_sum": acc["complexity_sum"],
             "churn": state.ctx_churn.get(ctx_name, 0),
+            **summarize_touch_window(
+                state.ctx_touch_meta.get(ctx_name),
+                current_index=index,
+                current_ts=commit.file_ts,
+            ),
             "test_count": sum(test_files_by_ctx.get(ctx_name, {}).values()),
             "refs": sorted(state.ctx_refs.get(ctx_name, set())),
             "doc": _build_context_doc_payload(
@@ -726,7 +738,7 @@ def build_atlas_payload(
         state = (
             CumulativeState.merge_from(parent_states) if parent_states else CumulativeState.empty()
         )
-        update_cumulative_metrics(state, commit, snapshot, deltas)
+        update_cumulative_metrics(state, commit, snapshot, deltas, commit_index=index)
         state_by_sha[commit.sha] = state
         _update_lineage_history(lineage_records, index, commit, deltas)
 

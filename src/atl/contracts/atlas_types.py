@@ -235,6 +235,11 @@ class ProjectMetadata:
         updated_at: ISO-8601 UTC timestamp of last cache update (empty if unbuilt).
         status: Whether the project payload is cached or not yet built.
         has_offline_html: True when an exported `atlas.html` exists in cache.
+        source_kind: Origin kind (`"local"` or `"remote"`).
+        source_url: Remote repository URL when `source_kind` is `"remote"`.
+        display_name: Optional user-assigned alias shown in the Project Repertoire.
+        last_accessed_at: ISO-8601 UTC timestamp when the project was last loaded.
+        payload_size_bytes: Size in bytes of cached `atlas_data.json` (0 when absent).
     """
 
     slug: str
@@ -247,3 +252,6 @@ class ProjectMetadata:
     has_offline_html: bool = False
     source_kind: Literal["local", "remote"] = "local"
     source_url: str = ""
+    display_name: str = ""
+    last_accessed_at: str = ""
+    payload_size_bytes: int = 0

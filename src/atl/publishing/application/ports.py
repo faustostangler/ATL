@@ -93,6 +93,30 @@ class ProjectCacheStorePort(Protocol):
         """Persist discovered workspace repository metadata snapshot."""
         ...
 
+    def load_project_aliases(self) -> dict[str, str]:
+        """Return persisted project display-name aliases keyed by slug."""
+        ...
+
+    def set_project_alias(self, slug: str, display_name: str) -> dict[str, str]:
+        """Persist or clear a project display-name alias keyed by validated slug."""
+        ...
+
+    def load_hidden_paths(self) -> list[str]:
+        """Return sorted hidden repository paths excluded from listing."""
+        ...
+
+    def hide_project_path(self, repo_path: str) -> list[str]:
+        """Hide a repository path from repertoire listing and return updated list."""
+        ...
+
+    def unhide_project_path(self, repo_path: str) -> list[str]:
+        """Unhide a repository path so it reappears in repertoire listing."""
+        ...
+
+    def delete_project_cache(self, slug: str) -> bool:
+        """Delete cached artifacts strictly under `<data_dir>/projects/<slug>`."""
+        ...
+
 
 class WorkspaceServicePort(Protocol):
     """Port interface consumed by the Workspace Server HTTP layer."""
@@ -137,6 +161,14 @@ class WorkspaceServicePort(Protocol):
 
     def export_project(self, slug: str) -> dict[str, Any]:
         """Export self-contained offline `atlas.html` for a cached project slug."""
+        ...
+
+    def rename_project(self, slug: str, display_name: str) -> ProjectMetadata:
+        """Update the persisted display-name alias for a validated project slug."""
+        ...
+
+    def remove_project_from_list(self, slug: str) -> dict[str, Any]:
+        """Hide project from repertoire and delete its cache without touching git repo."""
         ...
 
 
