@@ -112,3 +112,11 @@ _Avoid_: Pre-fetch, remote pull
 A stdlib `urllib.request` implementation of `GitRepositoryPort` (`GitHubApiRepositoryAdapter`) invoked automatically for GitHub URLs when an Ephemeral Bare Clone fails, using memoized `blob_sha` caching and rate-limit error mapping.
 _Avoid_: REST scraper, GitHub sync
 
+**Polyglot Repository**:
+A repository containing source files across one or more supported language ecosystems (Python, TypeScript/JavaScript, Go, or Rust) identified via manifests (`pyproject.toml`, `package.json`, `Cargo.toml`, `go.mod`) or `.` root fallback.
+_Avoid_: Multi-lang dump, mixed folder
+
+**Language Extractor**:
+A concrete adapter implementing `LanguageExtractorPort` for one language family (`PythonAstExtractor`, `TypeScriptJsExtractor`, `GoExtractor`, or `RustExtractor`) that parses source text statically into immutable `ModuleSnapshot` and `TestModuleInfo` records.
+_Avoid_: Syntax script, parser plugin
+

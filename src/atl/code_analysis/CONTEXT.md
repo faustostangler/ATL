@@ -5,8 +5,16 @@ Parses source files into immutable AST snapshots, classifies modules into archit
 ## Language
 
 **LanguageExtractorPort**:
-The application-layer `Protocol` defining extension-based source and test module extraction, serving as the V2 `tree-sitter` multi-language extension seam.
+The application-layer `Protocol` defining extension-based source and test module extraction across Python (`PythonAstExtractor`) and `tree-sitter` adapters (`TypeScriptJsExtractor`, `GoExtractor`, `RustExtractor`).
 _Avoid_: Parser helper, AST script
+
+**Tree-Sitter Extractors**:
+Targeted `abi3` concrete syntax tree adapters in `atl.code_analysis.infrastructure.tree_sitter_extractor` (`TypeScriptJsExtractor`, `GoExtractor`, `RustExtractor`) wired through `default_language_extractors()` alongside `PythonAstExtractor`.
+_Avoid_: Regex scraper, monolithic grammar pack
+
+**Ignored Vendor Directories**:
+Generated or third-party directory segments (`node_modules/`, `dist/`, `build/`, `.next/`, `target/`, `vendor/`, `.venv/`, `__pycache__/`, `coverage/`) excluded by `BuildRepoSnapshotUseCase` before file reads or parsing.
+_Avoid_: Blacklist globs, ignore hack
 
 **RevisionFileSourcePort**:
 The minimal structural `Protocol` allowing `code_analysis` to list and read files at any revision without importing `git_history`.
