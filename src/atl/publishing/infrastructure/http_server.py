@@ -11,7 +11,7 @@ from functools import partial
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from atl.publishing.application.ports import WorkspaceServicePort
 from atl.publishing.application.use_cases import RenderServerShellUseCase
@@ -176,15 +176,31 @@ class _WorkspaceRequestHandler(BaseHTTPRequestHandler):
 
         # List discovered and cached workspace repositories alongside tracked roots.
         if parsed_path == "/api/projects":
-            projects = [asdict(item) for item in self.workspace_service.list_projects()]
+            qs = parse_qs(urlsplit(self.path).query)
+            force_scan = qs.get("refresh", ["0"])[0].lower() in ("1", "true", "yes")
+            projects = [
+                asdict(item) for item in self.workspace_service.list_projects(force_scan=force_scan)
+            ]
             self._send_json(
                 200,
                 {
                     "projects": projects,
                     "workspace_roots": self.workspace_service.list_workspace_roots(),
                     "default_repo": self.default_repo,
+                    "refreshing": self.workspace_service.is_workspace_refreshing(),
                 },
             )
+            return
+
+        # Return background refresh status metadata for a cached or active project slug.
+        if parsed_path.startswith("/api/projects/") and parsed_path.endswith("/status"):
+            slug = parsed_path.removeprefix("/api/projects/").removesuffix("/status")
+            try:
+                status_payload = self.workspace_service.get_project_status(slug)
+            except InvalidSlugError as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+            self._send_json(200, status_payload)
             return
 
         self._send_json(404, {"error": "Not found"})
@@ -225,10 +241,12 @@ class _WorkspaceRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "repo_path is required"})
                 return
             force_rebuild = bool(body.get("force_rebuild", False))
+            background_refresh = bool(body.get("background_refresh", True))
             try:
                 result = self.workspace_service.load_project(
                     repo_path.strip(),
                     force_rebuild=force_rebuild,
+                    background_refresh=background_refresh,
                 )
             except (ValueError, InvalidSlugError, ProjectStoreError, OSError) as exc:
                 self._send_json(400, {"error": str(exc)})
