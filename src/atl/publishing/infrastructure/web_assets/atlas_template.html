@@ -123,6 +123,7 @@
         <button type="button" role="tab" id="tab-dsm" aria-selected="false" tabindex="-1" data-panel="panel-dsm">DSM Matrix</button>
         <button type="button" role="tab" id="tab-tree" aria-selected="false" tabindex="-1" data-panel="panel-tree">Forest-to-Leaf Tree</button>
         <button type="button" role="tab" id="tab-analytics" aria-selected="false" tabindex="-1" data-panel="panel-analytics">Analytics &amp; Lineage</button>
+        <button type="button" role="tab" id="tab-investigate" aria-selected="false" tabindex="-1" data-panel="panel-investigate">Investigate</button>
       </div>
 
       <div class="lens-controls">
@@ -548,6 +549,136 @@
             </section>
           </div>
         </section>
+        <!-- Tab 6: Investigate Workbench (Wave 20: N7 Query, N8 Compare, A6 Paths, A7 Cut, N13 Notebook) -->
+        <section id="panel-investigate" role="tabpanel" aria-labelledby="tab-investigate" class="tabpanel" hidden>
+          <div class="panel-inner investigate-panel">
+            <div class="subbar investigate-subbar">
+              <div id="investigate-mode-bar" class="segmented investigate-mode-bar" role="group" aria-label="Investigate workbench mode">
+                <button type="button" class="seg-btn inv-mode-btn" data-mode="query" aria-pressed="true">Query &amp; Table</button>
+                <button type="button" class="seg-btn inv-mode-btn" data-mode="compare" aria-pressed="false">Compare</button>
+                <button type="button" class="seg-btn inv-mode-btn" data-mode="paths" aria-pressed="false">Path Finder</button>
+                <button type="button" class="seg-btn inv-mode-btn" data-mode="simulate" aria-pressed="false">What-If Cut</button>
+                <button type="button" class="seg-btn inv-mode-btn" data-mode="notebook" aria-pressed="false">Notebook</button>
+              </div>
+              <span class="subbar-note" id="investigate-mode-hint">Deterministic query builder, neutral comparator, path discovery, cut simulation, and evidence packs.</span>
+            </div>
+
+            <!-- Sub-mode 1: N7 Deterministic Query Builder & Synchronized Table -->
+            <div id="inv-pane-query" class="inv-pane" role="region" aria-label="Deterministic query builder and synchronized table">
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h2 class="card-title">Deterministic Query Builder</h2>
+                  <div class="query-saved-controls">
+                    <label for="saved-queries-select" class="inline-label">Saved</label>
+                    <select id="saved-queries-select" class="select-input" aria-label="Saved named queries">
+                      <option value="">Saved queries...</option>
+                    </select>
+                    <button type="button" class="btn btn-sm" id="btn-delete-saved-query" title="Delete selected saved query">Delete</button>
+                  </div>
+                </div>
+                <div class="query-toolbar">
+                  <label for="query-entity-kind" class="inline-label">Entity</label>
+                  <select id="query-entity-kind" class="select-input" aria-label="Query entity kind">
+                    <option value="module">module</option>
+                    <option value="context">context</option>
+                    <option value="class">class</option>
+                    <option value="function">function</option>
+                  </select>
+                  <label for="query-combinator" class="inline-label">Match</label>
+                  <select id="query-combinator" class="select-input" aria-label="Boolean combinator">
+                    <option value="AND">ALL (AND)</option>
+                    <option value="OR">ANY (OR)</option>
+                  </select>
+                  <button type="button" class="btn btn-sm" id="btn-add-query-clause">+ Add condition</button>
+                  <button type="button" class="btn btn-sm btn-active" id="btn-run-query">Run Query</button>
+                  <button type="button" class="btn btn-sm" id="btn-save-query">Save Query</button>
+                  <button type="button" class="btn btn-sm" id="btn-export-query-csv">Export CSV</button>
+                </div>
+                <div id="query-clauses-list" class="query-clauses-list" aria-label="Query predicate clauses"></div>
+                <div id="query-warnings" class="query-warnings" role="status" aria-live="polite" hidden></div>
+                <div id="query-summary" class="query-summary" aria-live="polite">Matched 0 of 0 · Conditions: (all)</div>
+              </div>
+
+              <div class="card inv-card query-results-card">
+                <div class="table-wrap query-table-wrap">
+                  <table id="query-results-table" class="data-table query-results-table">
+                    <caption class="visually-hidden">Synchronized deterministic query results</caption>
+                    <thead id="query-results-thead"></thead>
+                    <tbody id="query-results-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sub-mode 2: N8 Side-by-Side Entity Comparator -->
+            <div id="inv-pane-compare" class="inv-pane" role="region" aria-label="Side-by-side entity comparator" hidden>
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h2 class="card-title">Side-by-Side Entity Comparator</h2>
+                  <span class="pill pill-slate">Neutral · No winner verdict</span>
+                </div>
+                <div class="compare-controls">
+                  <label for="compare-select-a" class="inline-label">Entity A</label>
+                  <select id="compare-select-a" class="select-input compare-select" aria-label="Select Entity A for comparison"></select>
+                  <button type="button" class="btn btn-sm btn-icon" id="btn-compare-swap" aria-label="Swap Entity A and Entity B" title="Swap Entity A and Entity B">⇄</button>
+                  <label for="compare-select-b" class="inline-label">Entity B</label>
+                  <select id="compare-select-b" class="select-input compare-select" aria-label="Select Entity B for comparison"></select>
+                  <button type="button" class="btn btn-sm" id="btn-export-compare-md">Export MD</button>
+                  <button type="button" class="btn btn-sm" id="btn-export-compare-json">Export JSON</button>
+                </div>
+                <div id="compare-cross-kind-notice" class="query-warnings" role="status" hidden></div>
+                <div id="compare-actions-row" class="compare-actions-row">
+                  <div id="compare-side-a-actions" class="compare-side-actions" aria-label="Actions for Entity A"></div>
+                  <div id="compare-side-b-actions" class="compare-side-actions" aria-label="Actions for Entity B"></div>
+                </div>
+                <div class="table-wrap compare-table-wrap">
+                  <table id="compare-table" class="data-table compare-table">
+                    <caption class="visually-hidden">Aligned side-by-side entity comparison metrics</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Metric</th>
+                        <th scope="col" id="compare-th-a">Entity A</th>
+                        <th scope="col" id="compare-th-b">Entity B</th>
+                        <th scope="col">Delta</th>
+                      </tr>
+                    </thead>
+                    <tbody id="compare-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sub-mode 3: A6 Deterministic Path Finder (Checkpoint 20b) -->
+            <div id="inv-pane-paths" class="inv-pane" role="region" aria-label="Deterministic path finder" hidden>
+              <div class="card inv-card">
+                <div class="empty-state">
+                  <p class="empty-title">Path Finder</p>
+                  <p class="empty-copy">Deterministic BFS shortest path and bounded DFS simple paths will render here.</p>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sub-mode 4: A7 What-If Removal / Cut Simulation (Checkpoint 20b) -->
+            <div id="inv-pane-simulate" class="inv-pane" role="region" aria-label="What-if cut simulation" hidden>
+              <div class="card inv-card">
+                <div class="empty-state">
+                  <p class="empty-title">What-If Cut Simulation</p>
+                  <p class="empty-copy">In-memory remove_node, cut_edge, and replace_edge structural simulation will render here.</p>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sub-mode 5: N13 Investigation Notebook & Evidence Pack (Checkpoint 20b) -->
+            <div id="inv-pane-notebook" class="inv-pane" role="region" aria-label="Investigation notebook" hidden>
+              <div class="card inv-card">
+                <div class="empty-state">
+                  <p class="empty-title">Investigation Notebook</p>
+                  <p class="empty-copy">Saved investigations, separated author notes, evidence packs, and drift checks will render here.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
       </main>
 
       <!-- Axis F: Resizable Split Handle & Collapsible Right-Hand Zoom-4 Leaf Inspector -->
@@ -555,7 +686,10 @@
       <aside class="inspector" id="inspector" aria-label="Leaf inspector">
         <div class="inspector-header">
           <h2 class="inspector-title">Leaf Inspector</h2>
-          <button type="button" class="btn btn-sm btn-icon" id="btn-close-inspector" aria-label="Collapse inspector">×</button>
+          <div class="inspector-header-actions">
+            <button type="button" class="btn btn-sm" id="btn-inspector-compare" title="Compare selected entity side-by-side" hidden>Compare</button>
+            <button type="button" class="btn btn-sm btn-icon" id="btn-close-inspector" aria-label="Collapse inspector">×</button>
+          </div>
         </div>
         <div class="inspector-body" id="inspector-body">
           <div class="empty-state">
@@ -666,7 +800,7 @@
       </div>
       <dl class="glossary-list">
         <dt>Projection</dt>
-        <dd>Visual representation of the snapshot: Blueprint Graph, Treemap, DSM Matrix, Forest-to-Leaf Tree, or Analytics &amp; Lineage.</dd>
+        <dd>Visual representation of the snapshot: Blueprint Graph, Treemap, DSM Matrix, Forest-to-Leaf Tree, Analytics &amp; Lineage, or Investigate.</dd>
         <dt>Lens</dt>
         <dd>Analytical color/highlight overlay applied to the active projection: Architecture, Diff, Hotspots, Quality, or ADR/SPEC.</dd>
         <dt>Scope</dt>
@@ -717,7 +851,7 @@
               <tr><td><kbd class="kbd">Alt+←</kbd> / <kbd class="kbd">Alt+→</kbd></td><td>Navigate Back / Forward in view history</td></tr>
               <tr><td><kbd class="kbd">←</kbd> / <kbd class="kbd">→</kbd></td><td>Step to previous / next commit</td></tr>
               <tr><td><kbd class="kbd">Space</kbd></td><td>Play / pause timeline evolution</td></tr>
-              <tr><td><kbd class="kbd">1</kbd>–<kbd class="kbd">5</kbd></td><td>Switch projection tabs (Blueprint, Treemap, DSM, Tree, Analytics)</td></tr>
+              <tr><td><kbd class="kbd">1</kbd>–<kbd class="kbd">6</kbd></td><td>Switch projection tabs (Blueprint, Treemap, DSM, Tree, Analytics, Investigate)</td></tr>
               <tr><td><kbd class="kbd">0</kbd>–<kbd class="kbd">3</kbd></td><td>Set Blueprint semantic zoom level (Z0–Z3)</td></tr>
               <tr><td><kbd class="kbd">Esc</kbd></td><td>Close active dialog or popover</td></tr>
             </tbody>
@@ -750,7 +884,7 @@
         <h2 id="help-concepts-heading" class="help-section-title">Core Concepts</h2>
         <dl class="glossary-list help-concepts-list">
           <dt>Projection</dt>
-          <dd>Visual view of the snapshot: Blueprint Graph, Treemap, DSM Matrix, Forest-to-Leaf Tree, or Analytics &amp; Lineage.</dd>
+          <dd>Visual view of the snapshot: Blueprint Graph, Treemap, DSM Matrix, Forest-to-Leaf Tree, Analytics &amp; Lineage, or Investigate.</dd>
           <dt>Lens</dt>
           <dd>Analytical overlay applied to the projection: Architecture, Diff, Hotspots, Quality, or ADR / SPEC.</dd>
           <dt>Scope</dt>

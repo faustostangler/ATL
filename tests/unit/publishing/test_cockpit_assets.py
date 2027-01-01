@@ -2439,3 +2439,395 @@ def test_wave19b_css_selectors() -> None:
     )
     for sel in required_selectors:
         assert sel in css, f"Missing required Wave 19b CSS selector: {sel}"
+
+
+def test_wave20a_template_investigate_workbench_and_panes() -> None:
+    """Verify Wave 20a template adds 6th Investigate tab, sub-modes, query & compare panes."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    required_tokens = (
+        'id="tab-investigate"',
+        'data-panel="panel-investigate"',
+        'id="panel-investigate"',
+        'id="investigate-mode-bar"',
+        'data-mode="query"',
+        'data-mode="compare"',
+        'data-mode="paths"',
+        'data-mode="simulate"',
+        'data-mode="notebook"',
+        'id="inv-pane-query"',
+        'id="inv-pane-compare"',
+        'id="inv-pane-paths"',
+        'id="inv-pane-simulate"',
+        'id="inv-pane-notebook"',
+        'id="query-entity-kind"',
+        'id="query-combinator"',
+        'id="btn-add-query-clause"',
+        'id="btn-run-query"',
+        'id="btn-save-query"',
+        'id="saved-queries-select"',
+        'id="btn-export-query-csv"',
+        'id="query-warnings"',
+        'id="query-summary"',
+        'id="query-results-table"',
+        'id="compare-select-a"',
+        'id="compare-select-b"',
+        'id="btn-compare-swap"',
+        'id="btn-export-compare-md"',
+        'id="btn-export-compare-json"',
+        'id="btn-inspector-compare"',
+        "Query &amp; Table",
+        "Path Finder",
+        "What-If Cut",
+        "Notebook",
+        "6",
+    )
+    for token in required_tokens:
+        assert token in html, f"Missing Wave 20a template token: {token}"
+
+    panel_match = re.search(r'<section[^>]*id="panel-investigate"[^>]*>', html)
+    assert panel_match is not None
+    assert "hidden" in panel_match.group(0)
+
+
+def test_wave20a_js_contracts_and_security_invariants() -> None:
+    """Verify Wave 20a JS functions, storage keys, zero innerHTML, and zero eval."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "atl_saved_queries_v1",
+        "panel-investigate",
+        "function evaluateDeterministicQuery(",
+        "function buildQueryCsv(",
+        "function buildEntityComparisonModel(",
+        "function buildComparisonMarkdown(",
+        "function buildComparisonJson(",
+        "function renderInvestigateWorkbench(",
+        "function syncQueryTableSelection(",
+        "function setInvestigateMode(",
+        "btn-inspector-compare",
+        "Absent / Not declared",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing Wave 20a JS token: {token}"
+
+    assert "innerHTML" not in js
+    assert re.search(r"\beval\s*\(", js) is None, "eval() is forbidden in atlas.js"
+    assert re.search(r"\bnew\s+Function\s*\(", js) is None, "new Function() forbidden"
+    assert "SCX" not in js
+
+
+def test_wave20a_js_evaluate_deterministic_query_node() -> None:
+    """Execute evaluateDeterministicQuery via Node.js verifying AND/OR/NOT & absence honesty."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    churn_fn = re.search(
+        r"function getCommitChurnState\(commit\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    query_fn = re.search(
+        r"function evaluateDeterministicQuery\(commit, querySpec\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert churn_fn is not None, "getCommitChurnState not found in atlas.js"
+    assert query_fn is not None, "evaluateDeterministicQuery not found in atlas.js"
+
+    script = (
+        "const commits = [{}, {}];\n"
+        + churn_fn.group(0)
+        + "\n"
+        + query_fn.group(0)
+        + """
+const assert = require("assert");
+const commit = {
+  modules: [
+    {
+      id: "m.core",
+      module_name: "pkg.core",
+      context: "core",
+      layer: "domain",
+      loc: 120,
+      complexity_max: 8,
+      complexity_sum: 15,
+      churn: 0,
+      recent_churn_20: 0,
+      docstring_coverage: 0.85,
+      mapped_tests: ["t1", "t2"],
+      age_commits: 10,
+      commits_since_last_touch: 2,
+      quality_state: "complete",
+      is_generated: false,
+      is_populated: true,
+    },
+    {
+      id: "m.api",
+      module_name: "pkg.api",
+      context: "api",
+      layer: "adapters",
+      loc: 40,
+      complexity_max: 3,
+      complexity_sum: 6,
+      churn: 0,
+      recent_churn_20: 0,
+      docstring_coverage: null,
+      mapped_tests: [],
+      age_commits: 4,
+      commits_since_last_touch: 1,
+      quality_state: "missing_docs",
+      is_generated: false,
+      is_populated: true,
+    },
+  ],
+  contexts: [
+    { id: "core", name: "core", loc: 120, complexity_max: 8, complexity_sum: 15, churn: 0 },
+  ],
+  edges: {
+    module_deps: [{ source: "m.api", target: "m.core" }],
+    context_deps: [],
+  },
+};
+
+// AND query with numeric filter; null docstring_coverage must NOT coerce to 0.
+const resDocLt = evaluateDeterministicQuery(commit, {
+  entityKind: "module",
+  combinator: "AND",
+  clauses: [{ field: "docstring_coverage", op: "<", value: "0.5", negate: false }],
+});
+assert.strictEqual(resDocLt.totalEvaluated, 2);
+assert.strictEqual(resDocLt.matchedCount, 0);
+assert.ok(resDocLt.missingFields.some((m) => m.field === "docstring_coverage"));
+
+// NOT on absent field must NOT turn missing value into a match.
+const resDocNotLt = evaluateDeterministicQuery(commit, {
+  entityKind: "module",
+  combinator: "AND",
+  clauses: [{ field: "docstring_coverage", op: "<", value: "0.5", negate: true }],
+});
+assert.strictEqual(resDocNotLt.matchedCount, 1);
+assert.strictEqual(resDocNotLt.rows[0].id, "m.core");
+
+// Churn unavailable on snapshot records explicit missingFields warning and excludes rows.
+const resChurn = evaluateDeterministicQuery(commit, {
+  entityKind: "module",
+  combinator: "AND",
+  clauses: [{ field: "churn", op: "<", value: "5", negate: false }],
+});
+assert.strictEqual(resChurn.matchedCount, 0);
+assert.ok(resChurn.missingFields.some((m) => m.field === "churn"));
+
+// OR query combining context and dependents_count.
+const resOr = evaluateDeterministicQuery(commit, {
+  entityKind: "module",
+  combinator: "OR",
+  clauses: [
+    { field: "context", op: "=", value: "api", negate: false },
+    { field: "dependents_count", op: ">=", value: "1", negate: false },
+  ],
+});
+assert.strictEqual(resOr.matchedCount, 2);
+
+// is_absent and is_present operators.
+const resAbsent = evaluateDeterministicQuery(commit, {
+  entityKind: "module",
+  combinator: "AND",
+  clauses: [{ field: "docstring_coverage", op: "is_absent", value: "", negate: false }],
+});
+assert.strictEqual(resAbsent.matchedCount, 1);
+assert.strictEqual(resAbsent.rows[0].id, "m.api");
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave20a_js_build_query_csv_node() -> None:
+    """Execute buildQueryCsv via Node.js verifying provenance comments & formula neutralization."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    csv_fn = re.search(
+        r"function buildQueryCsv\(result, meta\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert csv_fn is not None, "buildQueryCsv not found in atlas.js"
+
+    script = (
+        csv_fn.group(0)
+        + """
+const assert = require("assert");
+const result = {
+  matchedCount: 2,
+  totalEvaluated: 5,
+  conditionsText: "name contains =CMD",
+  rows: [
+    { id: "m1", name: '=HYPERLINK("http://evil")', context: "+ctx", layer: "-dom", loc: 10 },
+    { id: "m2", name: "@at_name", context: "ok,ctx", layer: 'quoted"layer', loc: 20 },
+  ],
+};
+const csv = buildQueryCsv(result, {
+  repo: "atl",
+  branch: "main",
+  commit_sha: "abc1234",
+  commit_date: "2027-01-01",
+  exported_at: "2027-01-01T12:00:00Z",
+});
+assert.ok(csv.includes("# repo: atl"));
+assert.ok(csv.includes("# branch: main"));
+assert.ok(csv.includes("# commit_sha: abc1234"));
+assert.ok(csv.includes("# commit_date: 2027-01-01"));
+assert.ok(csv.includes("# exported_at: 2027-01-01T12:00:00Z"));
+assert.ok(csv.includes("# conditions: name contains =CMD"));
+assert.ok(csv.includes("# matched_of_total: 2 of 5"));
+assert.ok(csv.includes("'=HYPERLINK("));
+assert.ok(csv.includes("'+ctx"));
+assert.ok(csv.includes("'-dom"));
+assert.ok(csv.includes("'@at_name"));
+assert.ok(csv.includes('"ok,ctx"'));
+assert.ok(csv.includes('"quoted""layer"'));
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave20a_js_build_entity_comparison_model_node() -> None:
+    """Execute buildEntityComparisonModel via Node.js verifying cross-kind & absence honesty."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    cmp_fn = re.search(
+        r"function buildEntityComparisonModel\(entityA, entityB, commitA, commitB\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert cmp_fn is not None, "buildEntityComparisonModel not found in atlas.js"
+
+    script = (
+        cmp_fn.group(0)
+        + """
+const assert = require("assert");
+const commit = {
+  modules: [],
+  contexts: [],
+  edges: {
+    module_deps: [{ source: "m.a", target: "m.b" }],
+    context_deps: [],
+  },
+};
+const modA = {
+  kind: "module",
+  id: "m.a",
+  name: "alpha",
+  context: "core",
+  data: {
+    layer: "domain",
+    loc: 100,
+    complexity_max: 5,
+    complexity_sum: 12,
+    churn: 0,
+    recent_churn_20: 0,
+    mapped_tests: [],
+    docstring_coverage: 0.5,
+    line_coverage: null,
+    quality_state: "missing_tests",
+    symbols_count: 4,
+  },
+};
+const modB = {
+  kind: "module",
+  id: "m.b",
+  name: "beta",
+  context: "core",
+  data: {
+    layer: "domain",
+    loc: 80,
+    complexity_max: 3,
+    complexity_sum: 8,
+    churn: 4,
+    recent_churn_20: 2,
+    mapped_tests: ["t1"],
+    docstring_coverage: 0.75,
+    line_coverage: 90,
+    quality_state: "complete",
+    symbols_count: 3,
+  },
+};
+const model = buildEntityComparisonModel(modA, modB, commit, commit);
+const byMetric = Object.fromEntries(model.rows.map((r) => [r.metric, r]));
+
+// Numeric 0 is distinct from absence.
+assert.strictEqual(byMetric["All-Time Churn"].valA, 0);
+assert.strictEqual(byMetric["All-Time Churn"].absentA, false);
+assert.strictEqual(byMetric["Line Coverage"].absentA, true);
+assert.strictEqual(byMetric["Line Coverage"].valA, "Absent / Not declared");
+assert.strictEqual(byMetric["LOC"].deltaText, "+20 LOC");
+assert.strictEqual(byMetric["Max CC"].deltaText, "+2 CC");
+
+// No winner declaration anywhere in serialized output.
+const lowered = JSON.stringify(model).toLowerCase();
+assert.ok(!lowered.includes("winner"));
+assert.ok(!lowered.includes("better"));
+
+// Cross-kind comparison marks type-specific rows applicable: false.
+const ctxA = {
+  kind: "context",
+  id: "core",
+  name: "core",
+  data: { responsibility: "Core domain logic", loc: 180 },
+};
+const cross = buildEntityComparisonModel(ctxA, modB, commit, commit);
+const crossByMetric = Object.fromEntries(cross.rows.map((r) => [r.metric, r]));
+assert.strictEqual(crossByMetric["Layer"].applicable, false);
+assert.strictEqual(crossByMetric["Declared Responsibility"].applicable, false);
+assert.strictEqual(crossByMetric["Line Coverage"].applicable, false);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave20a_css_selectors() -> None:
+    """Verify Wave 20a CSS selectors for Investigate workbench, query table, and comparator."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        "#panel-investigate",
+        ".investigate-mode-bar",
+        ".inv-pane",
+        ".query-clauses-list",
+        ".query-clause-row",
+        ".query-warnings",
+        ".query-results-table",
+        ".compare-controls",
+        ".compare-table",
+        ".compare-side-actions",
+        ".compare-na-cell",
+        ".compare-absent-cell",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 20a CSS selector: {sel}"
