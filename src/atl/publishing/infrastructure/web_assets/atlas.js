@@ -934,6 +934,24 @@
     queryLastResult: null,
     compareEntityAId: "",
     compareEntityBId: "",
+    pathScope: "contexts",
+    pathMode: "shortest",
+    pathDirection: "forward",
+    pathSourceId: "",
+    pathTargetId: "",
+    pathMaxDepth: 8,
+    pathResult: null,
+    pathSelectedIdx: 0,
+    simScope: "contexts",
+    simOp: "remove_node",
+    simNodeId: "",
+    simEdgeSource: "",
+    simEdgeTarget: "",
+    simReplacementTarget: "",
+    simLastResult: null,
+    notebookPins: [],
+    notebookDrift: null,
+    activeNotebookId: "",
     searchActiveIdx: 0,
     diffCache: null,
     diffCacheKey: "",
@@ -7443,6 +7461,19 @@
         text: "Open Source",
       }));
     }
+    headerActions.appendChild(el("button", {
+      type: "button",
+      className: "btn btn-sm",
+      text: "Pin to Notebook",
+      onClick: () => {
+        pinToInvestigationNotebook({
+          kind: "ref",
+          id: resolved.docId,
+          label: `${resolved.docId}${doc && doc.title ? ` — ${doc.title}` : ""}`,
+          path: doc && doc.path ? String(doc.path) : "",
+        });
+      },
+    }));
     body.appendChild(headerActions);
 
     const kindLabel = resolved.docId.startsWith("SPEC-") ? "SPEC" : "ADR";
@@ -7732,6 +7763,36 @@
         },
       }));
     }
+    actionRow.appendChild(el("button", {
+      type: "button",
+      className: "btn btn-sm",
+      text: "Simulate Cut",
+      onClick: () => {
+        const edgeScope = edgeData.edgeKind === "context" ? "contexts" : "modules";
+        state.simScope = edgeScope;
+        state.simOp = "cut_edge";
+        state.simEdgeSource = String(edgeData.source || "");
+        state.simEdgeTarget = String(edgeData.target || "");
+        state.investigateMode = "simulate";
+        const invTab = document.getElementById("tab-investigate");
+        if (invTab) activateTab(invTab);
+      },
+    }));
+    actionRow.appendChild(el("button", {
+      type: "button",
+      className: "btn btn-sm",
+      text: "Pin to Notebook",
+      onClick: () => {
+        pinToInvestigationNotebook({
+          kind: "edge",
+          source: String(edgeData.source || ""),
+          target: String(edgeData.target || ""),
+          scope: edgeData.edgeKind === "context" ? "contexts" : "modules",
+          label: `${sourceName} → ${targetName}`,
+          weight,
+        });
+      },
+    }));
 
     body.appendChild(el("div", { className: "insp-head-card" },
       el("div", { className: "pill-list" }, headPills),
@@ -8333,6 +8394,52 @@
         text: "Open in Editor",
       }));
     }
+    actions.appendChild(el("button", {
+      type: "button",
+      className: "btn btn-sm",
+      text: "Find Path",
+      onClick: () => {
+        const scope = sel.kind === "context" ? "contexts" : (sel.kind === "module" ? "modules" : "calls");
+        state.pathScope = scope;
+        state.pathSourceId = sel.id;
+        state.investigateMode = "paths";
+        const invTab = document.getElementById("tab-investigate");
+        if (invTab) activateTab(invTab);
+      },
+    }));
+    if (sel.kind === "context" || sel.kind === "module") {
+      actions.appendChild(el("button", {
+        type: "button",
+        className: "btn btn-sm",
+        text: "Simulate Cut",
+        onClick: () => {
+          state.simScope = sel.kind === "context" ? "contexts" : "modules";
+          state.simOp = "remove_node";
+          state.simNodeId = sel.id;
+          state.investigateMode = "simulate";
+          const invTab = document.getElementById("tab-investigate");
+          if (invTab) activateTab(invTab);
+        },
+      }));
+    }
+    actions.appendChild(el("button", {
+      type: "button",
+      className: "btn btn-sm",
+      text: "Pin to Notebook",
+      onClick: () => {
+        const metricSnap = {};
+        if (typeof data.loc === "number") metricSnap.loc = data.loc;
+        if (typeof data.complexity_max === "number") metricSnap.complexity_max = data.complexity_max;
+        if (typeof data.churn === "number") metricSnap.churn = data.churn;
+        pinToInvestigationNotebook({
+          kind: "entity",
+          entityKind: sel.kind,
+          id: sel.id,
+          label: `${sel.kind}: ${data.qualified_name || sel.name || sel.id}`,
+          metrics: metricSnap,
+        });
+      },
+    }));
 
     const headBadges = [
       el("span", { className: "pill pill-dark", text: sel.kind.toUpperCase() }),
@@ -11005,6 +11112,9 @@
     if (state.activeTab === "panel-investigate") {
       if (next === "query") renderQueryPane();
       else if (next === "compare") renderComparePane();
+      else if (next === "paths") renderPathsPane();
+      else if (next === "simulate") renderSimulatePane();
+      else if (next === "notebook") renderNotebookPane();
     }
   }
 
@@ -11504,6 +11614,1037 @@
         state.investigateMode = "compare";
         const invTab = document.getElementById("tab-investigate");
         if (invTab) activateTab(invTab);
+      });
+    }
+
+    initWave20bWorkbench();
+  }
+
+  // ── Wave 20b: Path Finder (A6), Cut Simulation (A7), Investigation Notebook (N13) ──
+
+  /**
+   * Compute deterministic shortest (BFS) or bounded all-simple (DFS) paths.
+   *
+   * Pure and side-effect free so it executes identically in browser and Node tests.
+   */
+  function findDeterministicPaths(commit, options) {
+    const opts = options && typeof options === "object" ? options : {};
+    const scope = opts.scope === "modules" || opts.scope === "calls" ? opts.scope : "contexts";
+    const mode = opts.mode === "all_simple" ? "all_simple" : "shortest";
+    const direction = opts.direction === "reverse" ? "reverse" : "forward";
+    const sourceId = String(opts.sourceId || "").trim();
+    const targetId = String(opts.targetId || "").trim();
+    const rawMaxPaths = Number(opts.maxPaths);
+    const rawMaxDepth = Number(opts.maxDepth);
+    const maxPaths = Number.isFinite(rawMaxPaths) ? Math.max(1, Math.min(100, Math.trunc(rawMaxPaths))) : 10;
+    const maxDepth = Number.isFinite(rawMaxDepth) ? Math.max(1, Math.min(20, Math.trunc(rawMaxDepth))) : 8;
+    const params = { sourceId, targetId, scope, mode, direction, maxPaths, maxDepth };
+
+    if (!sourceId || !targetId) {
+      return {
+        found: false,
+        paths: [],
+        params,
+        truncated: false,
+        emptyReason: `Select both source and target nodes for scope "${scope}" (direction: ${direction}, maxDepth: ${maxDepth}).`,
+      };
+    }
+
+    const edgesObj = (commit && commit.edges) || {};
+    const rawEdges = scope === "contexts"
+      ? (edgesObj.context_deps || [])
+      : (scope === "modules" ? (edgesObj.module_deps || []) : (edgesObj.calls || []));
+
+    // Build sorted directed adjacency list preserving concrete import evidence per edge.
+    const adj = new Map();
+    const ensureAdj = (id) => {
+      if (!adj.has(id)) adj.set(id, []);
+      return adj.get(id);
+    };
+    for (const edge of rawEdges) {
+      if (!edge || !edge.source || !edge.target) continue;
+      const src = String(edge.source);
+      const tgt = String(edge.target);
+      const from = direction === "reverse" ? tgt : src;
+      const to = direction === "reverse" ? src : tgt;
+      const evs = Array.isArray(edge.evidences) ? edge.evidences.slice() : [];
+      ensureAdj(from).push({
+        next: to,
+        hop: {
+          source: src,
+          target: tgt,
+          weight: Number(edge.weight || evs.length || 1),
+          evidences: evs,
+          isCycle: Boolean(edge.is_cycle || edge.isCycle),
+          ruleState: String(edge.rule_state || edge.ruleState || ""),
+        },
+      });
+    }
+    for (const list of adj.values()) {
+      list.sort((a, b) => a.next.localeCompare(b.next));
+    }
+
+    const paths = [];
+    let truncated = false;
+
+    if (sourceId === targetId) {
+      paths.push({ nodes: [sourceId], hops: [] });
+    } else if (mode === "shortest") {
+      // Breadth-first search guarantees minimum hop count within maxDepth.
+      const queue = [{ node: sourceId, nodes: [sourceId], hops: [] }];
+      const visited = new Set([sourceId]);
+      while (queue.length > 0) {
+        const cur = queue.shift();
+        if (cur.hops.length >= maxDepth) continue;
+        const neighbors = adj.get(cur.node) || [];
+        for (const item of neighbors) {
+          if (item.next === targetId) {
+            paths.push({
+              nodes: cur.nodes.concat([targetId]),
+              hops: cur.hops.concat([item.hop]),
+            });
+            queue.length = 0;
+            break;
+          }
+          if (!visited.has(item.next)) {
+            visited.add(item.next);
+            queue.push({
+              node: item.next,
+              nodes: cur.nodes.concat([item.next]),
+              hops: cur.hops.concat([item.hop]),
+            });
+          }
+        }
+      }
+    } else {
+      // Bounded depth-first search avoids cycles and caps output at maxPaths.
+      const onPath = new Set([sourceId]);
+      const dfs = (node, nodes, hops) => {
+        if (paths.length >= maxPaths) {
+          truncated = true;
+          return;
+        }
+        if (hops.length >= maxDepth) return;
+        const neighbors = adj.get(node) || [];
+        for (const item of neighbors) {
+          if (paths.length >= maxPaths) {
+            truncated = true;
+            return;
+          }
+          if (item.next === targetId) {
+            paths.push({
+              nodes: nodes.concat([targetId]),
+              hops: hops.concat([item.hop]),
+            });
+            continue;
+          }
+          if (onPath.has(item.next)) continue;
+          onPath.add(item.next);
+          dfs(item.next, nodes.concat([item.next]), hops.concat([item.hop]));
+          onPath.delete(item.next);
+        }
+      };
+      dfs(sourceId, [sourceId], []);
+    }
+
+    const found = paths.length > 0;
+    const emptyReason = found
+      ? ""
+      : `No path found from "${sourceId}" to "${targetId}" in scope "${scope}" (direction: ${direction}, maxDepth: ${maxDepth}).`;
+
+    return { found, paths, params, truncated, emptyReason };
+  }
+
+  /**
+   * Detect strongly connected component cycles using iterative/recursive Tarjan SCC.
+   */
+  function detectJsCycles(edgePairs) {
+    const adj = new Map();
+    const nodes = new Set();
+    for (const pair of Array.isArray(edgePairs) ? edgePairs : []) {
+      if (!Array.isArray(pair) || pair.length < 2) continue;
+      const u = String(pair[0]);
+      const v = String(pair[1]);
+      nodes.add(u);
+      nodes.add(v);
+      if (!adj.has(u)) adj.set(u, []);
+      adj.get(u).push(v);
+    }
+    const sortedNodes = Array.from(nodes).sort();
+    for (const list of adj.values()) list.sort();
+
+    let nextIndex = 0;
+    const indexMap = new Map();
+    const lowMap = new Map();
+    const onStack = new Set();
+    const stack = [];
+    const cycles = [];
+
+    const strongConnect = (v) => {
+      indexMap.set(v, nextIndex);
+      lowMap.set(v, nextIndex);
+      nextIndex += 1;
+      stack.push(v);
+      onStack.add(v);
+
+      const neighbors = adj.get(v) || [];
+      for (const w of neighbors) {
+        if (!indexMap.has(w)) {
+          strongConnect(w);
+          lowMap.set(v, Math.min(lowMap.get(v), lowMap.get(w)));
+        } else if (onStack.has(w)) {
+          lowMap.set(v, Math.min(lowMap.get(v), indexMap.get(w)));
+        }
+      }
+
+      if (lowMap.get(v) === indexMap.get(v)) {
+        const scc = [];
+        let w = "";
+        do {
+          w = stack.pop();
+          onStack.delete(w);
+          scc.push(w);
+        } while (w !== v);
+        if (scc.length > 1) {
+          scc.sort();
+          cycles.push(scc);
+        } else if (scc.length === 1 && (adj.get(v) || []).includes(v)) {
+          cycles.push(scc);
+        }
+      }
+    };
+
+    for (const n of sortedNodes) {
+      if (!indexMap.has(n)) strongConnect(n);
+    }
+    cycles.sort((a, b) => a.join("->").localeCompare(b.join("->")));
+    return cycles;
+  }
+
+  /**
+   * Simulate remove_node, cut_edge, or replace_edge purely in memory without mutating commit.
+   */
+  function simulateStructuralCut(commit, simSpec) {
+    const disclaimer = "Structural impact calculated strictly over collected static relations. Does not prove runtime correctness.";
+    const spec = simSpec && typeof simSpec === "object" ? simSpec : {};
+    const scope = spec.scope === "modules" ? "modules" : "contexts";
+    const op = String(spec.op || "remove_node");
+    const edgesObj = (commit && commit.edges) || {};
+    const rawEdges = scope === "contexts"
+      ? (edgesObj.context_deps || [])
+      : (edgesObj.module_deps || []);
+    const nodeRecords = scope === "contexts"
+      ? ((commit && commit.contexts) || [])
+      : ((commit && commit.modules) || []);
+
+    const beforePairs = rawEdges
+      .filter((e) => e && e.source && e.target)
+      .map((e) => [String(e.source), String(e.target)]);
+
+    const allNodes = new Set();
+    for (const rec of nodeRecords) {
+      if (rec && rec.id) allNodes.add(String(rec.id));
+    }
+    for (const [s, t] of beforePairs) {
+      allNodes.add(s);
+      allNodes.add(t);
+    }
+
+    // Clone edge list and apply hypothetical operation without touching input commit.
+    let afterPairs = beforePairs.map(([s, t]) => [s, t]);
+    let error = null;
+    let pivotNode = "";
+    const removedNodeIds = new Set();
+
+    if (op === "remove_node") {
+      const nodeId = String(spec.nodeId || "").trim();
+      if (!nodeId || !allNodes.has(nodeId)) {
+        error = `Node "${nodeId || "(empty)"}" does not exist in scope "${scope}".`;
+      } else {
+        pivotNode = nodeId;
+        removedNodeIds.add(nodeId);
+        afterPairs = afterPairs.filter(([s, t]) => s !== nodeId && t !== nodeId);
+      }
+    } else if (op === "cut_edge") {
+      const src = String(spec.edgeSource || "").trim();
+      const tgt = String(spec.edgeTarget || "").trim();
+      const exists = beforePairs.some(([s, t]) => s === src && t === tgt);
+      if (!exists) {
+        error = `Edge "${src} -> ${tgt}" does not exist in scope "${scope}".`;
+      } else {
+        pivotNode = src;
+        afterPairs = afterPairs.filter(([s, t]) => !(s === src && t === tgt));
+      }
+    } else if (op === "replace_edge") {
+      const src = String(spec.edgeSource || "").trim();
+      const tgt = String(spec.edgeTarget || "").trim();
+      const rep = String(spec.replacementTarget || "").trim();
+      const exists = beforePairs.some(([s, t]) => s === src && t === tgt);
+      if (!exists || !rep) {
+        error = `Cannot replace edge "${src} -> ${tgt}" with target "${rep || "(empty)"}".`;
+      } else {
+        pivotNode = src;
+        afterPairs = afterPairs.filter(([s, t]) => !(s === src && t === tgt));
+        if (!afterPairs.some(([s, t]) => s === src && t === rep)) {
+          afterPairs.push([src, rep]);
+        }
+      }
+    } else {
+      error = `Unknown simulation operation "${op}".`;
+    }
+
+    // Build reverse adjacency over baseline graph for direct & transitive dependent impact.
+    const revAdj = new Map();
+    const fanInBefore = new Map();
+    const fanInAfter = new Map();
+    for (const [s, t] of beforePairs) {
+      if (!revAdj.has(t)) revAdj.set(t, new Set());
+      revAdj.get(t).add(s);
+      fanInBefore.set(t, (fanInBefore.get(t) || 0) + 1);
+    }
+    for (const [, t] of afterPairs) {
+      fanInAfter.set(t, (fanInAfter.get(t) || 0) + 1);
+    }
+
+    const affectedDirectDependents = pivotNode && revAdj.has(pivotNode)
+      ? Array.from(revAdj.get(pivotNode)).filter((id) => !removedNodeIds.has(id)).sort()
+      : [];
+
+    const transSet = new Set();
+    if (pivotNode) {
+      const stack = affectedDirectDependents.slice();
+      for (const d of stack) transSet.add(d);
+      while (stack.length > 0) {
+        const cur = stack.pop();
+        const ups = revAdj.get(cur);
+        if (!ups) continue;
+        for (const u of ups) {
+          if (u === pivotNode || removedNodeIds.has(u) || transSet.has(u)) continue;
+          transSet.add(u);
+          stack.push(u);
+        }
+      }
+    }
+    const affectedTransitiveDependents = Array.from(transSet).sort();
+
+    // Identify nodes that previously had incoming dependencies and now have zero fan-in.
+    const newOrphans = [];
+    for (const [nodeId, beforeCount] of fanInBefore.entries()) {
+      if (removedNodeIds.has(nodeId)) continue;
+      if (beforeCount > 0 && (fanInAfter.get(nodeId) || 0) === 0) {
+        newOrphans.push(nodeId);
+      }
+    }
+    newOrphans.sort();
+
+    const cyclesBefore = detectJsCycles(beforePairs);
+    const cyclesAfter = detectJsCycles(afterPairs);
+    const cycBeforeKeys = new Set(cyclesBefore.map((c) => c.join("->")));
+    const cycAfterKeys = new Set(cyclesAfter.map((c) => c.join("->")));
+    const cyclesResolved = cyclesBefore.filter((c) => !cycAfterKeys.has(c.join("->")));
+    const cyclesCreated = cyclesAfter.filter((c) => !cycBeforeKeys.has(c.join("->")));
+
+    // Compare declared architecture rule violations when present on commit.
+    const rawRules = (commit && (commit.architecture_rules || commit.rule_evaluation)) || {};
+    const rawViolations = Array.isArray(rawRules.violations) ? rawRules.violations : [];
+    const beforeEdgeKeys = new Set(beforePairs.map(([s, t]) => `${s}->${t}`));
+    const afterEdgeKeys = new Set(afterPairs.map(([s, t]) => `${s}->${t}`));
+    const violationsBefore = rawViolations
+      .filter((v) => v && v.source && v.target && beforeEdgeKeys.has(`${v.source}->${v.target}`))
+      .map((v) => `${v.source}->${v.target}`);
+    const violationsAfter = rawViolations
+      .filter((v) => v && v.source && v.target && afterEdgeKeys.has(`${v.source}->${v.target}`))
+      .map((v) => `${v.source}->${v.target}`);
+    const violBeforeSet = new Set(violationsBefore);
+    const violAfterSet = new Set(violationsAfter);
+    const violationsResolved = violationsBefore.filter((k) => !violAfterSet.has(k));
+    const violationsCreated = violationsAfter.filter((k) => !violBeforeSet.has(k));
+
+    return {
+      scope,
+      op,
+      error,
+      affectedDirectDependents,
+      affectedTransitiveDependents,
+      newOrphans,
+      cyclesBefore,
+      cyclesAfter,
+      cyclesResolved,
+      cyclesCreated,
+      violationsBefore,
+      violationsAfter,
+      violationsResolved,
+      violationsCreated,
+      edgesBeforeCount: beforePairs.length,
+      edgesAfterCount: afterPairs.length,
+      disclaimer,
+    };
+  }
+
+  /**
+   * Build structured Investigation Evidence Pack keeping author notes separate from facts.
+   */
+  function buildInvestigationPack(args) {
+    const a = args && typeof args === "object" ? args : {};
+    const commit = a.commit || {};
+    const payloadObj = a.payloadObj || {};
+    const stateObj = a.stateObj || {};
+    const pins = Array.isArray(a.pins) ? a.pins.map((p) => JSON.parse(JSON.stringify(p))) : [];
+    const sha = String(commit.short_sha || (commit.sha ? String(commit.sha).slice(0, 7) : ""));
+    const date = String(commit.timestamp || commit.date || "");
+    const viewHash = a.viewHash
+      ? String(a.viewHash)
+      : `#v=1&tab=${encodeURIComponent(String(stateObj.activeTab || "panel-investigate"))}&z=${Number(stateObj.zoomLevel || 0)}&lens=${encodeURIComponent(String(stateObj.lens || "architecture"))}`;
+
+    return {
+      schema_version: 1,
+      id: String(a.id || `inv-${Date.now()}`),
+      saved_at: String(a.savedAt || new Date().toISOString()),
+      author_declared: {
+        title: String(a.title || "Untitled Investigation"),
+        question: String(a.question || ""),
+        user_notes: String(a.userNotes || ""),
+      },
+      collected_facts: {
+        repo_name: String(payloadObj.repo_name || ""),
+        branch: String(stateObj.activeBranch || ""),
+        commit_sha: sha,
+        commit_date: date,
+        view_hash: viewHash,
+        pinned_evidences: pins,
+        active_query_summary: String(a.activeQuerySummary || ""),
+        active_comparison_summary: String(a.activeComparisonSummary || ""),
+      },
+    };
+  }
+
+  /**
+   * Render Investigation Evidence Pack as Markdown with separate author and facts headings.
+   */
+  function formatInvestigationMarkdown(pack) {
+    const p = pack && typeof pack === "object" ? pack : {};
+    const author = p.author_declared || {};
+    const facts = p.collected_facts || {};
+    const pins = Array.isArray(facts.pinned_evidences) ? facts.pinned_evidences : [];
+    const lines = [
+      `# ${author.title || "Untitled Investigation"}`,
+      "",
+      `- **Repository**: ${facts.repo_name || "unknown"}`,
+      `- **Branch**: ${facts.branch || "unknown"}`,
+      `- **Commit SHA**: ${facts.commit_sha || "unknown"}`,
+      `- **Commit Date**: ${facts.commit_date || "unknown"}`,
+      `- **View Hash**: ${facts.view_hash || ""}`,
+      `- **Saved At**: ${p.saved_at || ""}`,
+      "",
+      "## Author-Declared Notes",
+      "",
+      `- **Research Question**: ${author.question || "(none)"}`,
+      "",
+      author.user_notes ? String(author.user_notes) : "(no author notes recorded)",
+      "",
+      "## Collected Facts & Pinned Evidences",
+      "",
+    ];
+    if (facts.active_query_summary) lines.push(`- **Active Query**: ${facts.active_query_summary}`);
+    if (facts.active_comparison_summary) lines.push(`- **Active Comparison**: ${facts.active_comparison_summary}`);
+    if (!pins.length) {
+      lines.push("- (no pinned evidences)");
+    } else {
+      for (const pin of pins) {
+        if (pin.kind === "edge") {
+          lines.push(`- **[edge]** ${pin.label || `${pin.source} -> ${pin.target}`} (scope: ${pin.scope || "modules"})`);
+        } else if (pin.kind === "ref") {
+          lines.push(`- **[ref]** ${pin.label || pin.id}`);
+        } else {
+          const metricsText = pin.metrics && Object.keys(pin.metrics).length
+            ? ` · ${Object.entries(pin.metrics).map(([k, v]) => `${k}=${v}`).join(", ")}`
+            : "";
+          lines.push(`- **[entity]** ${pin.label || pin.id}${metricsText}`);
+        }
+      }
+    }
+    return lines.join("\n") + "\n";
+  }
+
+  /**
+   * Compare a saved Investigation Pack against the active commit snapshot to detect drift.
+   */
+  function checkInvestigationDrift(pack, currentCommit) {
+    const facts = (pack && pack.collected_facts) || {};
+    const savedSha = String(facts.commit_sha || "");
+    const curSha = currentCommit
+      ? String(currentCommit.short_sha || (currentCommit.sha ? String(currentCommit.sha).slice(0, 7) : ""))
+      : "";
+    const commitChanged = Boolean(savedSha && curSha && savedSha !== curSha);
+
+    const entityMap = new Map();
+    if (currentCommit) {
+      for (const c of currentCommit.contexts || []) {
+        if (c && c.id) entityMap.set(String(c.id), c);
+      }
+      for (const m of currentCommit.modules || []) {
+        if (m && m.id) entityMap.set(String(m.id), m);
+        for (const cls of (m && m.classes) || []) {
+          if (cls && cls.id) entityMap.set(String(cls.id), cls);
+        }
+        for (const fn of (m && m.functions) || []) {
+          if (fn && fn.id) entityMap.set(String(fn.id), fn);
+        }
+      }
+    }
+
+    const edgeSets = {
+      contexts: new Set(((currentCommit && currentCommit.edges && currentCommit.edges.context_deps) || []).map((e) => `${e.source}->${e.target}`)),
+      modules: new Set(((currentCommit && currentCommit.edges && currentCommit.edges.module_deps) || []).map((e) => `${e.source}->${e.target}`)),
+      calls: new Set(((currentCommit && currentCommit.edges && currentCommit.edges.calls) || []).map((e) => `${e.source}->${e.target}`)),
+    };
+
+    const missingEntities = [];
+    const removedEdges = [];
+    const changedMetrics = [];
+    const unavailableFields = [];
+
+    for (const pin of Array.isArray(facts.pinned_evidences) ? facts.pinned_evidences : []) {
+      if (pin.kind === "edge") {
+        const key = `${pin.source}->${pin.target}`;
+        const scopeSet = edgeSets[pin.scope] || edgeSets.modules;
+        if (!scopeSet.has(key)) removedEdges.push(key);
+      } else if (pin.kind === "entity" && pin.id) {
+        const cur = entityMap.get(String(pin.id));
+        if (!cur) {
+          missingEntities.push(String(pin.id));
+        } else if (pin.metrics && typeof pin.metrics === "object") {
+          for (const [mKey, beforeVal] of Object.entries(pin.metrics)) {
+            const afterVal = cur[mKey];
+            if (afterVal === undefined || afterVal === null) {
+              unavailableFields.push({ id: String(pin.id), metric: mKey });
+            } else if (afterVal !== beforeVal) {
+              changedMetrics.push({ id: String(pin.id), metric: mKey, before: beforeVal, after: afterVal });
+            }
+          }
+        }
+      }
+    }
+
+    const hasDrift = commitChanged || missingEntities.length > 0 || removedEdges.length > 0 || changedMetrics.length > 0 || unavailableFields.length > 0;
+    const parts = [];
+    if (commitChanged) parts.push(`commit ${savedSha} → ${curSha}`);
+    if (missingEntities.length) parts.push(`${missingEntities.length} missing entit${missingEntities.length === 1 ? "y" : "ies"}`);
+    if (removedEdges.length) parts.push(`${removedEdges.length} removed edge${removedEdges.length === 1 ? "" : "s"}`);
+    if (changedMetrics.length) parts.push(`${changedMetrics.length} changed metric${changedMetrics.length === 1 ? "" : "s"}`);
+    if (unavailableFields.length) parts.push(`${unavailableFields.length} unavailable field${unavailableFields.length === 1 ? "" : "s"}`);
+    const summary = hasDrift ? `Drift detected: ${parts.join(" · ")}` : "No drift detected against current snapshot.";
+
+    return {
+      hasDrift,
+      commitChanged,
+      missingEntities,
+      removedEdges,
+      changedMetrics,
+      unavailableFields,
+      summary,
+    };
+  }
+
+  const INVEST_STORAGE_KEY = "atl_investigations_v1";
+
+  function loadSavedInvestigations() {
+    try {
+      const raw = window.localStorage.getItem(INVEST_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((item) => item && typeof item === "object" && item.author_declared && item.collected_facts) : [];
+    } catch (_err) {
+      return [];
+    }
+  }
+
+  function saveSavedInvestigations(list) {
+    try {
+      window.localStorage.setItem(INVEST_STORAGE_KEY, JSON.stringify(list));
+    } catch (_err) {
+      // Ignore quota or unavailable localStorage errors gracefully.
+    }
+  }
+
+  function collectScopeNodeOptions(commit, scope) {
+    if (!commit) return [];
+    if (scope === "contexts") {
+      return (commit.contexts || []).map((c) => ({ id: String(c.id), label: String(c.name || c.id) }));
+    }
+    if (scope === "modules") {
+      return (commit.modules || []).map((m) => ({ id: String(m.id), label: String(m.module_name || m.short_name || m.id) }));
+    }
+    const callIds = new Set();
+    for (const e of (commit.edges && commit.edges.calls) || []) {
+      if (e && e.source) callIds.add(String(e.source));
+      if (e && e.target) callIds.add(String(e.target));
+    }
+    return Array.from(callIds).sort().map((id) => ({ id, label: id }));
+  }
+
+  function populateSelectOptions(sel, items, selectedVal, placeholder) {
+    if (!sel) return;
+    clear(sel);
+    if (placeholder) sel.appendChild(el("option", { value: "", text: placeholder }));
+    for (const item of items) {
+      sel.appendChild(el("option", { value: item.id, text: item.label, selected: item.id === selectedVal }));
+    }
+  }
+
+  function openEdgeInspectorFromHop(hop, scope) {
+    const commit = getActiveCommit();
+    if (!commit || !hop) return;
+    const edgeKind = scope === "contexts" ? "context" : (scope === "calls" ? "call" : "module");
+    state.selectedEdge = {
+      source: hop.source,
+      target: hop.target,
+      edgeKind,
+      weight: hop.weight,
+      evidences: hop.evidences || [],
+      isCycle: Boolean(hop.isCycle),
+    };
+    state.showRulesInInspector = false;
+    state.showCyclesInInspector = false;
+    state.activeDocId = null;
+    const insp = document.getElementById("inspector");
+    if (insp) insp.classList.remove("is-collapsed");
+    renderInspector();
+  }
+
+  function highlightPathOnBlueprint(pathObj, scope) {
+    if (!pathObj || !Array.isArray(pathObj.nodes) || !pathObj.nodes.length) return;
+    state.zoomLevel = scope === "contexts" ? 0 : (scope === "calls" ? 3 : 1);
+    const graphTab = document.getElementById("tab-graph");
+    if (graphTab) activateTab(graphTab);
+    window.setTimeout(() => {
+      if (!cyInstance || cyInstance.destroyed()) return;
+      const nodeSet = new Set(pathObj.nodes);
+      const edgeSet = new Set((pathObj.hops || []).map((h) => `${h.source}->${h.target}`));
+      cyInstance.batch(() => {
+        cyInstance.elements().removeClass("is-selected blast-edge-down dimmed").addClass("dimmed");
+        cyInstance.nodes().forEach((n) => {
+          if (nodeSet.has(n.id())) {
+            n.removeClass("dimmed").addClass("is-selected");
+          }
+        });
+        cyInstance.edges().forEach((e) => {
+          if (edgeSet.has(`${e.data("source")}->${e.data("target")}`)) {
+            e.removeClass("dimmed").addClass("blast-edge-down");
+          }
+        });
+      });
+    }, 60);
+  }
+
+  function renderPathResults() {
+    const listEl = document.getElementById("path-results-list");
+    if (!listEl) return;
+    clear(listEl);
+    const res = state.pathResult;
+    if (!res) {
+      listEl.appendChild(el("div", { className: "path-empty-reason", text: "Choose source and target nodes, then click Find Paths." }));
+      return;
+    }
+    if (!res.found) {
+      listEl.appendChild(el("div", { className: "path-empty-reason", text: res.emptyReason }));
+      return;
+    }
+    if (res.truncated) {
+      listEl.appendChild(el("div", { className: "query-warnings", text: `Search truncated at maxPaths=${res.params.maxPaths} (maxDepth=${res.params.maxDepth}).` }));
+    }
+    res.paths.forEach((p, idx) => {
+      const card = el("div", {
+        className: `path-result-card${idx === state.pathSelectedIdx ? " is-selected" : ""}`,
+        onClick: () => {
+          state.pathSelectedIdx = idx;
+          renderPathResults();
+        },
+      });
+      card.appendChild(el("div", { className: "path-result-header" },
+        el("strong", { text: `Path ${idx + 1} (${p.hops.length} hop${p.hops.length === 1 ? "" : "s"})` }),
+        el("span", { className: "mono", text: p.nodes.join(" → ") })
+      ));
+      const hopsRow = el("div", { className: "path-hops-row" });
+      for (const hop of p.hops) {
+        const evCount = Array.isArray(hop.evidences) ? hop.evidences.length : 0;
+        hopsRow.appendChild(el("button", {
+          type: "button",
+          className: `path-hop-btn${hop.isCycle ? " is-cycle" : ""}`,
+          text: `${hop.source} → ${hop.target}${evCount ? ` (${evCount} ev)` : ""}`,
+          title: "Open Edge Inspector with file:line evidences",
+          onClick: (e) => {
+            e.stopPropagation();
+            openEdgeInspectorFromHop(hop, res.params.scope);
+          },
+        }));
+      }
+      card.appendChild(hopsRow);
+      listEl.appendChild(card);
+    });
+  }
+
+  function renderPathsPane() {
+    const commit = getActiveCommit();
+    const scopeSel = document.getElementById("path-scope-select");
+    const modeSel = document.getElementById("path-mode-select");
+    const dirSel = document.getElementById("path-direction-select");
+    const depthInput = document.getElementById("path-max-depth");
+    if (scopeSel) scopeSel.value = state.pathScope;
+    if (modeSel) modeSel.value = state.pathMode;
+    if (dirSel) dirSel.value = state.pathDirection;
+    if (depthInput) depthInput.value = String(state.pathMaxDepth);
+
+    const nodes = collectScopeNodeOptions(commit, state.pathScope);
+    if (!state.pathSourceId && nodes.length >= 1) state.pathSourceId = nodes[0].id;
+    if (!state.pathTargetId && nodes.length >= 2) state.pathTargetId = nodes[1].id;
+    populateSelectOptions(document.getElementById("path-source-select"), nodes, state.pathSourceId, "Select source...");
+    populateSelectOptions(document.getElementById("path-target-select"), nodes, state.pathTargetId, "Select target...");
+    renderPathResults();
+  }
+
+  function syncSimArgVisibility() {
+    const nodeGrp = document.getElementById("sim-node-group");
+    const edgeGrp = document.getElementById("sim-edge-group");
+    const repGrp = document.getElementById("sim-replace-group");
+    if (nodeGrp) nodeGrp.hidden = state.simOp !== "remove_node";
+    if (edgeGrp) edgeGrp.hidden = state.simOp === "remove_node";
+    if (repGrp) repGrp.hidden = state.simOp !== "replace_edge";
+  }
+
+  function renderSimResults() {
+    const grid = document.getElementById("sim-results-grid");
+    if (!grid) return;
+    clear(grid);
+    const res = state.simLastResult;
+    if (!res) return;
+    if (res.error) {
+      grid.appendChild(el("div", { className: "query-warnings", text: res.error }));
+      return;
+    }
+
+    const makeListChips = (ids) => {
+      const wrap = el("div", { className: "sim-affected-list" });
+      if (!ids.length) {
+        wrap.appendChild(el("span", { className: "subbar-note", text: "None" }));
+        return wrap;
+      }
+      const commit = getActiveCommit();
+      for (const id of ids) {
+        wrap.appendChild(el("button", {
+          type: "button",
+          className: "btn btn-sm",
+          text: id,
+          onClick: () => {
+            const list = res.scope === "contexts" ? (commit && commit.contexts) || [] : (commit && commit.modules) || [];
+            const rec = list.find((item) => item && item.id === id);
+            if (rec) {
+              selectEntity({
+                kind: res.scope === "contexts" ? "context" : "module",
+                id: rec.id,
+                name: rec.name || rec.short_name || rec.module_name || rec.id,
+                context: res.scope === "contexts" ? rec.id : rec.context,
+                module: res.scope === "contexts" ? null : rec.id,
+                data: rec,
+              });
+            }
+          },
+        }));
+      }
+      return wrap;
+    };
+
+    const beforeCard = el("div", { className: "sim-summary-card" },
+      el("h3", { className: "card-title", text: "Before (Baseline)" }),
+      el("div", { text: `Edges: ${res.edgesBeforeCount}` }),
+      el("div", { text: `Tarjan SCC Cycles: ${res.cyclesBefore.length}` }),
+      el("div", { text: `Rule Violations: ${res.violationsBefore.length}` })
+    );
+    const afterCard = el("div", { className: "sim-summary-card" },
+      el("h3", { className: "card-title", text: "After (Simulated)" }),
+      el("div", { text: `Edges: ${res.edgesAfterCount}` }),
+      el("div", { text: `Tarjan SCC Cycles: ${res.cyclesAfter.length} (resolved: ${res.cyclesResolved.length}, created: ${res.cyclesCreated.length})` }),
+      el("div", { text: `Rule Violations: ${res.violationsAfter.length} (resolved: ${res.violationsResolved.length}, created: ${res.violationsCreated.length})` })
+    );
+    const depCard = el("div", { className: "sim-summary-card" },
+      el("h3", { className: "card-title", text: `Affected Dependents (Direct: ${res.affectedDirectDependents.length} · Transitive: ${res.affectedTransitiveDependents.length})` }),
+      makeListChips(res.affectedTransitiveDependents)
+    );
+    const orphanCard = el("div", { className: "sim-summary-card" },
+      el("h3", { className: "card-title", text: `Newly Orphaned Nodes (${res.newOrphans.length})` }),
+      makeListChips(res.newOrphans)
+    );
+    grid.appendChild(beforeCard);
+    grid.appendChild(afterCard);
+    grid.appendChild(depCard);
+    grid.appendChild(orphanCard);
+  }
+
+  function renderSimulatePane() {
+    const commit = getActiveCommit();
+    const scopeSel = document.getElementById("sim-scope-select");
+    const opSel = document.getElementById("sim-op-select");
+    if (scopeSel) scopeSel.value = state.simScope;
+    if (opSel) opSel.value = state.simOp;
+    const nodes = collectScopeNodeOptions(commit, state.simScope);
+    if (!state.simNodeId && nodes.length >= 1) state.simNodeId = nodes[0].id;
+    if (!state.simEdgeSource && nodes.length >= 1) state.simEdgeSource = nodes[0].id;
+    if (!state.simEdgeTarget && nodes.length >= 2) state.simEdgeTarget = nodes[1].id;
+    if (!state.simReplacementTarget && nodes.length >= 3) state.simReplacementTarget = nodes[2].id;
+    populateSelectOptions(document.getElementById("sim-node-select"), nodes, state.simNodeId, "Select node...");
+    populateSelectOptions(document.getElementById("sim-edge-source-select"), nodes, state.simEdgeSource, "Select source...");
+    populateSelectOptions(document.getElementById("sim-edge-target-select"), nodes, state.simEdgeTarget, "Select target...");
+    populateSelectOptions(document.getElementById("sim-replace-target-select"), nodes, state.simReplacementTarget, "Select target...");
+    syncSimArgVisibility();
+    renderSimResults();
+  }
+
+  function pinToInvestigationNotebook(pinObj) {
+    if (!pinObj) return;
+    const key = pinObj.kind === "edge"
+      ? `edge:${pinObj.scope || "modules"}:${pinObj.source}->${pinObj.target}`
+      : `${pinObj.kind}:${pinObj.id}`;
+    if (!state.notebookPins.some((p) => (p.kind === "edge" ? `edge:${p.scope || "modules"}:${p.source}->${p.target}` : `${p.kind}:${p.id}`) === key)) {
+      state.notebookPins.push(pinObj);
+    }
+    state.investigateMode = "notebook";
+    const invTab = document.getElementById("tab-investigate");
+    if (invTab) activateTab(invTab);
+  }
+
+  function getCurrentNotebookPackFromUI() {
+    const titleEl = document.getElementById("nb-title");
+    const qEl = document.getElementById("nb-question");
+    const nEl = document.getElementById("nb-notes");
+    return buildInvestigationPack({
+      title: titleEl ? titleEl.value.trim() : "Untitled Investigation",
+      question: qEl ? qEl.value.trim() : "",
+      userNotes: nEl ? nEl.value : "",
+      pins: state.notebookPins,
+      stateObj: state,
+      commit: getActiveCommit(),
+      payloadObj: payload,
+      viewHash: serializeAtlasHashState(state, getActiveCommit()),
+      activeQuerySummary: state.queryLastResult ? `${state.queryLastResult.matchedCount}/${state.queryLastResult.totalEvaluated} (${state.queryLastResult.conditionsText})` : "",
+    });
+  }
+
+  function renderNotebookPane() {
+    const pinsCount = document.getElementById("nb-pins-count");
+    if (pinsCount) pinsCount.textContent = `${state.notebookPins.length} pin${state.notebookPins.length === 1 ? "" : "s"}`;
+
+    const driftEl = document.getElementById("nb-drift-banner");
+    if (driftEl) {
+      if (state.notebookDrift && state.notebookDrift.hasDrift) {
+        driftEl.hidden = false;
+        driftEl.textContent = state.notebookDrift.summary;
+      } else {
+        driftEl.hidden = true;
+        driftEl.textContent = "";
+      }
+    }
+
+    const pinsList = document.getElementById("nb-pins-list");
+    if (pinsList) {
+      clear(pinsList);
+      if (!state.notebookPins.length) {
+        pinsList.appendChild(el("div", { className: "subbar-note", text: "Use \"Pin to Notebook\" inside any Node, Edge, or ADR Inspector to collect facts here." }));
+      } else {
+        state.notebookPins.forEach((pin, idx) => {
+          pinsList.appendChild(el("div", { className: "nb-pin-row" },
+            el("span", { className: "mono", text: `[${pin.kind}] ${pin.label || pin.id || `${pin.source} -> ${pin.target}`}` }),
+            el("button", {
+              type: "button",
+              className: "btn btn-sm",
+              text: "Remove",
+              onClick: () => {
+                state.notebookPins.splice(idx, 1);
+                renderNotebookPane();
+              },
+            })
+          ));
+        });
+      }
+    }
+
+    const savedList = document.getElementById("nb-saved-list");
+    if (savedList) {
+      clear(savedList);
+      const saved = loadSavedInvestigations();
+      if (!saved.length) {
+        savedList.appendChild(el("div", { className: "subbar-note", text: "No saved investigations yet." }));
+      } else {
+        for (const pack of saved) {
+          const author = pack.author_declared || {};
+          const facts = pack.collected_facts || {};
+          savedList.appendChild(el("div", { className: "nb-saved-card" },
+            el("div", { className: "nb-saved-meta" },
+              el("strong", { text: author.title || "Untitled Investigation" }),
+              el("span", { className: "subbar-note mono", text: `${facts.repo_name || ""} · ${facts.commit_sha || ""} · ${(facts.pinned_evidences || []).length} pin(s)` })
+            ),
+            el("div", { className: "nb-saved-actions" },
+              el("button", {
+                type: "button",
+                className: "btn btn-sm",
+                text: "Reopen",
+                onClick: () => {
+                  const titleEl = document.getElementById("nb-title");
+                  const qEl = document.getElementById("nb-question");
+                  const nEl = document.getElementById("nb-notes");
+                  if (titleEl) titleEl.value = author.title || "";
+                  if (qEl) qEl.value = author.question || "";
+                  if (nEl) nEl.value = author.user_notes || "";
+                  state.notebookPins = Array.isArray(facts.pinned_evidences) ? JSON.parse(JSON.stringify(facts.pinned_evidences)) : [];
+                  state.notebookDrift = checkInvestigationDrift(pack, getActiveCommit());
+                  if (facts.view_hash && facts.view_hash.startsWith("#v=1")) {
+                    restoreAtlasHashState(facts.view_hash);
+                  }
+                  renderNotebookPane();
+                },
+              }),
+              el("button", {
+                type: "button",
+                className: "btn btn-sm",
+                text: "Delete",
+                onClick: () => {
+                  saveSavedInvestigations(loadSavedInvestigations().filter((item) => item.id !== pack.id));
+                  renderNotebookPane();
+                },
+              })
+            )
+          ));
+        }
+      }
+    }
+  }
+
+  function initWave20bWorkbench() {
+    const pathScopeSel = document.getElementById("path-scope-select");
+    if (pathScopeSel) {
+      pathScopeSel.addEventListener("change", () => {
+        state.pathScope = pathScopeSel.value || "contexts";
+        state.pathSourceId = "";
+        state.pathTargetId = "";
+        state.pathResult = null;
+        renderPathsPane();
+      });
+    }
+    const pathSrc = document.getElementById("path-source-select");
+    if (pathSrc) pathSrc.addEventListener("change", () => { state.pathSourceId = pathSrc.value; });
+    const pathTgt = document.getElementById("path-target-select");
+    if (pathTgt) pathTgt.addEventListener("change", () => { state.pathTargetId = pathTgt.value; });
+    const pathMode = document.getElementById("path-mode-select");
+    if (pathMode) pathMode.addEventListener("change", () => { state.pathMode = pathMode.value || "shortest"; });
+    const pathDir = document.getElementById("path-direction-select");
+    if (pathDir) pathDir.addEventListener("change", () => { state.pathDirection = pathDir.value || "forward"; });
+    const pathDepth = document.getElementById("path-max-depth");
+    if (pathDepth) pathDepth.addEventListener("change", () => { state.pathMaxDepth = Number(pathDepth.value || 8); });
+    const pathSwap = document.getElementById("btn-path-swap");
+    if (pathSwap) {
+      pathSwap.addEventListener("click", () => {
+        const tmp = state.pathSourceId;
+        state.pathSourceId = state.pathTargetId;
+        state.pathTargetId = tmp;
+        renderPathsPane();
+      });
+    }
+    const findPathsBtn = document.getElementById("btn-find-paths");
+    if (findPathsBtn) {
+      findPathsBtn.addEventListener("click", () => {
+        state.pathResult = findDeterministicPaths(getActiveCommit(), {
+          sourceId: state.pathSourceId,
+          targetId: state.pathTargetId,
+          scope: state.pathScope,
+          mode: state.pathMode,
+          direction: state.pathDirection,
+          maxPaths: 10,
+          maxDepth: state.pathMaxDepth,
+        });
+        state.pathSelectedIdx = 0;
+        renderPathResults();
+      });
+    }
+    const highlightPathBtn = document.getElementById("btn-highlight-path");
+    if (highlightPathBtn) {
+      highlightPathBtn.addEventListener("click", () => {
+        if (!state.pathResult || !state.pathResult.found) return;
+        const pathObj = state.pathResult.paths[state.pathSelectedIdx] || state.pathResult.paths[0];
+        highlightPathOnBlueprint(pathObj, state.pathResult.params.scope);
+      });
+    }
+
+    const simScope = document.getElementById("sim-scope-select");
+    if (simScope) {
+      simScope.addEventListener("change", () => {
+        state.simScope = simScope.value || "contexts";
+        state.simNodeId = "";
+        state.simEdgeSource = "";
+        state.simEdgeTarget = "";
+        state.simReplacementTarget = "";
+        state.simLastResult = null;
+        renderSimulatePane();
+      });
+    }
+    const simOp = document.getElementById("sim-op-select");
+    if (simOp) {
+      simOp.addEventListener("change", () => {
+        state.simOp = simOp.value || "remove_node";
+        syncSimArgVisibility();
+      });
+    }
+    const simNode = document.getElementById("sim-node-select");
+    if (simNode) simNode.addEventListener("change", () => { state.simNodeId = simNode.value; });
+    const simSrc = document.getElementById("sim-edge-source-select");
+    if (simSrc) simSrc.addEventListener("change", () => { state.simEdgeSource = simSrc.value; });
+    const simTgt = document.getElementById("sim-edge-target-select");
+    if (simTgt) simTgt.addEventListener("change", () => { state.simEdgeTarget = simTgt.value; });
+    const simRep = document.getElementById("sim-replace-target-select");
+    if (simRep) simRep.addEventListener("change", () => { state.simReplacementTarget = simRep.value; });
+    const runSimBtn = document.getElementById("btn-run-sim");
+    if (runSimBtn) {
+      runSimBtn.addEventListener("click", () => {
+        state.simLastResult = simulateStructuralCut(getActiveCommit(), {
+          scope: state.simScope,
+          op: state.simOp,
+          nodeId: state.simNodeId,
+          edgeSource: state.simEdgeSource,
+          edgeTarget: state.simEdgeTarget,
+          replacementTarget: state.simReplacementTarget,
+        });
+        renderSimResults();
+      });
+    }
+    const discardSimBtn = document.getElementById("btn-discard-sim");
+    if (discardSimBtn) {
+      discardSimBtn.addEventListener("click", () => {
+        state.simLastResult = null;
+        renderSimResults();
+      });
+    }
+
+    const saveNbBtn = document.getElementById("btn-save-investigation");
+    if (saveNbBtn) {
+      saveNbBtn.addEventListener("click", () => {
+        const pack = getCurrentNotebookPackFromUI();
+        const existing = loadSavedInvestigations();
+        existing.unshift(pack);
+        saveSavedInvestigations(existing);
+        state.notebookDrift = null;
+        renderNotebookPane();
+      });
+    }
+    const exportNbMd = document.getElementById("btn-export-nb-md");
+    if (exportNbMd) {
+      exportNbMd.addEventListener("click", () => {
+        const md = formatInvestigationMarkdown(getCurrentNotebookPackFromUI());
+        downloadBlob(new Blob([md], { type: "text/markdown;charset=utf-8" }), "atl-investigation-pack.md");
+      });
+    }
+    const exportNbJson = document.getElementById("btn-export-nb-json");
+    if (exportNbJson) {
+      exportNbJson.addEventListener("click", () => {
+        const jsonText = JSON.stringify(getCurrentNotebookPackFromUI(), null, 2);
+        downloadBlob(new Blob([jsonText], { type: "application/json;charset=utf-8" }), "atl-investigation-pack.json");
       });
     }
   }

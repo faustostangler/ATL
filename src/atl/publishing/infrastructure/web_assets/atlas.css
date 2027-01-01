@@ -3703,3 +3703,201 @@ mark.tree-match,
   font-weight: 600;
   white-space: nowrap;
 }
+
+/* ── Wave 20b: Path Finder (A6), Cut Simulation (A7), Notebook (N13) ───────── */
+.path-controls,
+.sim-controls,
+.sim-arg-group,
+.nb-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.path-select,
+.sim-select {
+  min-width: 150px;
+  max-width: 240px;
+}
+
+.path-depth-input {
+  width: 64px;
+}
+
+.path-results-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.path-result-card {
+  border: 1px solid var(--border-subtle, #e2e8f0);
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: var(--bg-subtle, #f8fafc);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.path-result-card.is-selected {
+  border-color: #0284c7;
+  background: #f0f9ff;
+}
+
+.path-result-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.path-hops-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.path-hop-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  cursor: pointer;
+}
+
+.path-hop-btn:hover {
+  border-color: #0284c7;
+  background: #e0f2fe;
+}
+
+.path-hop-btn.is-cycle {
+  border-color: #e11d48;
+  background: #fff1f2;
+  color: #881337;
+}
+
+.path-empty-reason {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 12px;
+}
+
+.sim-disclaimer {
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid #0284c7;
+  background: #f0f9ff;
+  color: #0c4a6e;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.sim-results-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.sim-summary-card {
+  border: 1px solid var(--border-subtle, #e2e8f0);
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: var(--bg-subtle, #f8fafc);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sim-affected-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.nb-layout {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.nb-section-author {
+  border-left: 3px solid #d97706;
+}
+
+.nb-section-facts {
+  border-left: 3px solid #0284c7;
+}
+
+.nb-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nb-notes-textarea {
+  resize: vertical;
+  font-family: inherit;
+  min-height: 82px;
+}
+
+.nb-pins-list,
+.nb-saved-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nb-pin-row,
+.nb-saved-card {
+  border: 1px solid var(--border-subtle, #e2e8f0);
+  border-radius: 6px;
+  padding: 7px 9px;
+  background: var(--bg-subtle, #f8fafc);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nb-saved-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+
+.nb-saved-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nb-drift-banner {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid #d97706;
+  background: #fef3c7;
+  color: #451a03;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+@media (max-width: 960px) {
+  .sim-results-grid,
+  .nb-layout {
+    grid-template-columns: 1fr;
+  }
+}
