@@ -20,8 +20,24 @@ def test_file_change_valid_and_frozen() -> None:
 
     assert change.status == "M"
     assert change.repo_path == "src/atl/contracts/git_types.py"
+    assert change.previous_path is None
     with pytest.raises(FrozenInstanceError):
         change.status = "D"  # type: ignore[misc]
+
+
+def test_file_change_previous_path_rename_and_validation() -> None:
+    """FileChange accepts non-empty previous_path and rejects blank strings."""
+    rename = FileChange(status="R100", repo_path="src/new.py", previous_path="src/old.py")
+
+    assert rename.status == "R100"
+    assert rename.repo_path == "src/new.py"
+    assert rename.previous_path == "src/old.py"
+
+    with pytest.raises(ValueError, match="previous_path must be non-empty when provided"):
+        FileChange(status="R100", repo_path="src/new.py", previous_path="   ")
+
+    with pytest.raises(ValueError, match="previous_path must be non-empty when provided"):
+        FileChange(status="R100", repo_path="src/new.py", previous_path="")
 
 
 @pytest.mark.parametrize(

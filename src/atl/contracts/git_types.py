@@ -28,26 +28,33 @@ class FileChange:
 
     Object invariant:
         Both `status` and `repo_path` are non-empty after stripping whitespace.
+        When provided, `previous_path` is also non-empty after stripping.
 
     Attributes:
-        status: Git status code (for example, `"A"`, `"M"`, `"D"`, or `"R100"`).
+        status: Git status code (for example, `"A"`, `"M"`, `"MM"`, `"D"`, or `"R100"`).
         repo_path: POSIX repository-relative path affected by the change.
+        previous_path: Prior POSIX repository-relative path for renames or copies.
     """
 
     status: str
     repo_path: str
+    previous_path: str | None = None
 
     def __post_init__(self) -> None:
         """Validate required fields on construction.
 
         Raises:
-            ValueError: If `status` or `repo_path` is empty or whitespace-only.
+            ValueError: If `status`, `repo_path`, or a provided `previous_path`
+                is empty or whitespace-only.
         """
         if not self.status.strip():
             raise ValueError("status must be a non-empty string")
 
         if not self.repo_path.strip():
             raise ValueError("repo_path must be a non-empty string")
+
+        if self.previous_path is not None and not self.previous_path.strip():
+            raise ValueError("previous_path must be non-empty when provided")
 
 
 @dataclass(frozen=True, slots=True)

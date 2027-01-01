@@ -414,6 +414,7 @@ def _build_commit_entry(
     modified = sum(1 for d in deltas if d.change == "modified")
     removed = sum(1 for d in deltas if d.change == "removed")
     total_symbols = total_classes + total_methods + total_functions + total_type_aliases
+    max_churn = max((int(m["churn"]) for m in modules_payload), default=0)
 
     return {
         "index": index,
@@ -428,6 +429,8 @@ def _build_commit_entry(
         "body": commit.body,
         "category": classify_commit_category(commit.sha, commit.subject),
         "refs": list(commit.refs),
+        "churn_available": max_churn > 0,
+        "max_churn": max_churn,
         "changed_files": [
             {"status": ch.status, "path": ch.repo_path} for ch in commit.changed_files
         ],
@@ -518,7 +521,7 @@ def build_atlas_payload(
         target_branch_name=target_branch_name,
     )
 
-    # Walk timeline cloning each commit's state strictly from its parent.
+    # Walk timeline unioning all parent states while keeping sibling branches isolated.
     state_by_sha: dict[str, CumulativeState] = {}
     lineage_records: dict[str, dict[str, Any]] = {}
     commits_payload: list[dict[str, Any]] = []
@@ -526,8 +529,13 @@ def build_atlas_payload(
     for index, (commit, snapshot, deltas) in enumerate(
         zip(commits, snapshots, deltas_list, strict=True)
     ):
-        parent_state = state_by_sha.get(commit.parent) if commit.parent is not None else None
-        state = parent_state.copy() if parent_state is not None else CumulativeState.empty()
+        parent_shas = (
+            commit.parents if commit.parents else ((commit.parent,) if commit.parent else ())
+        )
+        parent_states = [state_by_sha[p] for p in parent_shas if p in state_by_sha]
+        state = (
+            CumulativeState.merge_from(parent_states) if parent_states else CumulativeState.empty()
+        )
         update_cumulative_metrics(state, commit, snapshot, deltas)
         state_by_sha[commit.sha] = state
         _update_lineage_history(lineage_records, index, commit, deltas)
