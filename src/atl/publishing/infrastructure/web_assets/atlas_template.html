@@ -76,6 +76,7 @@
           </select>
           <button type="button" class="btn btn-sm" id="btn-return-latest" title="Jump to latest commit on active branch" aria-label="Jump to latest commit on active branch">Latest</button>
           <button type="button" class="btn btn-icon btn-sm" id="btn-next-commit" aria-label="Next commit">→</button>
+          <button type="button" class="btn btn-sm" id="btn-commits-list" title="Jump to Commits &amp; Authorship list">Commits</button>
 
           <div class="slider-track-wrap">
             <label for="time-slider" class="visually-hidden">Commit snapshot</label>
@@ -217,6 +218,7 @@
               </div>
               <span class="pill pill-slate scope-status-pill" id="scope-status-pill">Scope: All · Z0</span>
               <button type="button" class="pill pill-rose pill-btn cycle-status-pill" id="cycle-status-pill" hidden title="Inspect detected dependency cycles"></button>
+              <button type="button" class="pill pill-slate pill-btn rules-status-pill" id="rules-status-pill" title="Inspect architecture rules evaluation">No rules declared</button>
 
               <div class="z1-controls" id="z1-controls" hidden aria-label="Z1 context grouping controls">
                 <select id="z1-dep-filter" class="select-input" aria-label="Dependency edge filter">
@@ -307,7 +309,9 @@
               </select>
               <input type="search" id="dsm-search" class="text-input dsm-search-input" placeholder="Highlight row/col..." aria-label="Highlight DSM rows and columns">
               <label class="checkbox-label"><input type="checkbox" id="chk-dsm-cycles-only"> Cycles only</label>
+              <label class="checkbox-label"><input type="checkbox" id="chk-dsm-violations-only"> Violations only</label>
               <span id="dsm-cycle-pill" class="pill pill-slate">0 cycles</span>
+              <button type="button" class="pill pill-slate pill-btn rules-status-pill" id="dsm-rules-status-pill" title="Inspect architecture rules evaluation">No rules declared</button>
               <span class="subbar-note" id="dsm-info">Row imports Column · Click cell to inspect imports</span>
             </div>
 
@@ -439,6 +443,22 @@
               <div id="lineage-pagination" class="lineage-pagination" hidden>
                 <button type="button" class="btn btn-sm" id="btn-lineage-show-more">Show more</button>
               </div>
+            </section>
+
+            <section class="card commits-card" id="commits-panel" aria-labelledby="commits-heading">
+              <div class="card-header">
+                <h2 id="commits-heading" class="card-title">Commits &amp; Authorship</h2>
+                <div class="commits-controls">
+                  <span class="pill pill-slate" id="commits-result-count">0 commits</span>
+                  <label for="commits-filter" class="visually-hidden">Filter commits</label>
+                  <input type="search" id="commits-filter" class="text-input" placeholder="Filter author, SHA, subject, wave/ADR, file...">
+                  <label for="commits-author-filter" class="visually-hidden">Filter commits by author</label>
+                  <select id="commits-author-filter" class="select-input" aria-label="Filter commits by author">
+                    <option value="all">All authors</option>
+                  </select>
+                </div>
+              </div>
+              <div id="commits-list" class="commits-list" aria-label="Repository commit history"></div>
             </section>
           </div>
         </section>

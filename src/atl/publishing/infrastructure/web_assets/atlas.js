@@ -541,13 +541,293 @@
     return { fill: "#ffe4e6", stroke: "#e11d48", text: "#881337", style: "solid" };
   }
 
-  function qualityColor(mod) {
-    const tests = Array.isArray(mod.mapped_tests) ? mod.mapped_tests.length : 0;
+  // ── Wave 19a: Architecture Rules, 5-State Quality/Coverage & Commits ───────
+  function getRuleEvaluationSummary(commit) {
+    const raw = (commit && commit.rule_evaluation) || (payload && payload.rule_evaluation) || null;
+    if (!raw || typeof raw !== "object") {
+      return {
+        hasRules: false,
+        status: "unavailable",
+        sources: [],
+        violations: [],
+        missingExpected: [],
+        undeclaredEdges: [],
+        edgeStateMap: new Map(),
+        pillText: "No rules declared",
+        pillClass: "pill pill-slate pill-btn rules-status-pill",
+      };
+    }
+
+    const sources = Array.isArray(raw.sources)
+      ? raw.sources.map((s) => String(s)).filter(Boolean)
+      : (raw.source ? [String(raw.source)] : []);
+    const violations = Array.isArray(raw.violations) ? raw.violations : [];
+    const missingExpected = Array.isArray(raw.expected_missing)
+      ? raw.expected_missing
+      : (Array.isArray(raw.missing_expected) ? raw.missing_expected : []);
+    const undeclaredEdges = Array.isArray(raw.undeclared_edges)
+      ? raw.undeclared_edges
+      : (Array.isArray(raw.undeclared) ? raw.undeclared : []);
+
+    const edgeStateMap = new Map();
+    const rawClassifications = raw.edge_classifications || raw.classifications || null;
+    if (rawClassifications && typeof rawClassifications === "object") {
+      for (const [key, val] of Object.entries(rawClassifications)) {
+        if (val && typeof val === "object") {
+          edgeStateMap.set(key, {
+            state: String(val.state || "undeclared"),
+            rule_name: val.rule_name || val.rule || "",
+            rule_source: val.rule_source || val.source || "",
+            evidences: Array.isArray(val.evidences) ? val.evidences : [],
+          });
+        } else if (typeof val === "string") {
+          edgeStateMap.set(key, { state: val, rule_name: "", rule_source: "", evidences: [] });
+        }
+      }
+    }
+    for (const v of violations) {
+      const k = `${v.source || ""}->${v.target || ""}`;
+      if (k !== "->") {
+        edgeStateMap.set(k, {
+          state: "forbidden",
+          rule_name: v.rule_name || v.rule || "",
+          rule_source: v.rule_source || v.source_file || "",
+          evidences: Array.isArray(v.evidences) ? v.evidences : [],
+        });
+      }
+    }
+    for (const m of missingExpected) {
+      const k = `${m.source || ""}->${m.target || ""}`;
+      if (k !== "->") {
+        edgeStateMap.set(k, {
+          state: "expected_missing",
+          rule_name: m.rule_name || m.rule || "",
+          rule_source: m.rule_source || m.source_file || "",
+          evidences: [],
+        });
+      }
+    }
+
+    const status = String(raw.status || "");
+    const hasRules =
+      status !== "unavailable" &&
+      status !== "none" &&
+      (sources.length > 0 ||
+        violations.length > 0 ||
+        missingExpected.length > 0 ||
+        edgeStateMap.size > 0 ||
+        status === "ok" ||
+        status === "violations");
+
+    let pillText = "No rules declared";
+    let pillClass = "pill pill-slate pill-btn rules-status-pill";
+    if (hasRules) {
+      if (violations.length > 0 || missingExpected.length > 0) {
+        const vWord = violations.length === 1 ? "violation" : "violations";
+        pillText = `⚠ ${violations.length} ${vWord} · ${missingExpected.length} missing`;
+        pillClass = "pill pill-rose pill-btn rules-status-pill";
+      } else {
+        pillText = `Rules: 0 violations (${undeclaredEdges.length} undeclared)`;
+        pillClass = "pill pill-green pill-btn rules-status-pill";
+      }
+    }
+
+    return {
+      hasRules,
+      status: hasRules ? (violations.length > 0 || missingExpected.length > 0 ? "violations" : "ok") : "unavailable",
+      sources,
+      violations,
+      missingExpected,
+      undeclaredEdges,
+      edgeStateMap,
+      pillText,
+      pillClass,
+    };
+  }
+
+  function getRuleClassificationForEdge(edgeKey, ruleEval) {
+    const entry = ruleEval && ruleEval.edgeStateMap && ruleEval.edgeStateMap.get(edgeKey);
+    const st = entry ? String(entry.state || "undeclared") : "undeclared";
+    if (st === "allowed") {
+      return {
+        state: "allowed",
+        label: "Allowed",
+        pillClass: "pill-green",
+        ruleName: entry.rule_name || "",
+        ruleSource: entry.rule_source || "",
+        evidences: Array.isArray(entry.evidences) ? entry.evidences : [],
+      };
+    }
+    if (st === "forbidden") {
+      return {
+        state: "forbidden",
+        label: "Forbidden Violation",
+        pillClass: "pill-rose",
+        ruleName: entry.rule_name || "",
+        ruleSource: entry.rule_source || "",
+        evidences: Array.isArray(entry.evidences) ? entry.evidences : [],
+      };
+    }
+    if (st === "expected_present") {
+      return {
+        state: "expected_present",
+        label: "Expected Present",
+        pillClass: "pill-blue",
+        ruleName: entry.rule_name || "",
+        ruleSource: entry.rule_source || "",
+        evidences: Array.isArray(entry.evidences) ? entry.evidences : [],
+      };
+    }
+    if (st === "expected_missing") {
+      return {
+        state: "expected_missing",
+        label: "Missing Expected",
+        pillClass: "pill-purple",
+        ruleName: entry.rule_name || "",
+        ruleSource: entry.rule_source || "",
+        evidences: [],
+      };
+    }
+    return {
+      state: "undeclared",
+      label: "No rule declared",
+      pillClass: "pill-slate",
+      ruleName: "",
+      ruleSource: "",
+      evidences: [],
+    };
+  }
+
+  function getCoverageMetadata(commit) {
+    const cov = (commit && commit.coverage) || (payload && payload.coverage) || null;
+    if (!cov || typeof cov !== "object" || cov.status !== "available") {
+      return {
+        available: false,
+        source: "",
+        measuredAt: "",
+        noteText: "No coverage report — static test mapping only",
+      };
+    }
+    const source = String(cov.source || "coverage report");
+    const measuredAt = cov.measured_at ? String(cov.measured_at) : "";
+    const datePart = measuredAt ? ` · ${formatHumanDate(measuredAt)}` : "";
+    return {
+      available: true,
+      source,
+      measuredAt,
+      noteText: `Coverage: ${source}${datePart}`,
+    };
+  }
+
+  function classifyModuleQualityState(mod) {
+    if (!mod || !mod.is_populated || mod.is_generated) {
+      return {
+        state: "not_applicable",
+        label: "Not applicable",
+        pillClass: "pill-slate",
+        palette: { fill: "#f8fafc", stroke: "#94a3b8", text: "#475569", style: "dashed" },
+      };
+    }
+    const paletteMap = {
+      complete: {
+        state: "complete",
+        label: "Complete",
+        pillClass: "pill-green",
+        palette: { fill: "#dcfce7", stroke: "#22c55e", text: "#14532d", style: "solid" },
+      },
+      missing_tests: {
+        state: "missing_tests",
+        label: "Missing tests",
+        pillClass: "pill-amber",
+        palette: { fill: "#fef3c7", stroke: "#f59e0b", text: "#451a03", style: "solid" },
+      },
+      missing_docs: {
+        state: "missing_docs",
+        label: "Missing docs",
+        pillClass: "pill-blue",
+        palette: { fill: "#e0f2fe", stroke: "#3b82f6", text: "#0f172a", style: "solid" },
+      },
+      missing_both: {
+        state: "missing_both",
+        label: "Missing both",
+        pillClass: "pill-rose",
+        palette: { fill: "#ffe4e6", stroke: "#f43f5e", text: "#881337", style: "solid" },
+      },
+      not_applicable: {
+        state: "not_applicable",
+        label: "Not applicable",
+        pillClass: "pill-slate",
+        palette: { fill: "#f8fafc", stroke: "#94a3b8", text: "#475569", style: "dashed" },
+      },
+    };
+    if (typeof mod.quality_state === "string" && paletteMap[mod.quality_state]) {
+      return paletteMap[mod.quality_state];
+    }
+    const hasTests =
+      (Array.isArray(mod.mapped_tests) && mod.mapped_tests.length > 0) ||
+      (typeof mod.line_coverage === "number" && mod.line_coverage > 0) ||
+      (typeof mod.coverage_percent === "number" && mod.coverage_percent > 0);
     const doc = Number(mod.docstring_coverage || 0);
-    if (!mod.is_populated) return PALETTE.slate;
-    if (tests > 0 && doc >= 0.7) return PALETTE.green;
-    if (tests > 0 || doc >= 0.4) return PALETTE.amber;
-    return PALETTE.rose;
+    if (hasTests && doc >= 0.7) return paletteMap.complete;
+    if (!hasTests && doc >= 0.4) return paletteMap.missing_tests;
+    if (hasTests && doc < 0.4) return paletteMap.missing_docs;
+    return paletteMap.missing_both;
+  }
+
+  function qualityColor(mod) {
+    return classifyModuleQualityState(mod).palette;
+  }
+
+  function getCommitChangedFiles(commit) {
+    const raw =
+      (commit && (commit.changed_files || commit.files_changed || commit.diff_files)) || [];
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .map((entry) => {
+        if (typeof entry === "string") {
+          return { path: entry, status: "M", isSource: /\.(py|js|ts|tsx|jsx|go|rs|java|c|cpp|h|rb)$/i.test(entry) };
+        }
+        if (!entry || typeof entry !== "object") return null;
+        const path = String(entry.path || entry.file_path || entry.repo_path || "");
+        if (!path) return null;
+        const rawStatus = String(entry.status || entry.change_type || "M").toUpperCase();
+        const status = ["A", "M", "D", "R"].includes(rawStatus[0]) ? rawStatus[0] : "M";
+        const isSource = /\.(py|js|ts|tsx|jsx|go|rs|java|c|cpp|h|rb)$/i.test(path);
+        return { path, status, isSource };
+      })
+      .filter(Boolean);
+  }
+
+  function filterCommitsList(commitRows, query, author) {
+    const q = String(query || "").trim().toLowerCase();
+    const authorFilter = String(author || "all");
+    return (Array.isArray(commitRows) ? commitRows : []).filter((c) => {
+      if (!c) return false;
+      const cAuthor = String(c.author || c.author_name || "Unknown");
+      if (authorFilter !== "all" && cAuthor !== authorFilter) return false;
+      if (!q) return true;
+      const refs = Array.isArray(c.refs) ? c.refs.join(" ") : "";
+      const files = getCommitChangedFiles(c).map((f) => f.path).join(" ");
+      const haystack = `${cAuthor} ${c.sha || ""} ${c.short_sha || ""} ${c.subject || ""} ${refs} ${files}`.toLowerCase();
+      return haystack.includes(q);
+    });
+  }
+
+  function getCommitDeltaCounts(commit) {
+    const d = (commit && (commit.symbol_delta || commit.delta)) || null;
+    if (d && typeof d === "object") {
+      return {
+        added: Number(d.added || d.symbols_added || 0),
+        modified: Number(d.modified || d.symbols_modified || 0),
+        removed: Number(d.removed || d.symbols_removed || 0),
+      };
+    }
+    const m = (commit && commit.metrics) || {};
+    return {
+      added: Number(m.symbols_added || m.added_symbols || 0),
+      modified: Number(m.symbols_modified || m.modified_symbols || 0),
+      removed: Number(m.symbols_removed || m.removed_symbols || 0),
+    };
   }
 
   // ── Global 5-Axis State ─────────────────────────────────────────────────────
@@ -589,6 +869,7 @@
     collapsedZ1Contexts: new Set(),
     expandedDenseGroups: new Set(),
     showCyclesInInspector: false,
+    showRulesInInspector: false,
     inspectorOpen: true,
     activeDocId: null,
     docReturnState: null,
@@ -602,6 +883,7 @@
     dsmSort: "context_layer",
     dsmSearch: "",
     dsmCyclesOnly: false,
+    dsmViolationsOnly: false,
     selectedDsmCellKey: null,
     treeFilter: "",
     treeKindFilter: "all",
@@ -616,6 +898,8 @@
     lineageSortCol: "last",
     lineageSortDir: "desc",
     lineageLimit: 100,
+    commitsFilter: "",
+    commitsAuthorFilter: "all",
     searchActiveIdx: 0,
     diffCache: null,
     diffCacheKey: "",
@@ -1254,6 +1538,7 @@
     state.collapsedZ1Contexts = new Set();
     state.expandedDenseGroups = new Set();
     state.showCyclesInInspector = false;
+    state.showRulesInInspector = false;
     state.activeDocId = null;
     state.docReturnState = null;
     state.diffDrawerOpen = true;
@@ -1264,7 +1549,10 @@
     state.dsmSort = "context_layer";
     state.dsmSearch = "";
     state.dsmCyclesOnly = false;
+    state.dsmViolationsOnly = false;
     state.selectedDsmCellKey = null;
+    state.commitsFilter = "";
+    state.commitsAuthorFilter = "all";
     state.treeFilter = "";
     state.treeExpanded = new Set();
     state.lineageFilter = "";
@@ -1557,6 +1845,39 @@
         renderDSM();
       });
     }
+    const dsmViolChk = document.getElementById("chk-dsm-violations-only");
+    if (dsmViolChk) {
+      dsmViolChk.addEventListener("change", (e) => {
+        state.dsmViolationsOnly = e.target.checked;
+        state.selectedDsmCellKey = null;
+        renderDSM();
+      });
+    }
+    const commitsJumpBtn = document.getElementById("btn-commits-list");
+    if (commitsJumpBtn) {
+      commitsJumpBtn.addEventListener("click", () => {
+        const analyticsTab = document.getElementById("tab-analytics");
+        if (analyticsTab) activateTab(analyticsTab);
+        const panel = document.getElementById("commits-panel");
+        if (panel && typeof panel.scrollIntoView === "function") {
+          panel.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      });
+    }
+    const commitsFilterInput = document.getElementById("commits-filter");
+    if (commitsFilterInput) {
+      commitsFilterInput.addEventListener("input", (e) => {
+        state.commitsFilter = e.target.value || "";
+        renderCommitsList();
+      });
+    }
+    const commitsAuthorSelect = document.getElementById("commits-author-filter");
+    if (commitsAuthorSelect) {
+      commitsAuthorSelect.addEventListener("change", (e) => {
+        state.commitsAuthorFilter = e.target.value || "all";
+        renderCommitsList();
+      });
+    }
 
     document.getElementById("tree-filter").addEventListener("input", (e) => {
       state.treeFilter = e.target.value.trim().toLowerCase();
@@ -1722,11 +2043,25 @@
       cyclePill.addEventListener("click", () => {
         state.selectedEdge = null;
         state.activeDocId = null;
+        state.showRulesInInspector = false;
         state.showCyclesInInspector = true;
         if (!state.inspectorOpen) toggleInspector(true);
         renderInspector();
       });
     }
+    ["rules-status-pill", "dsm-rules-status-pill"].forEach((pillId) => {
+      const rulesPill = document.getElementById(pillId);
+      if (rulesPill) {
+        rulesPill.addEventListener("click", () => {
+          state.selectedEdge = null;
+          state.activeDocId = null;
+          state.showCyclesInInspector = false;
+          state.showRulesInInspector = true;
+          if (!state.inspectorOpen) toggleInspector(true);
+          renderInspector();
+        });
+      }
+    });
     const minimapEl = document.getElementById("graph-minimap");
     if (minimapEl) {
       minimapEl.addEventListener("click", (ev) => {
@@ -2128,6 +2463,7 @@
       add("#1d4ed8", "Heavy coupling", false);
       add("#22c55e", "New in diff", false);
       add("#ffe4e6", "↻ Cycle edge", false);
+      add("#be123c", "✕ Forbidden violation", false);
       add("#e2e8f0", "Self (diagonal)", false);
       subtitle = "Row imports Column · Out / In totals shown on margins";
     } else if (lens === "diff") {
@@ -2155,12 +2491,14 @@
         subtitle = `Formula: Churn × Max CC · Scale: 0 → ${maxHeat} commits×CC`;
       }
     } else if (lens === "quality") {
-      title = "Quality Lens · Which modules have test mappings and docstring coverage?";
-      add("#dcfce7", "Tests + >=70% docs", false);
-      add("#fef3c7", "Partial tests or >=40% docs", false);
-      add("#ffe4e6", "Missing tests & low docs", false);
-      add("#f8fafc", "Stub / no symbols", true);
-      subtitle = "Formula: mapped_tests count combined with docstring_coverage ratio";
+      const covMeta = getCoverageMetadata(commit);
+      title = "Quality Lens · 5-state test/coverage and documentation health";
+      add("#dcfce7", "Complete (tests/cov + >=70% docs)", false);
+      add("#fef3c7", "Missing tests (no tests, >=40% docs)", false);
+      add("#e0f2fe", "Missing docs (tests/cov, <40% docs)", false);
+      add("#ffe4e6", "Missing both (no tests, <40% docs)", false);
+      add("#f8fafc", "Not applicable (stub/generated)", true);
+      subtitle = covMeta.noteText;
     } else if (lens === "adr") {
       title = `ADR / SPEC Lens · Which components trace to ${state.adrRef || "selected ref"}?`;
       add("#1e293b", `Linked to ${state.adrRef || "selected ref"}`, false);
@@ -2684,10 +3022,24 @@
     }
   }
 
+  function renderRulesStatusPills(commit) {
+    const summary = getRuleEvaluationSummary(commit);
+    ["rules-status-pill", "dsm-rules-status-pill"].forEach((id) => {
+      const pill = document.getElementById(id);
+      if (!pill) return;
+      pill.textContent = summary.pillText;
+      pill.className = summary.pillClass;
+      pill.title = summary.hasRules
+        ? `Architecture rules from: ${summary.sources.join(", ") || "declared config"}`
+        : "No .atl-rules.json or pyproject.toml Import Linter contracts declared";
+    });
+  }
+
   function renderAll() {
     renderTimeBar();
     renderIncludeGeneratedToggle();
     renderShowStubsLabel(getActiveCommit());
+    renderRulesStatusPills(getActiveCommit());
     renderLensNoticeBanner();
     renderDiffDrawer();
     if (state.lens === "adr") populateAdrSelect();
@@ -3155,6 +3507,7 @@
           { isCycle: isCycleNode }
         );
       }
+      const ruleEval = getRuleEvaluationSummary(commit);
       for (const e of ((commit.edges && commit.edges.context_deps) || [])) {
         const s = e.source || e[0];
         const t = e.target || e[1];
@@ -3162,21 +3515,57 @@
         const edgeKey = `${s}->${t}`;
         const added = diff.addedContextEdges.has(edgeKey);
         const isCycleEdge = cycleInfo.edgeSet.has(edgeKey);
+        const ruleCls = getRuleClassificationForEdge(edgeKey, ruleEval);
+        const isViolation = ruleCls.state === "forbidden";
         const baseLabel = e.label || (e.weight ? `${e.weight} imp` : "");
+        const labelParts = [];
+        if (isViolation) labelParts.push("[VIOLATION]");
+        if (isCycleEdge) labelParts.push("CYCLE");
+        if (baseLabel) labelParts.push(baseLabel);
         elements.push({
           group: "edges",
+          classes: isViolation ? "violation-edge" : "",
           data: {
             id: `e:${edgeKey}`,
             source: s,
             target: t,
-            label: isCycleEdge ? (baseLabel ? `CYCLE · ${baseLabel}` : "CYCLE") : baseLabel,
-            color: isCycleEdge ? "#dc2626" : (added ? "#22c55e" : "#64748b"),
+            label: labelParts.join(" · "),
+            color: isViolation ? "#be123c" : (isCycleEdge ? "#dc2626" : (added ? "#22c55e" : "#64748b")),
             edgeStyle: "solid",
             edgeKind: "context",
             weight: e.weight || (Array.isArray(e.evidences) ? e.evidences.length : 1),
             modulePairs: e.module_pairs || 0,
             evidences: Array.isArray(e.evidences) ? e.evidences : [],
             isCycle: isCycleEdge,
+            ruleState: ruleCls.state,
+            ruleName: ruleCls.ruleName,
+            ruleSource: ruleCls.ruleSource,
+          },
+        });
+      }
+      for (const m of ruleEval.missingExpected) {
+        const s = m.source;
+        const t = m.target;
+        if (!s || !t || !nodeIds.has(s) || !nodeIds.has(t) || s === t) continue;
+        const edgeKey = `${s}->${t}`;
+        elements.push({
+          group: "edges",
+          classes: "missing-edge",
+          data: {
+            id: `e:missing:${edgeKey}`,
+            source: s,
+            target: t,
+            label: "[MISSING]",
+            color: "#7c3aed",
+            edgeStyle: "dotted",
+            edgeKind: "context",
+            weight: 0,
+            modulePairs: 0,
+            evidences: [],
+            isCycle: false,
+            ruleState: "expected_missing",
+            ruleName: m.rule_name || m.rule || "",
+            ruleSource: m.rule_source || "",
           },
         });
       }
@@ -3262,6 +3651,7 @@
       }
 
       const depFilter = state.z1DepFilter || "all";
+      const ruleEvalZ1 = getRuleEvaluationSummary(commit);
       const seenAgg = new Set();
       for (const e of rawModDeps) {
         const rawS = e.source || e[0];
@@ -3281,22 +3671,56 @@
         if (seenAgg.has(displayKey)) continue;
         seenAgg.add(displayKey);
         const added = diff.addedModuleEdges.has(rawKey);
+        const ruleCls = getRuleClassificationForEdge(rawKey, ruleEvalZ1);
+        const isViolation = ruleCls.state === "forbidden";
         const w = e.weight || (Array.isArray(e.evidences) ? e.evidences.length : 1);
         const baseLabel = e.label || (w > 1 ? `${w}` : "");
+        const labelParts = [];
+        if (isViolation) labelParts.push("[VIOLATION]");
+        if (isCycleEdge) labelParts.push("CYCLE");
+        if (baseLabel) labelParts.push(baseLabel);
         elements.push({
           group: "edges",
+          classes: isViolation ? "violation-edge" : "",
           data: {
             id: `e:${displayKey}`,
             source: s,
             target: t,
-            label: isCycleEdge ? (baseLabel ? `CYCLE · ${baseLabel}` : "CYCLE") : baseLabel,
-            color: isCycleEdge ? "#dc2626" : (added ? "#22c55e" : (isInternal ? "#94a3b8" : "#3b82f6")),
-            edgeStyle: isCycleEdge ? "solid" : (isInternal ? "dashed" : "solid"),
+            label: labelParts.join(" · "),
+            color: isViolation ? "#be123c" : (isCycleEdge ? "#dc2626" : (added ? "#22c55e" : (isInternal ? "#94a3b8" : "#3b82f6"))),
+            edgeStyle: isViolation ? "solid" : (isCycleEdge ? "solid" : (isInternal ? "dashed" : "solid")),
             edgeKind: "module",
             isInternal,
             weight: w,
             evidences: Array.isArray(e.evidences) ? e.evidences : [],
             isCycle: isCycleEdge,
+            ruleState: ruleCls.state,
+            ruleName: ruleCls.ruleName,
+            ruleSource: ruleCls.ruleSource,
+          },
+        });
+      }
+      for (const m of ruleEvalZ1.missingExpected) {
+        const s = modToNodeId.get(m.source);
+        const t = modToNodeId.get(m.target);
+        if (!s || !t || s === t) continue;
+        elements.push({
+          group: "edges",
+          classes: "missing-edge",
+          data: {
+            id: `e:missing:${s}->${t}`,
+            source: s,
+            target: t,
+            label: "[MISSING]",
+            color: "#7c3aed",
+            edgeStyle: "dotted",
+            edgeKind: "module",
+            weight: 0,
+            evidences: [],
+            isCycle: false,
+            ruleState: "expected_missing",
+            ruleName: m.rule_name || m.rule || "",
+            ruleSource: m.rule_source || "",
           },
         });
       }
@@ -3593,6 +4017,24 @@
             width: 2.6,
             "line-color": "#dc2626",
             "target-arrow-color": "#dc2626",
+          },
+        },
+        {
+          selector: ".violation-edge",
+          style: {
+            width: 3,
+            "line-color": "#be123c",
+            "target-arrow-color": "#be123c",
+            "line-style": "solid",
+          },
+        },
+        {
+          selector: ".missing-edge",
+          style: {
+            width: 2.2,
+            "line-color": "#7c3aed",
+            "target-arrow-color": "#7c3aed",
+            "line-style": "dotted",
           },
         },
         {
@@ -3933,6 +4375,8 @@
       });
       cyInstance.edges().forEach((e) => {
         if (e.data("isCycle")) e.addClass("cycle-edge");
+        if (e.data("ruleState") === "forbidden") e.addClass("violation-edge");
+        if (e.data("ruleState") === "expected_missing") e.addClass("missing-edge");
       });
 
       const activeIds = state.selectedIds.length
@@ -4541,7 +4985,13 @@
     const contextFilter = opts.contextFilter || "all";
     const sortMode = opts.sort === "alpha" ? "alpha" : "context_layer";
     const cyclesOnly = Boolean(opts.cyclesOnly);
+    const violationsOnly = Boolean(opts.violationsOnly);
     const addedSet = opts.addedEdges instanceof Set ? opts.addedEdges : new Set();
+    const ruleEval =
+      opts.ruleEval ||
+      (typeof getRuleEvaluationSummary === "function"
+        ? getRuleEvaluationSummary(commit)
+        : { hasRules: false, violations: [], missingExpected: [], undeclaredEdges: [], edgeStateMap: new Map() });
 
     const layerRank = (layer) => {
       const l = String(layer || "").toLowerCase();
@@ -4573,6 +5023,14 @@
 
     if (cyclesOnly) {
       items = items.filter((it) => cycleInfo.nodeSet.has(it.id));
+    }
+    if (violationsOnly) {
+      const violNodes = new Set();
+      for (const v of ruleEval.violations) {
+        if (v.source) violNodes.add(v.source);
+        if (v.target) violNodes.add(v.target);
+      }
+      items = items.filter((it) => violNodes.has(it.id));
     }
 
     const displayName = (it) => String(isCtx ? (it.name || it.id) : (it.short_name || it.module_name || it.id));
@@ -4618,6 +5076,10 @@
         ? false
         : String(srcObj.context || "").toLowerCase() === String(dstObj.context || "").toLowerCase();
 
+      const ruleCls =
+        typeof getRuleClassificationForEdge === "function"
+          ? getRuleClassificationForEdge(key, ruleEval)
+          : { state: "undeclared", ruleName: "", ruleSource: "" };
       edgeMap.set(key, {
         source: src,
         target: dst,
@@ -4625,6 +5087,10 @@
         modulePairs: Number(e.module_pairs || e.modulePairs || 0),
         evidences,
         isCycle: cycleInfo.edgeSet.has(key),
+        isViolation: ruleCls.state === "forbidden",
+        ruleState: ruleCls.state,
+        ruleName: ruleCls.ruleName,
+        ruleSource: ruleCls.ruleSource,
         isAdded: addedSet.has(key),
         edgeKind: isCtx ? "context" : "module",
         isInternal,
@@ -4742,15 +5208,19 @@
     if (sortSel) sortSel.value = state.dsmSort;
     const cycChk = document.getElementById("chk-dsm-cycles-only");
     if (cycChk) cycChk.checked = Boolean(state.dsmCyclesOnly);
+    const violChk = document.getElementById("chk-dsm-violations-only");
+    if (violChk) violChk.checked = Boolean(state.dsmViolationsOnly);
 
     const model = buildDsmModel(commit, {
       scope: state.dsmScope,
       contextFilter: state.dsmContextFilter,
       sort: state.dsmSort,
       cyclesOnly: state.dsmCyclesOnly,
+      violationsOnly: state.dsmViolationsOnly,
       addedEdges: isCtx ? diff.addedContextEdges : diff.addedModuleEdges,
       visibleModules: getVisibleModules(commit),
       effectiveContexts: getEffectiveContexts(commit),
+      ruleEval: getRuleEvaluationSummary(commit),
     });
 
     if (cyclePill) {
@@ -5005,12 +5475,14 @@
       .attr("class", (d) => {
         const cls = [];
         if (d.edge && d.edge.isCycle) cls.push("dsm-cycle-cell");
+        if (d.edge && d.edge.isViolation) cls.push("dsm-violation-cell");
         if (state.selectedDsmCellKey && d.key === state.selectedDsmCellKey) cls.push("dsm-cell-selected");
         return cls.join(" ");
       })
       .attr("fill", (d) => {
         if (d.isDiag) return "#e2e8f0";
         if (d.edge) {
+          if (d.edge.isViolation) return "#ffe4e6";
           if (d.edge.isCycle) return "#ffe4e6";
           if (d.edge.isAdded) return "#22c55e";
           return dsmHeatColor(d.edge.weight, model.maxWeight).fill;
@@ -5019,12 +5491,12 @@
       })
       .attr("stroke", (d) => {
         if (state.selectedDsmCellKey && d.key === state.selectedDsmCellKey) return "#0f172a";
-        if (d.edge && d.edge.isCycle) return "#be123c";
+        if (d.edge && (d.edge.isViolation || d.edge.isCycle)) return "#be123c";
         return "#cbd5e1";
       })
       .attr("stroke-width", (d) => {
         if (state.selectedDsmCellKey && d.key === state.selectedDsmCellKey) return 2.6;
-        if (d.edge && d.edge.isCycle) return 2.2;
+        if (d.edge && (d.edge.isViolation || d.edge.isCycle)) return 2.2;
         return 0.7;
       });
 
@@ -5037,11 +5509,11 @@
       .attr("font-weight", 700)
       .attr("pointer-events", "none")
       .attr("fill", (d) => {
-        if (d.edge.isCycle) return "#881337";
+        if (d.edge.isViolation || d.edge.isCycle) return "#881337";
         if (d.edge.isAdded) return "#052e16";
         return dsmHeatColor(d.edge.weight, model.maxWeight).text;
       })
-      .text((d) => (d.edge.isCycle ? `↻${d.edge.weight}` : String(d.edge.weight)));
+      .text((d) => (d.edge.isViolation ? `✕${d.edge.weight}` : (d.edge.isCycle ? `↻${d.edge.weight}` : String(d.edge.weight))));
 
     cellG.append("title").text((d) => {
       if (d.isDiag) return `Self (diagonal): ${itemName(d.rowItem)}`;
@@ -5578,6 +6050,149 @@
     renderEvolutionChart();
     renderHotspotScatter();
     renderLineageTable();
+    renderCommitsList();
+  }
+
+  function renderCommitsList() {
+    const listEl = document.getElementById("commits-list");
+    const countEl = document.getElementById("commits-result-count");
+    const authorSel = document.getElementById("commits-author-filter");
+    if (!listEl) return;
+    clear(listEl);
+
+    const activeIndices = getActiveBranchIndices();
+    const branchCommits = activeIndices
+      .map((globalIdx, pos) => ({ commit: commits[globalIdx], globalIdx, pos }))
+      .filter((entry) => Boolean(entry.commit));
+
+    if (authorSel) {
+      const prevAuthor = state.commitsAuthorFilter || "all";
+      const authors = Array.from(
+        new Set(branchCommits.map((e) => String(e.commit.author || e.commit.author_name || "Unknown")))
+      ).sort((a, b) => a.localeCompare(b));
+      clear(authorSel);
+      authorSel.appendChild(el("option", { value: "all", text: "All authors" }));
+      for (const a of authors) {
+        authorSel.appendChild(el("option", { value: a, text: a }));
+      }
+      state.commitsAuthorFilter = authors.includes(prevAuthor) ? prevAuthor : "all";
+      authorSel.value = state.commitsAuthorFilter;
+    }
+
+    const filteredSet = new Set(
+      filterCommitsList(
+        branchCommits.map((e) => e.commit),
+        state.commitsFilter,
+        state.commitsAuthorFilter
+      )
+    );
+    const matchedEntries = branchCommits.filter((e) => filteredSet.has(e.commit)).reverse();
+
+    if (countEl) {
+      countEl.textContent = `${matchedEntries.length} of ${branchCommits.length} commits`;
+    }
+    if (!matchedEntries.length) {
+      listEl.appendChild(el("div", {
+        className: "empty-state",
+        text: "No commits match the current filter.",
+      }));
+      return;
+    }
+
+    for (const entry of matchedEntries) {
+      const c = entry.commit;
+      const author = String(c.author || c.author_name || "Unknown");
+      const sha = String(c.short_sha || (c.sha || "").slice(0, 7));
+      const dateStr = formatHumanDate(c.iso_date, c.file_ts);
+      const refs = Array.isArray(c.refs) ? c.refs : [];
+      const waveTag = typeof detectCommitWave === "function" ? detectCommitWave(c) : "";
+      const delta = getCommitDeltaCounts(c);
+      const files = getCommitChangedFiles(c);
+      const isActive = entry.globalIdx === state.commitIndex;
+
+      const jumpToSnapshot = (targetModPath) => {
+        state.branchPos = entry.pos;
+        state.commitIndex = entry.globalIdx;
+        const slider = document.getElementById("time-slider");
+        if (slider) {
+          slider.value = String(entry.pos);
+          syncSliderProgress(slider);
+        }
+        state.diffCache = null;
+        if (targetModPath) {
+          const mods = (c && c.modules) || [];
+          const found = mods.find(
+            (m) => m.repo_path === targetModPath || m.id === targetModPath || m.module_name === targetModPath
+          );
+          if (found) {
+            state.showRulesInInspector = false;
+            state.showCyclesInInspector = false;
+            state.selectedEdge = null;
+            state.selected = {
+              kind: "module",
+              id: found.id,
+              name: found.short_name || found.module_name || found.id,
+              module: found.id,
+              context: found.context,
+              data: found,
+            };
+            if (!state.inspectorOpen) toggleInspector(true);
+          }
+        }
+        renderAll();
+      };
+
+      const pills = [
+        el("span", { className: isActive ? "pill pill-dark" : "pill pill-slate", text: `#${entry.pos + 1}` }),
+        el("code", { className: "pill pill-slate", text: sha }),
+        dateStr ? el("span", { className: "commit-ts", text: dateStr }) : null,
+        el("span", { className: "commit-row-author", text: author }),
+        waveTag && waveTag !== "M" ? el("span", { className: "pill pill-blue", text: waveTag }) : null,
+        ...refs.map((r) => el("span", { className: "pill pill-purple", text: String(r) })),
+        el("span", { className: "commit-delta", text: `+${delta.added} / ~${delta.modified} / -${delta.removed}` }),
+      ];
+
+      const header = el("div", { className: "commit-row-header" },
+        el("div", { className: "commit-row-meta" }, pills),
+        el("button", {
+          type: "button",
+          className: isActive ? "btn btn-sm btn-active" : "btn btn-sm",
+          text: "Jump to snapshot",
+          onClick: () => jumpToSnapshot(null),
+        })
+      );
+
+      const children = [
+        header,
+        el("div", { className: "commit-row-subject", text: c.subject || "(no subject)" }),
+      ];
+
+      if (files.length > 0) {
+        const fileItems = files.map((f) => {
+          const badgeCls = `change-badge change-badge-${f.status.toLowerCase()}`;
+          const labelNode = f.isSource
+            ? el("button", {
+                type: "button",
+                className: "commit-file-btn",
+                text: f.path,
+                onClick: () => jumpToSnapshot(f.path),
+              })
+            : el("span", { className: "mono", text: f.path });
+          return el("li", { className: "commit-file-item" },
+            el("span", { className: badgeCls, text: f.status }),
+            labelNode
+          );
+        });
+        children.push(
+          el("details", { className: "commit-files-details" },
+            el("summary", { text: `Changed Files (${files.length})` }),
+            el("ul", { className: "commit-files-list" }, fileItems)
+          )
+        );
+      }
+
+      listEl.appendChild(el("article", { className: `commit-row${isActive ? " is-active" : ""}` }, children));
+    }
   }
 
   function renderEvolutionChart() {
@@ -6267,9 +6882,13 @@
     const weight = Number(edgeData.weight || evidences.length || 1);
     const modPairs = Number(edgeData.modulePairs || 0);
 
+    const ruleEval = getRuleEvaluationSummary(commit);
+    const edgeKey = `${edgeData.source}->${edgeData.target}`;
+    const ruleCls = getRuleClassificationForEdge(edgeKey, ruleEval);
     const headPills = [
       el("span", { className: "pill pill-dark", text: "EDGE" }),
       el("span", { className: "pill pill-blue", text: edgeData.edgeKind || "dependency" }),
+      el("span", { className: `pill ${ruleCls.pillClass}`, text: ruleCls.label }),
       edgeData.isCycle ? el("span", { className: "pill pill-rose", text: "CYCLE PARTICIPANT" }) : null,
       edgeData.isInternal === true ? el("span", { className: "pill pill-slate", text: "Internal" }) : null,
       edgeData.isInternal === false ? el("span", { className: "pill pill-blue", text: "Cross-context" }) : null,
@@ -6347,6 +6966,9 @@
       el("div", { className: "pill-list" }, headPills),
       el("h3", { className: "insp-name", text: `${sourceName} → ${targetName}` }),
       el("div", { className: "insp-meta", text: `${sourceName} imports / depends on ${targetName} · ${summaryLine}` }),
+      ruleCls.ruleName
+        ? el("div", { className: "rule-item-meta", text: `Rule: ${ruleCls.ruleName}${ruleCls.ruleSource ? ` (${ruleCls.ruleSource})` : ""}` })
+        : null,
       actionRow
     ));
 
@@ -6692,6 +7314,130 @@
     body.appendChild(section);
   }
 
+  function renderArchitectureRulesInspector(body, commit) {
+    const summary = getRuleEvaluationSummary(commit);
+    const modById = new Map(((commit && commit.modules) || []).map((m) => [m.id, m]));
+    const ctxById = new Map(((commit && commit.contexts) || []).map((c) => [c.id, c]));
+    const resolveLabel = (id) => {
+      if (ctxById.has(id)) return ctxById.get(id).name || id;
+      if (modById.has(id)) return modById.get(id).short_name || modById.get(id).module_name || id;
+      return String(id || "");
+    };
+
+    const jumpToEdge = (source, target) => {
+      const isCtx = ctxById.has(source) || ctxById.has(target);
+      state.showRulesInInspector = false;
+      state.showCyclesInInspector = false;
+      state.selectedEdge = {
+        id: `${source}->${target}`,
+        source,
+        target,
+        edgeKind: isCtx ? "context" : "module",
+        weight: 1,
+        evidences: [],
+      };
+      const graphTab = document.getElementById("tab-graph");
+      if (graphTab) activateTab(graphTab);
+      setSemanticZoom(isCtx ? 0 : 1);
+      renderInspector();
+    };
+
+    body.appendChild(el("div", { className: "insp-head-card" },
+      el("div", { className: "pill-list" },
+        el("span", { className: "pill pill-dark", text: "ARCHITECTURE RULES" }),
+        el("span", { className: summary.violations.length ? "pill pill-rose" : "pill pill-green", text: `${summary.violations.length} violations` }),
+        el("span", { className: summary.missingExpected.length ? "pill pill-purple" : "pill pill-slate", text: `${summary.missingExpected.length} missing` }),
+        el("span", { className: "pill pill-slate", text: `${summary.undeclaredEdges.length} undeclared` })
+      ),
+      el("h3", { className: "insp-name", text: "Intended vs Actual Rules" }),
+      el("div", {
+        className: "insp-meta",
+        text: summary.hasRules
+          ? `Sources: ${summary.sources.join(", ") || "declared contracts"}`
+          : "No .atl-rules.json or pyproject.toml Import Linter contracts declared.",
+      }),
+      el("div", { className: "insp-actions" },
+        el("button", {
+          type: "button",
+          className: "btn btn-sm",
+          text: "← Back",
+          onClick: () => {
+            state.showRulesInInspector = false;
+            renderInspector();
+          },
+        })
+      )
+    ));
+
+    const violSec = el("div", { className: "insp-section rules-inspector-section" },
+      el("h4", { className: "insp-section-title", text: `Violations (${summary.violations.length})` })
+    );
+    if (!summary.violations.length) {
+      violSec.appendChild(el("div", { className: "rule-item-meta", text: "No forbidden rule violations detected." }));
+    } else {
+      for (const v of summary.violations) {
+        const evidences = Array.isArray(v.evidences) ? v.evidences : [];
+        const evNodes = evidences.map((ev) => {
+          const sp = String(ev.source_path || "");
+          const ln = Number(ev.lineno || 1);
+          const lbl = sp ? `${sp}:${ln}` : `${ev.source_module || ""}:${ln}`;
+          const safeHref = buildSafeEditorHref(repoRoot, sp, ln);
+          return safeHref
+            ? el("a", { className: "edge-evidence-path", href: safeHref, text: lbl })
+            : el("span", { className: "mono", text: lbl });
+        });
+        violSec.appendChild(el("div", { className: "rule-item-card is-violation" },
+          el("div", { className: "rule-item-head" },
+            el("strong", { text: `${resolveLabel(v.source)} → ${resolveLabel(v.target)}` }),
+            el("button", {
+              type: "button",
+              className: "btn btn-sm",
+              text: "Jump to edge",
+              onClick: () => jumpToEdge(v.source, v.target),
+            })
+          ),
+          el("div", { className: "rule-item-meta", text: `Rule: ${v.rule_name || v.rule || "forbidden"} · Source: ${v.rule_source || v.source_file || "rules"}` }),
+          evNodes.length ? el("div", { className: "pill-list" }, evNodes) : null
+        ));
+      }
+    }
+    body.appendChild(violSec);
+
+    const missSec = el("div", { className: "insp-section rules-inspector-section" },
+      el("h4", { className: "insp-section-title", text: `Missing Expected (${summary.missingExpected.length})` })
+    );
+    if (!summary.missingExpected.length) {
+      missSec.appendChild(el("div", { className: "rule-item-meta", text: "No missing expected dependencies." }));
+    } else {
+      for (const m of summary.missingExpected) {
+        missSec.appendChild(el("div", { className: "rule-item-card is-missing" },
+          el("strong", { text: `${resolveLabel(m.source)} → ${resolveLabel(m.target)}` }),
+          el("div", { className: "rule-item-meta", text: `Rule: ${m.rule_name || m.rule || "expected"} · Source: ${m.rule_source || m.source_file || "rules"}` })
+        ));
+      }
+    }
+    body.appendChild(missSec);
+
+    const undSec = el("div", { className: "insp-section rules-inspector-section" },
+      el("h4", { className: "insp-section-title", text: `Undeclared (${summary.undeclaredEdges.length})` })
+    );
+    if (!summary.undeclaredEdges.length) {
+      undSec.appendChild(el("div", { className: "rule-item-meta", text: "No undeclared edges reported." }));
+    } else {
+      for (const u of summary.undeclaredEdges.slice(0, 60)) {
+        const src = typeof u === "string" ? u.split("->")[0] : (u.source || "");
+        const dst = typeof u === "string" ? u.split("->")[1] : (u.target || "");
+        undSec.appendChild(el("div", { className: "rule-item-card is-undeclared" },
+          el("div", { className: "rule-item-head" },
+            el("span", { text: `${resolveLabel(src)} → ${resolveLabel(dst)}` }),
+            el("span", { className: "pill pill-slate", text: "No rule declared" })
+          )
+        ));
+      }
+    }
+    body.appendChild(undSec);
+  }
+
   function renderInspector() {
     const body = document.getElementById("inspector-body");
     clear(body);
@@ -6700,6 +7446,10 @@
       return;
     }
     const commit = getActiveCommit();
+    if (state.showRulesInInspector && commit) {
+      renderArchitectureRulesInspector(body, commit);
+      return;
+    }
     if (state.showCyclesInInspector && commit) {
       renderCyclesInspector(body, commit);
       return;
@@ -6977,6 +7727,20 @@
     }
     if (data.docstring_coverage !== undefined) metricPills.push(el("span", { className: "pill pill-purple", text: `Doc ${Math.round(data.docstring_coverage * 100)}%` }));
     if (Array.isArray(data.mapped_tests)) metricPills.push(el("span", { className: "pill pill-green", text: `Tests ${data.mapped_tests.length}` }));
+    if (sel.kind === "module") {
+      const qState = classifyModuleQualityState(data);
+      metricPills.push(el("span", { className: `pill quality-state-pill ${qState.pillClass}`, text: qState.label }));
+      const covMeta = getCoverageMetadata(commit);
+      const rawLineCov = typeof data.line_coverage === "number"
+        ? data.line_coverage
+        : (typeof data.coverage_percent === "number" ? data.coverage_percent : null);
+      if (rawLineCov !== null && Number.isFinite(rawLineCov)) {
+        const pct = rawLineCov <= 1 ? Math.round(rawLineCov * 100) : Math.round(rawLineCov);
+        metricPills.push(el("span", { className: "pill pill-teal", title: covMeta.noteText, text: `Line Coverage: ${pct}%` }));
+      } else {
+        metricPills.push(el("span", { className: "pill pill-slate", title: covMeta.noteText, text: "Coverage: not measured" }));
+      }
+    }
     if (metricPills.length) body.appendChild(el("div", { className: "insp-section" }, el("h4", { className: "insp-section-title", text: "Metrics" }), el("div", { className: "pill-list" }, metricPills)));
 
     if (sel.kind === "module" && commit) {
