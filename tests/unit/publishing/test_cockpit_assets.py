@@ -4095,16 +4095,58 @@ const assert = require("assert");
 
 const baseDeps = {
   packages: [
-    { name: "httpx", ecosystem: "pypi", resolved_version: "0.26.0", scope: "production", direct: true, license: "BSD-3-Clause" },
-    { name: "oldpkg", ecosystem: "pypi", resolved_version: "1.0.0", scope: "dev", direct: true, license: "" },
-    { name: "click", ecosystem: "pypi", resolved_version: "8.1.7", scope: "production", direct: true, license: "BSD-3-Clause" },
+    {
+      name: "httpx",
+      ecosystem: "pypi",
+      resolved_version: "0.26.0",
+      scope: "production",
+      direct: true,
+      license: "BSD-3-Clause",
+    },
+    {
+      name: "oldpkg",
+      ecosystem: "pypi",
+      resolved_version: "1.0.0",
+      scope: "dev",
+      direct: true,
+      license: "",
+    },
+    {
+      name: "click",
+      ecosystem: "pypi",
+      resolved_version: "8.1.7",
+      scope: "production",
+      direct: true,
+      license: "BSD-3-Clause",
+    },
   ],
 };
 const targetDeps = {
   packages: [
-    { name: "httpx", ecosystem: "pypi", resolved_version: "0.27.0", scope: "production", direct: true, license: "BSD-3-Clause" },
-    { name: "newpkg", ecosystem: "pypi", resolved_version: "0.1.0", scope: "transitive", direct: false, license: "" },
-    { name: "click", ecosystem: "pypi", resolved_version: "8.1.7", scope: "production", direct: true, license: "BSD-3-Clause" },
+    {
+      name: "httpx",
+      ecosystem: "pypi",
+      resolved_version: "0.27.0",
+      scope: "production",
+      direct: true,
+      license: "BSD-3-Clause",
+    },
+    {
+      name: "newpkg",
+      ecosystem: "pypi",
+      resolved_version: "0.1.0",
+      scope: "transitive",
+      direct: false,
+      license: "",
+    },
+    {
+      name: "click",
+      ecosystem: "pypi",
+      resolved_version: "8.1.7",
+      scope: "production",
+      direct: true,
+      license: "BSD-3-Clause",
+    },
   ],
 };
 

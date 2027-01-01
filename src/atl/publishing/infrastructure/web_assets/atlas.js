@@ -873,6 +873,7 @@
     zoomLevel: 0, // 0: Contexts, 1: Modules, 2: Classes, 3: Call Graph
     graphSizeMetric: "uniform",
     showStubs: true,
+    showExternalBoundary: false,
     includeGenerated: false,
     scope: { context: null, module: null, cls: null },
     viewportMemory: {},
@@ -1945,6 +1946,12 @@
     state.surfaceSearchQuery = "";
     state.surfaceSortKey = "symbol";
     state.surfaceSortDir = "asc";
+    state.depsBaseIndex = null;
+    state.depsFilter = "all";
+    state.depsSearchQuery = "";
+    state.depsSortKey = "name";
+    state.depsSortDir = "asc";
+    state.showExternalBoundary = false;
     state.dsmSort = "context_layer";
     state.dsmSearch = "";
     state.dsmCyclesOnly = false;
@@ -2179,6 +2186,15 @@
       state.showStubs = stubChk.checked;
       renderBlueprintGraph();
     });
+
+    const extBoundaryChk = document.getElementById("chk-show-external-boundary");
+    if (extBoundaryChk) {
+      extBoundaryChk.checked = Boolean(state.showExternalBoundary);
+      extBoundaryChk.addEventListener("change", () => {
+        state.showExternalBoundary = extBoundaryChk.checked;
+        renderBlueprintGraph();
+      });
+    }
 
     const genChk = document.getElementById("chk-include-generated");
     if (genChk) {
@@ -4702,6 +4718,62 @@
           },
         });
       }
+
+      // Overlay summarized direct production external packages when toggle is enabled.
+      if (state.showExternalBoundary && commit.external_deps && Array.isArray(commit.external_deps.packages)) {
+        const directProd = commit.external_deps.packages.filter((p) => {
+          if (!p || !p.name) return false;
+          const isDirect = p.direct === true || p.is_direct === true || p.relation === "direct";
+          const scope = String(p.scope || "").toLowerCase();
+          return isDirect && scope === "production";
+        });
+        if (directProd.length) {
+          const extParentId = "zone:external-boundary";
+          addParent(extParentId, "External Boundary (Direct Production)");
+          const modById = new Map((commit.modules || []).map((m) => [m.id, m]));
+          const seenExtEdges = new Set();
+          for (const pkg of directProd) {
+            const pkgName = String(pkg.name);
+            const extId = `ext:${pkgName}`;
+            const ver = String(pkg.resolved_version || pkg.version || "");
+            const label = ver ? `${pkgName}\n${ver}` : pkgName;
+            addNode(
+              extId,
+              extParentId,
+              label,
+              180,
+              52,
+              { fill: "#f0fdfa", stroke: "#0d9488", text: "#115e59", borderStyle: "dashed", borderWidth: 2 },
+              { kind: "external_package", id: extId, name: pkgName, data: pkg },
+              { isExternalBoundary: true }
+            );
+            const consumers = Array.isArray(pkg.consumers) ? pkg.consumers : [];
+            for (const c of consumers) {
+              const modId = typeof c === "string" ? c : String(c.module || c.path || "");
+              const modRec = modById.get(modId);
+              const ctxId = modRec ? modRec.context : "";
+              if (!ctxId || !nodeIds.has(ctxId)) continue;
+              const ek = `${ctxId}->${extId}`;
+              if (seenExtEdges.has(ek)) continue;
+              seenExtEdges.add(ek);
+              elements.push({
+                group: "edges",
+                data: {
+                  id: `e:${ek}`,
+                  source: ctxId,
+                  target: extId,
+                  label: "ext",
+                  color: "#0d9488",
+                  edgeStyle: "dashed",
+                  edgeKind: "external",
+                  weight: 1,
+                  evidences: [],
+                },
+              });
+            }
+          }
+        }
+      }
       for (const m of ruleEval.missingExpected) {
         const s = m.source;
         const t = m.target;
@@ -4882,6 +4954,60 @@
             ruleSource: m.rule_source || "",
           },
         });
+      }
+
+      // Overlay summarized direct production external packages in Z1 when enabled.
+      if (state.showExternalBoundary && commit.external_deps && Array.isArray(commit.external_deps.packages)) {
+        const directProd = commit.external_deps.packages.filter((p) => {
+          if (!p || !p.name) return false;
+          const isDirect = p.direct === true || p.is_direct === true || p.relation === "direct";
+          const scope = String(p.scope || "").toLowerCase();
+          return isDirect && scope === "production";
+        });
+        if (directProd.length) {
+          const extParentId = "zone:external-boundary";
+          addParent(extParentId, "External Boundary (Direct Production)");
+          const seenExtEdges = new Set();
+          for (const pkg of directProd) {
+            const pkgName = String(pkg.name);
+            const extId = `ext:${pkgName}`;
+            const ver = String(pkg.resolved_version || pkg.version || "");
+            const label = ver ? `${pkgName}\n${ver}` : pkgName;
+            addNode(
+              extId,
+              extParentId,
+              label,
+              180,
+              52,
+              { fill: "#f0fdfa", stroke: "#0d9488", text: "#115e59", borderStyle: "dashed", borderWidth: 2 },
+              { kind: "external_package", id: extId, name: pkgName, data: pkg },
+              { isExternalBoundary: true }
+            );
+            const consumers = Array.isArray(pkg.consumers) ? pkg.consumers : [];
+            for (const c of consumers) {
+              const rawMod = typeof c === "string" ? c : String(c.module || c.path || "");
+              const s = modToNodeId.get(rawMod);
+              if (!s) continue;
+              const ek = `${s}->${extId}`;
+              if (seenExtEdges.has(ek)) continue;
+              seenExtEdges.add(ek);
+              elements.push({
+                group: "edges",
+                data: {
+                  id: `e:${ek}`,
+                  source: s,
+                  target: extId,
+                  label: "ext",
+                  color: "#0d9488",
+                  edgeStyle: "dashed",
+                  edgeKind: "external",
+                  weight: 1,
+                  evidences: [],
+                },
+              });
+            }
+          }
+        }
       }
     } else if (state.zoomLevel === 2) {
       let mods = getVisibleModules(commit).filter((m) => state.showStubs || m.is_populated);
@@ -12759,8 +12885,340 @@
     }
   }
 
-  function renderDepsPlaceholderPane() {
-    // Placeholder for Checkpoint 22b External Dependencies, Lockfiles, Licenses & SBOM.
+  function diffExternalDepsJs(baseDeps, targetDeps) {
+    const baseList = baseDeps && Array.isArray(baseDeps.packages) ? baseDeps.packages : [];
+    const targetList = targetDeps && Array.isArray(targetDeps.packages) ? targetDeps.packages : [];
+
+    // Normalize package identity by ecosystem and lowercased distribution name.
+    const pkgKey = (p) => `${String(p.ecosystem || "pypi").toLowerCase()}:${String(p.name || "").toLowerCase()}`;
+    const pkgVer = (p) => String(p.resolved_version || p.version || "");
+    const pkgScope = (p) => String(p.scope || ((p.direct === true || p.is_direct === true || p.relation === "direct") ? "production" : "transitive"));
+
+    const baseMap = new Map();
+    for (const p of baseList) {
+      if (p && p.name) baseMap.set(pkgKey(p), p);
+    }
+    const targetMap = new Map();
+    for (const p of targetList) {
+      if (p && p.name) targetMap.set(pkgKey(p), p);
+    }
+
+    const keys = Array.from(new Set([...baseMap.keys(), ...targetMap.keys()])).sort();
+    const changes = [];
+    for (const key of keys) {
+      const b = baseMap.get(key) || null;
+      const t = targetMap.get(key) || null;
+      if (b && !t) {
+        changes.push({
+          name: String(b.name),
+          ecosystem: String(b.ecosystem || "pypi"),
+          change_type: "removed",
+          before_version: pkgVer(b),
+          after_version: "",
+          scope_before: pkgScope(b),
+          scope_after: "",
+          license_before: String(b.license || b.license_value || ""),
+          license_after: "",
+        });
+      } else if (!b && t) {
+        changes.push({
+          name: String(t.name),
+          ecosystem: String(t.ecosystem || "pypi"),
+          change_type: "added",
+          before_version: "",
+          after_version: pkgVer(t),
+          scope_before: "",
+          scope_after: pkgScope(t),
+          license_before: "",
+          license_after: String(t.license || t.license_value || ""),
+        });
+      } else if (b && t) {
+        const bv = pkgVer(b);
+        const tv = pkgVer(t);
+        if (bv !== tv) {
+          changes.push({
+            name: String(t.name || b.name),
+            ecosystem: String(t.ecosystem || b.ecosystem || "pypi"),
+            change_type: "changed",
+            before_version: bv,
+            after_version: tv,
+            scope_before: pkgScope(b),
+            scope_after: pkgScope(t),
+            license_before: String(b.license || b.license_value || ""),
+            license_after: String(t.license || t.license_value || ""),
+          });
+        }
+      }
+    }
+    return changes;
+  }
+
+  function renderDepsPane() {
+    const vulnBadge = document.getElementById("deps-vulnerability-badge");
+    const vulnBanner = document.getElementById("deps-vulnerability-banner");
+    const baseSel = document.getElementById("deps-base-select");
+    const pillsEl = document.getElementById("deps-summary-pills");
+    const tbody = document.getElementById("deps-tbody");
+    const diffTbody = document.getElementById("deps-diff-tbody");
+    const unresTbody = document.getElementById("deps-unresolved-tbody");
+    if (!baseSel || !tbody || !diffTbody || !unresTbody) return;
+
+    const activeCommit = getActiveCommit();
+    const activeIdx = activeCommit ? activeCommit.index : (commits.length ? commits.length - 1 : 0);
+
+    // Default base snapshot to parent[0] or prior commit index.
+    if (state.depsBaseIndex === null || !commits[state.depsBaseIndex]) {
+      const parentSha = activeCommit && Array.isArray(activeCommit.parents) && activeCommit.parents.length
+        ? activeCommit.parents[0]
+        : null;
+      const parentCommit = parentSha ? commits.find((c) => c.sha === parentSha) : null;
+      if (parentCommit) state.depsBaseIndex = parentCommit.index;
+      else if (activeIdx > 0) state.depsBaseIndex = activeIdx - 1;
+      else state.depsBaseIndex = activeIdx;
+    }
+
+    // Populate base snapshot selector.
+    clear(baseSel);
+    for (const c of commits) {
+      const shortSha = String(c.sha || "").slice(0, 7);
+      const subj = String(c.subject || "").slice(0, 48);
+      baseSel.appendChild(el("option", {
+        value: String(c.index),
+        text: `#${c.index} ${shortSha} ${subj}`,
+        selected: c.index === state.depsBaseIndex,
+      }));
+    }
+    baseSel.value = String(state.depsBaseIndex);
+
+    const baseCommit = commits[state.depsBaseIndex] || null;
+    const baseDeps = baseCommit && baseCommit.external_deps ? baseCommit.external_deps : null;
+    const targetDeps = activeCommit && activeCommit.external_deps ? activeCommit.external_deps : null;
+    const rawPackages = targetDeps && Array.isArray(targetDeps.packages) ? targetDeps.packages : [];
+    const unresolved = targetDeps && Array.isArray(targetDeps.unresolved_imports) ? targetDeps.unresolved_imports : [];
+
+    // Compute live version diff against selected base snapshot.
+    const versionDiff = diffExternalDepsJs(baseDeps, targetDeps);
+    const changedNameSet = new Set(versionDiff.map((d) => String(d.name || "").toLowerCase()));
+
+    // Render explicit fail-closed vulnerability banner.
+    const vuln = targetDeps && targetDeps.vulnerability_status ? targetDeps.vulnerability_status : null;
+    const isAssessed = Boolean(vuln && vuln.assessed === true && (vuln.source || vuln.updated_at));
+    if (vulnBadge) {
+      vulnBadge.className = isAssessed ? "pill pill-blue" : "pill pill-amber";
+      vulnBadge.textContent = isAssessed
+        ? `Assessed: ${vuln.source || "artifact"}`
+        : "No vulnerability assessment";
+    }
+    if (vulnBanner) {
+      vulnBanner.className = isAssessed ? "deps-vuln-banner deps-vuln-banner-assessed" : "deps-vuln-banner";
+      if (isAssessed) {
+        const count = Array.isArray(vuln.findings) ? vuln.findings.length : Number(vuln.finding_count || 0);
+        vulnBanner.textContent = `Vulnerability report supplied (${vuln.source || "unknown source"}, updated ${vuln.updated_at || "unknown date"}): ${count} reported finding(s).`;
+      } else {
+        const reason = (vuln && vuln.reason)
+          ? String(vuln.reason)
+          : "No structured vulnerability artifact supplied; absence of warnings does not prove safety.";
+        vulnBanner.textContent = `No vulnerability assessment: ${reason}`;
+      }
+    }
+
+    // Compute summary metrics across target packages.
+    const isDirectPkg = (p) => p.direct === true || p.is_direct === true || p.relation === "direct";
+    const isLicenseMissing = (p) => {
+      if (p.license_missing === true || p.license_status === "License missing") return true;
+      const val = String(p.license || p.license_value || "").trim();
+      return !val || val === "License missing";
+    };
+    const directCount = rawPackages.filter(isDirectPkg).length;
+    const transitiveCount = rawPackages.length - directCount;
+    const missingLicCount = rawPackages.filter(isLicenseMissing).length;
+
+    if (pillsEl) {
+      clear(pillsEl);
+      pillsEl.appendChild(el("span", { className: "pill pill-indigo", text: `Total Packages: ${rawPackages.length}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-blue", text: `Direct: ${directCount}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-slate", text: `Transitive: ${transitiveCount}` }));
+      pillsEl.appendChild(el("span", {
+        className: missingLicCount > 0 ? "deps-license-missing" : "pill pill-slate",
+        text: `Missing License: ${missingLicCount}`,
+      }));
+      pillsEl.appendChild(el("span", {
+        className: unresolved.length > 0 ? "deps-diff-changed" : "pill pill-slate",
+        text: `Unresolved Imports: ${unresolved.length}`,
+      }));
+      pillsEl.appendChild(el("span", {
+        className: versionDiff.length > 0 ? "pill pill-blue" : "pill pill-slate",
+        text: `Version Changes: ${versionDiff.length}`,
+      }));
+    }
+
+    // Build lookup for clickable consumer module links.
+    const modById = new Map(((activeCommit && activeCommit.modules) || []).map((m) => [m.id, m]));
+    const modByPath = new Map(((activeCommit && activeCommit.modules) || []).map((m) => [m.path, m]));
+
+    const filterKey = state.depsFilter || "all";
+    const q = String(state.depsSearchQuery || "").trim().toLowerCase();
+    const filtered = rawPackages.filter((p) => {
+      if (!p || !p.name) return false;
+      const direct = isDirectPkg(p);
+      const scope = String(p.scope || (direct ? "production" : "transitive")).toLowerCase();
+      const missingLic = isLicenseMissing(p);
+      if (filterKey === "direct" && !direct) return false;
+      if (filterKey === "transitive" && direct) return false;
+      if (filterKey === "production" && scope !== "production") return false;
+      if (filterKey === "dev" && scope !== "dev") return false;
+      if (filterKey === "vendored" && scope !== "vendored") return false;
+      if (filterKey === "missing_license" && !missingLic) return false;
+      if (filterKey === "changed" && !changedNameSet.has(String(p.name).toLowerCase())) return false;
+      if (q) {
+        const consumerStr = Array.isArray(p.consumers)
+          ? p.consumers.map((c) => (typeof c === "string" ? c : `${c.module || ""} ${c.path || ""}`)).join(" ")
+          : "";
+        const hay = [
+          p.name || "",
+          p.ecosystem || "",
+          p.declared_spec || p.spec || "",
+          p.resolved_version || p.version || "",
+          scope,
+          missingLic ? "license missing" : String(p.license || p.license_value || ""),
+          p.manifest_source || p.source || "",
+          consumerStr,
+        ].join(" ").toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const sortKey = state.depsSortKey || "name";
+    const dirMul = state.depsSortDir === "desc" ? -1 : 1;
+    filtered.sort((a, b) => {
+      let cmp = 0;
+      if (sortKey === "name") cmp = String(a.name || "").localeCompare(String(b.name || ""));
+      else if (sortKey === "spec") cmp = String(a.declared_spec || a.spec || "").localeCompare(String(b.declared_spec || b.spec || ""));
+      else if (sortKey === "version") cmp = String(a.resolved_version || a.version || "").localeCompare(String(b.resolved_version || b.version || ""));
+      else if (sortKey === "relation") cmp = Number(isDirectPkg(b)) - Number(isDirectPkg(a));
+      else if (sortKey === "scope") cmp = String(a.scope || "").localeCompare(String(b.scope || ""));
+      else if (sortKey === "license") cmp = String(isLicenseMissing(a) ? "License missing" : (a.license || a.license_value || "")).localeCompare(String(isLicenseMissing(b) ? "License missing" : (b.license || b.license_value || "")));
+      else if (sortKey === "consumers") cmp = (Array.isArray(a.consumers) ? a.consumers.length : 0) - (Array.isArray(b.consumers) ? b.consumers.length : 0);
+      else if (sortKey === "source") cmp = String(a.manifest_source || a.source || "").localeCompare(String(b.manifest_source || b.source || ""));
+      return cmp * dirMul;
+    });
+
+    clear(tbody);
+    if (!filtered.length) {
+      const msg = targetDeps
+        ? "No external dependencies match the current filters."
+        : "No external dependency metadata collected for this snapshot.";
+      tbody.appendChild(el("tr", {}, el("td", { colspan: "8", className: "empty-copy", text: msg })));
+    } else {
+      for (const p of filtered) {
+        const direct = isDirectPkg(p);
+        const scope = String(p.scope || (direct ? "production" : "transitive"));
+        const missingLic = isLicenseMissing(p);
+        const licText = missingLic ? "License missing" : String(p.license || p.license_value || "");
+        const paths = Array.isArray(p.dependency_paths)
+          ? p.dependency_paths
+          : (Array.isArray(p.transitive_paths)
+            ? p.transitive_paths
+            : (Array.isArray(p.shortest_path) && p.shortest_path.length ? [p.shortest_path] : (Array.isArray(p.dependency_path) && p.dependency_path.length ? [p.dependency_path] : [])));
+
+        const relCell = el("td", {},
+          el("span", { className: direct ? "pill pill-blue" : "pill pill-slate", text: direct ? "Direct" : "Transitive" })
+        );
+        if (!direct && paths.length) {
+          const pathWrap = el("div", { className: "deps-path-badges" });
+          for (const chain of paths.slice(0, 2)) {
+            const chainText = Array.isArray(chain) ? chain.join(" → ") : String(chain);
+            pathWrap.appendChild(el("span", { className: "deps-path-badge", text: chainText }));
+          }
+          relCell.appendChild(pathWrap);
+        }
+
+        const consumersWrap = el("div", { className: "deps-consumer-links" });
+        const consumers = Array.isArray(p.consumers) ? p.consumers : [];
+        if (!consumers.length) {
+          consumersWrap.appendChild(el("span", { className: "insp-meta", text: "—" }));
+        } else {
+          for (const c of consumers.slice(0, 6)) {
+            const modId = typeof c === "string" ? c : String(c.module || "");
+            const modPath = typeof c === "string" ? "" : String(c.path || "");
+            const rec = modById.get(modId) || (modPath ? modByPath.get(modPath) : null);
+            const label = (rec && (rec.short_name || rec.module_name)) || modId || modPath;
+            if (rec) {
+              consumersWrap.appendChild(el("button", {
+                type: "button",
+                className: "deps-consumer-link",
+                text: label,
+                onClick: () => selectEntity({
+                  kind: "module",
+                  id: rec.id,
+                  name: rec.short_name || rec.module_name || rec.id,
+                  context: rec.context,
+                  module: rec.id,
+                  data: rec,
+                }),
+              }));
+            } else {
+              consumersWrap.appendChild(el("span", { className: "mono", text: label }));
+            }
+          }
+          if (consumers.length > 6) {
+            consumersWrap.appendChild(el("span", { className: "insp-meta", text: `+${consumers.length - 6}` }));
+          }
+        }
+
+        tbody.appendChild(el("tr", {},
+          el("td", { className: "mono", text: String(p.name) }),
+          el("td", { className: "mono", text: String(p.declared_spec || p.spec || "—") }),
+          el("td", { className: "mono", text: String(p.resolved_version || p.version || "—") }),
+          relCell,
+          el("td", {}, el("span", { className: "pill pill-slate mono", text: scope })),
+          el("td", {}, el("span", { className: missingLic ? "deps-license-missing" : "deps-license-ok", text: licText })),
+          el("td", {}, consumersWrap),
+          el("td", { className: "mono", text: String(p.manifest_source || p.source || "—") })
+        ));
+      }
+    }
+
+    // Render version diff table (before -> after).
+    clear(diffTbody);
+    if (!versionDiff.length) {
+      diffTbody.appendChild(el("tr", {},
+        el("td", { colspan: "5", className: "empty-copy", text: "No external dependency version changes between selected snapshots." })
+      ));
+    } else {
+      for (const d of versionDiff) {
+        const badgeCls = d.change_type === "added"
+          ? "deps-diff-added"
+          : (d.change_type === "removed" ? "deps-diff-removed" : "deps-diff-changed");
+        diffTbody.appendChild(el("tr", {},
+          el("td", { className: "mono", text: d.name }),
+          el("td", { className: "mono", text: d.ecosystem }),
+          el("td", {}, el("span", { className: badgeCls, text: d.change_type })),
+          el("td", { className: "mono", text: `${d.before_version || "—"} → ${d.after_version || "—"}` }),
+          el("td", { className: "mono", text: d.scope_after || d.scope_before || "—" })
+        ));
+      }
+    }
+
+    // Render explicit unresolved external imports table.
+    clear(unresTbody);
+    if (!unresolved.length) {
+      unresTbody.appendChild(el("tr", {},
+        el("td", { colspan: "2", className: "empty-copy", text: "No unresolved external imports detected." })
+      ));
+    } else {
+      for (const item of unresolved) {
+        const impName = String(item.import_name || item.name || "");
+        const modsText = Array.isArray(item.modules)
+          ? item.modules.join(", ")
+          : (item.file ? (item.line ? `${item.file}:${item.line}` : item.file) : String(item.module || ""));
+        unresTbody.appendChild(el("tr", {},
+          el("td", { className: "mono", text: impName }),
+          el("td", { className: "mono", text: modsText || "—" })
+        ));
+      }
+    }
   }
 
   function setInvestigateMode(mode) {
@@ -12783,7 +13241,7 @@
       else if (next === "effects") renderEffectsPane();
       else if (next === "config") renderConfigPane();
       else if (next === "surface") renderSurfacePane();
-      else if (next === "deps") renderDepsPlaceholderPane();
+      else if (next === "deps") renderDepsPane();
     }
   }
 
@@ -14423,6 +14881,40 @@
           state.surfaceSortDir = "asc";
         }
         renderSurfacePane();
+      });
+    });
+
+    const depsBaseSel = document.getElementById("deps-base-select");
+    if (depsBaseSel) {
+      depsBaseSel.addEventListener("change", () => {
+        state.depsBaseIndex = Number(depsBaseSel.value);
+        renderDepsPane();
+      });
+    }
+    const depsFilterSel = document.getElementById("deps-filter-select");
+    if (depsFilterSel) {
+      depsFilterSel.addEventListener("change", () => {
+        state.depsFilter = depsFilterSel.value || "all";
+        renderDepsPane();
+      });
+    }
+    const depsSearch = document.getElementById("deps-search-input");
+    if (depsSearch) {
+      depsSearch.addEventListener("input", () => {
+        state.depsSearchQuery = depsSearch.value || "";
+        renderDepsPane();
+      });
+    }
+    document.querySelectorAll(".deps-sort-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextKey = btn.dataset.sort || "name";
+        if (state.depsSortKey === nextKey) {
+          state.depsSortDir = state.depsSortDir === "asc" ? "desc" : "asc";
+        } else {
+          state.depsSortKey = nextKey;
+          state.depsSortDir = nextKey === "consumers" ? "desc" : "asc";
+        }
+        renderDepsPane();
       });
     });
   }
