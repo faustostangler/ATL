@@ -102,6 +102,10 @@ class WorkspaceProjectService:
         self._default_repo = default_repo.resolve() if default_repo is not None else None
         self._asset_loader = PackageAssetLoader()
 
+        # Persist initial workspace directory so tracked roots survive restarts.
+        if self._workspace_dir is not None and self._workspace_dir.is_dir():
+            self._store.add_workspace_root(self._workspace_dir.as_posix())
+
     def _run_git(
         self, args: list[str], *, cwd: Path | None = None
     ) -> subprocess.CompletedProcess[str]:
@@ -182,6 +186,21 @@ class WorkspaceProjectService:
             tips["HEAD"] = f"{short_head}:{'dirty' if is_dirty else 'clean'}"
         return tips
 
+    def list_workspace_roots(self) -> list[str]:
+        """Return sorted tracked local workspace roots that currently exist."""
+        roots = set(self._store.load_workspace_roots())
+        if self._workspace_dir is not None and self._workspace_dir.is_dir():
+            roots.add(self._workspace_dir.as_posix())
+        return sorted(path for path in roots if Path(path).is_dir())
+
+    def add_workspace_root(self, dir_path: str) -> list[ProjectMetadata]:
+        """Persist a local workspace directory and return refreshed project listing."""
+        resolved = Path(dir_path).expanduser().resolve()
+        if not resolved.is_dir():
+            raise ValueError(f"Not a valid directory: {resolved}")
+        self._store.add_workspace_root(resolved.as_posix())
+        return self.list_projects()
+
     def list_projects(self) -> list[ProjectMetadata]:
         """Return merged list of cached projects and discovered unbuilt repositories."""
         by_path: dict[str, ProjectMetadata] = {}
@@ -193,8 +212,8 @@ class WorkspaceProjectService:
         candidates: list[Path] = []
         if self._default_repo is not None and (self._default_repo / ".git").exists():
             candidates.append(self._default_repo)
-        if self._workspace_dir is not None:
-            candidates.extend(discover_git_repositories(self._workspace_dir))
+        for root_str in self.list_workspace_roots():
+            candidates.extend(discover_git_repositories(Path(root_str)))
 
         # Register discovered repositories not yet present in cache.
         for repo_path in candidates:
@@ -231,7 +250,8 @@ class WorkspaceProjectService:
             ValueError: If `repo_path` does not point to a valid git repository.
         """
         cleaned = repo_path.strip()
-        if is_remote_git_url(cleaned):
+        is_remote = is_remote_git_url(cleaned)
+        if is_remote:
             resolved = self._sync_remote_repo(cleaned)
         else:
             resolved = Path(cleaned).expanduser().resolve()
@@ -274,6 +294,12 @@ class WorkspaceProjectService:
                     "cache_hit": True,
                 }
 
+        # Preserve remote provenance metadata across refreshes and card reloads.
+        source_kind = (
+            "remote" if is_remote else (cached_meta.source_kind if cached_meta else "local")
+        )
+        source_url = cleaned if is_remote else (cached_meta.source_url if cached_meta else "")
+
         # Synthesize payload without writing any artifacts inside the target repo.
         payload, _, _, _, _, _ = AtlasOrchestrator(resolved).synthesize_payload(
             all_branches=True,
@@ -289,6 +315,8 @@ class WorkspaceProjectService:
             updated_at=now_iso,
             status="cached",
             has_offline_html=cached_meta.has_offline_html if cached_meta is not None else False,
+            source_kind=source_kind,
+            source_url=source_url,
         )
         self._store.save_project(metadata, payload)
         return {

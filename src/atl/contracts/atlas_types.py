@@ -245,3 +245,5 @@ class ProjectMetadata:
     updated_at: str
     status: Literal["cached", "not_built"] = "cached"
     has_offline_html: bool = False
+    source_kind: Literal["local", "remote"] = "local"
+    source_url: str = ""

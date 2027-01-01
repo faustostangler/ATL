@@ -2593,15 +2593,187 @@
 
   function renderProjectSelect() {
     const sel = document.getElementById("project-select");
-    if (!sel) return;
-    clear(sel);
-    for (const proj of workspaceState.projects) {
-      const val = String(proj.repo_path || "");
-      sel.appendChild(el("option", { value: val, text: formatProjectOptionLabel(proj) }));
+    if (sel) {
+      clear(sel);
+      for (const proj of workspaceState.projects) {
+        const val = String(proj.repo_path || "");
+        sel.appendChild(el("option", { value: val, text: formatProjectOptionLabel(proj) }));
+      }
+      if (workspaceState.activeRepoPath) {
+        sel.value = workspaceState.activeRepoPath;
+      }
     }
-    if (workspaceState.activeRepoPath) {
-      sel.value = workspaceState.activeRepoPath;
+    const openBtn = document.getElementById("btn-open-projects");
+    if (openBtn) {
+      openBtn.textContent = `Projects (${workspaceState.projects.length})`;
     }
+    renderProjectRepertoireModal();
+  }
+
+  function renderProjectRepertoireModal() {
+    const grid = document.getElementById("project-card-grid");
+    const emptyEl = document.getElementById("project-card-empty");
+    const summaryEl = document.getElementById("project-repertoire-summary");
+    const rootsEl = document.getElementById("workspace-roots-list");
+    if (!grid) return;
+
+    const total = workspaceState.projects.length;
+    const cachedCount = workspaceState.projects.filter((p) => p.status === "cached").length;
+    if (summaryEl) {
+      summaryEl.textContent = `${total} total · ${cachedCount} cached`;
+    }
+
+    if (rootsEl) {
+      clear(rootsEl);
+      const roots = Array.isArray(workspaceState.workspaceRoots) ? workspaceState.workspaceRoots : [];
+      for (const rootPath of roots) {
+        rootsEl.appendChild(el("span", { className: "pill pill-slate mono", title: rootPath, text: `Folder: ${rootPath}` }));
+      }
+    }
+
+    const filterMode = workspaceState.repertoireFilter || "all";
+    const query = String(workspaceState.repertoireSearch || "").trim().toLowerCase();
+    const filtered = workspaceState.projects.filter((proj) => {
+      const isRemote = proj.source_kind === "remote";
+      if (filterMode === "cached" && proj.status !== "cached") return false;
+      if (filterMode === "local" && isRemote) return false;
+      if (filterMode === "remote" && !isRemote) return false;
+      if (!query) return true;
+      const hay = `${proj.repo_name || ""} ${proj.repo_path || ""} ${proj.source_url || ""} ${proj.slug || ""}`.toLowerCase();
+      return hay.includes(query);
+    });
+
+    clear(grid);
+    if (emptyEl) emptyEl.hidden = filtered.length > 0;
+
+    for (const proj of filtered) {
+      const isCached = proj.status === "cached";
+      const isRemote = proj.source_kind === "remote";
+      const isActive = Boolean(
+        workspaceState.activeRepoPath && proj.repo_path === workspaceState.activeRepoPath
+      );
+      const displayLoc = isRemote && proj.source_url ? String(proj.source_url) : String(proj.repo_path || "");
+      const updatedText = proj.updated_at ? String(proj.updated_at).slice(0, 16).replace("T", " ") : "Not built yet";
+      const cardClasses = ["project-card"];
+      if (isCached) cardClasses.push("is-cached");
+      if (isActive) cardClasses.push("is-active");
+
+      const badges = [
+        el("span", { className: isCached ? "pill pill-green" : "pill pill-slate", text: isCached ? "Cached" : "Not Built" }),
+        el("span", { className: isRemote ? "pill pill-purple" : "pill pill-blue", text: isRemote ? "Remote" : "Local" }),
+      ];
+      if (proj.has_offline_html) badges.push(el("span", { className: "pill pill-teal", text: "HTML" }));
+      if (isActive) badges.push(el("span", { className: "pill pill-dark", text: "Active" }));
+
+      const footerActions = [];
+      if (isCached) {
+        footerActions.push(
+          el("button", {
+            type: "button",
+            className: "btn btn-sm",
+            text: "Rebuild",
+            onClick: (ev) => {
+              ev.stopPropagation();
+              const picker = document.getElementById("project-picker-dialog");
+              if (picker && picker.open) picker.close();
+              void loadWorkspaceProject(proj.repo_path, true);
+            },
+          })
+        );
+      }
+
+      const card = el(
+        "div",
+        {
+          className: cardClasses.join(" "),
+          role: "listitem",
+          tabindex: "0",
+          onClick: () => {
+            const picker = document.getElementById("project-picker-dialog");
+            if (picker && picker.open) picker.close();
+            void loadWorkspaceProject(proj.repo_path, false);
+          },
+          onKeydown: (ev) => {
+            if (ev.key === "Enter" || ev.key === " ") {
+              ev.preventDefault();
+              const picker = document.getElementById("project-picker-dialog");
+              if (picker && picker.open) picker.close();
+              void loadWorkspaceProject(proj.repo_path, false);
+            }
+          },
+        },
+        el(
+          "div",
+          { className: "project-card-head" },
+          el("span", { className: "project-card-mark", text: String(proj.brand_mark || "ATL").slice(0, 4) }),
+          el(
+            "div",
+            { className: "project-card-title-wrap" },
+            el("h2", { className: "project-card-name", title: String(proj.repo_name || ""), text: String(proj.repo_name || proj.slug || "repo") })
+          )
+        ),
+        el("div", { className: "project-card-badges" }, ...badges),
+        el("p", { className: "project-card-path", title: displayLoc, text: displayLoc }),
+        el(
+          "div",
+          { className: "project-card-footer" },
+          el("span", { text: updatedText }),
+          ...footerActions
+        )
+      );
+      grid.appendChild(card);
+    }
+  }
+
+  async function refreshWorkspaceProjects() {
+    try {
+      const resp = await fetch("/api/projects", { headers: { Accept: "application/json" } });
+      if (!resp.ok) return false;
+      const data = await resp.json();
+      if (!data || !Array.isArray(data.projects)) return false;
+      workspaceState.projects = data.projects.slice();
+      workspaceState.workspaceRoots = Array.isArray(data.workspace_roots) ? data.workspace_roots.slice() : [];
+      renderProjectSelect();
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  async function addWorkspaceFolder(dirPath) {
+    const cleaned = String(dirPath || "").trim();
+    if (!cleaned) return { ok: false, error: "Please enter a local directory path." };
+    try {
+      const resp = await fetch("/api/workspaces/add", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ dir_path: cleaned }),
+      });
+      const body = await resp.json().catch(() => null);
+      if (!resp.ok || !body) {
+        return { ok: false, error: (body && body.error) ? String(body.error) : `Failed (HTTP ${resp.status})` };
+      }
+      if (Array.isArray(body.projects)) workspaceState.projects = body.projects.slice();
+      if (Array.isArray(body.workspace_roots)) workspaceState.workspaceRoots = body.workspace_roots.slice();
+      renderProjectSelect();
+      announce(`Tracked workspace folder ${cleaned}`);
+      return { ok: true, error: "" };
+    } catch (err) {
+      return { ok: false, error: err && err.message ? String(err.message) : "Network error" };
+    }
+  }
+
+  function installDialogLightDismissFallback(dialog) {
+    if (!dialog || ("closedBy" in HTMLDialogElement.prototype)) return;
+    const isOutside = (ev) => {
+      const r = dialog.getBoundingClientRect();
+      return ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    dialog.addEventListener("pointerdown", (ev) => { pressedOutside = isOutside(ev); });
+    dialog.addEventListener("pointerup", (ev) => {
+      if (pressedOutside && isOutside(ev)) dialog.close();
+    });
   }
 
   function upsertProjectMetadata(meta) {
@@ -2740,6 +2912,15 @@
     workspaceControlsBound = true;
 
     const projSel = document.getElementById("project-select");
+    const openProjectsBtn = document.getElementById("btn-open-projects");
+    const pickerDialog = document.getElementById("project-picker-dialog");
+    const rescanBtn = document.getElementById("btn-rescan-projects");
+    const repAddForm = document.getElementById("repertoire-add-form");
+    const repAddInput = document.getElementById("repertoire-add-input");
+    const repAddErr = document.getElementById("repertoire-add-error");
+    const repWsForm = document.getElementById("repertoire-workspace-form");
+    const repWsInput = document.getElementById("repertoire-workspace-input");
+    const repSearch = document.getElementById("project-card-search");
     const addBtn = document.getElementById("btn-add-repo");
     const rebuildBtn = document.getElementById("btn-rebuild-project");
     const exportBtn = document.getElementById("btn-export-offline-html");
@@ -2748,6 +2929,77 @@
     const input = document.getElementById("repo-path-input");
     const errNode = document.getElementById("repo-path-error");
     const cancelBtn = document.getElementById("btn-repo-path-cancel");
+
+    if (openProjectsBtn && pickerDialog) {
+      openProjectsBtn.addEventListener("click", () => {
+        if (repAddErr) {
+          repAddErr.textContent = "";
+          repAddErr.hidden = true;
+        }
+        renderProjectRepertoireModal();
+        if (!pickerDialog.open) pickerDialog.showModal();
+        if (repSearch) repSearch.focus();
+      });
+    }
+    if (rescanBtn) {
+      rescanBtn.addEventListener("click", () => {
+        void refreshWorkspaceProjects();
+      });
+    }
+    if (repSearch) {
+      repSearch.addEventListener("input", () => {
+        workspaceState.repertoireSearch = repSearch.value;
+        renderProjectRepertoireModal();
+      });
+    }
+    for (const btn of document.querySelectorAll(".repertoire-filter-btn")) {
+      btn.addEventListener("click", () => {
+        workspaceState.repertoireFilter = btn.getAttribute("data-filter") || "all";
+        for (const other of document.querySelectorAll(".repertoire-filter-btn")) {
+          other.setAttribute("aria-pressed", String(other === btn));
+        }
+        renderProjectRepertoireModal();
+      });
+    }
+    if (repAddForm && repAddInput && repAddErr) {
+      repAddForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const entered = repAddInput.value.trim();
+        if (!entered) {
+          repAddErr.textContent = "Please enter a local path or remote Git URL.";
+          repAddErr.hidden = false;
+          return;
+        }
+        repAddErr.textContent = "";
+        repAddErr.hidden = true;
+        if (pickerDialog && pickerDialog.open) pickerDialog.close();
+        const ok = await loadWorkspaceProject(entered, false);
+        if (ok) {
+          repAddInput.value = "";
+        } else if (pickerDialog) {
+          const pill = document.getElementById("project-status-pill");
+          repAddErr.textContent = (pill && pill.textContent) || "Failed to load repository.";
+          repAddErr.hidden = false;
+          if (!pickerDialog.open) pickerDialog.showModal();
+        }
+      });
+    }
+    if (repWsForm && repWsInput && repAddErr) {
+      repWsForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        repAddErr.textContent = "";
+        repAddErr.hidden = true;
+        const result = await addWorkspaceFolder(repWsInput.value);
+        if (result.ok) {
+          repWsInput.value = "";
+        } else {
+          repAddErr.textContent = result.error;
+          repAddErr.hidden = false;
+        }
+      });
+    }
+    installDialogLightDismissFallback(pickerDialog);
+    installDialogLightDismissFallback(dialog);
 
     if (projSel) {
       projSel.addEventListener("change", () => {
@@ -2839,6 +3091,7 @@
 
     workspaceState.serverMode = true;
     workspaceState.projects = data.projects.slice();
+    workspaceState.workspaceRoots = Array.isArray(data.workspace_roots) ? data.workspace_roots.slice() : [];
     workspaceState.defaultRepo = String(data.default_repo || payload.default_repo || "");
 
     const controls = document.getElementById("project-controls");

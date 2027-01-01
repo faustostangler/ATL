@@ -174,12 +174,16 @@ class _WorkspaceRequestHandler(BaseHTTPRequestHandler):
             self._send_bytes(200, content, mime)
             return
 
-        # List discovered and cached workspace repositories.
+        # List discovered and cached workspace repositories alongside tracked roots.
         if parsed_path == "/api/projects":
             projects = [asdict(item) for item in self.workspace_service.list_projects()]
             self._send_json(
                 200,
-                {"projects": projects, "default_repo": self.default_repo},
+                {
+                    "projects": projects,
+                    "workspace_roots": self.workspace_service.list_workspace_roots(),
+                    "default_repo": self.default_repo,
+                },
             )
             return
 
@@ -190,6 +194,28 @@ class _WorkspaceRequestHandler(BaseHTTPRequestHandler):
         parsed_path = unquote(urlsplit(self.path).path)
         body = self._read_json_body()
         if body is None:
+            return
+
+        # Register a local workspace directory and return refreshed repertoire.
+        if parsed_path == "/api/workspaces/add":
+            dir_path = body.get("dir_path")
+            if not isinstance(dir_path, str) or not dir_path.strip():
+                self._send_json(400, {"error": "dir_path is required"})
+                return
+            try:
+                projects = [
+                    asdict(item) for item in self.workspace_service.add_workspace_root(dir_path)
+                ]
+            except (ValueError, OSError) as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+            self._send_json(
+                200,
+                {
+                    "projects": projects,
+                    "workspace_roots": self.workspace_service.list_workspace_roots(),
+                },
+            )
             return
 
         # Load cached or freshly synthesized Atlas payload for a repository path.

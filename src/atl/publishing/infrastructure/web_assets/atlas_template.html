@@ -22,6 +22,7 @@
 
         <div class="project-controls" id="project-controls" hidden aria-label="Workspace project selector">
           <label for="project-select" class="inline-label">Project</label>
+          <button type="button" class="btn btn-sm btn-projects-trigger" id="btn-open-projects" title="Open Project Repertoire modal">Projects</button>
           <select id="project-select" class="select-input project-select" aria-label="Active workspace repository"></select>
           <button type="button" class="btn btn-sm" id="btn-add-repo" title="Load repository from local path or Git URL">+ Repo</button>
           <button type="button" class="btn btn-sm" id="btn-rebuild-project" title="Force rebuild active project">Rebuild</button>
@@ -319,6 +320,51 @@
           <button type="submit" class="btn btn-active" id="btn-repo-path-submit">Load Repository</button>
         </div>
       </form>
+    </div>
+  </dialog>
+
+  <!-- Native Modal Dialog for Visual Project Repertoire -->
+  <dialog id="project-picker-dialog" class="search-dialog project-picker-dialog" closedby="any" aria-labelledby="project-picker-title">
+    <div class="search-dialog-shell project-picker-shell">
+      <div class="search-dialog-header">
+        <div class="repertoire-title-row">
+          <h1 id="project-picker-title" class="search-dialog-title">Project Repertoire</h1>
+          <span class="pill pill-slate" id="project-repertoire-summary">0 projects</span>
+        </div>
+        <div class="repertoire-header-actions">
+          <button type="button" class="btn btn-sm" id="btn-rescan-projects">Rescan</button>
+          <form method="dialog">
+            <button type="submit" class="btn btn-sm" aria-label="Close project repertoire dialog">Esc</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="repertoire-forms">
+        <form id="repertoire-add-form" class="repertoire-inline-form">
+          <input type="text" id="repertoire-add-input" class="search-input mono" placeholder="/path/to/repo or https://github.com/owner/repo" autocomplete="off" aria-label="Repository local path or remote Git URL">
+          <button type="submit" class="btn btn-active" id="btn-repertoire-add">Load &amp; Save</button>
+        </form>
+        <p id="repertoire-add-error" class="repo-path-error" role="alert" hidden></p>
+
+        <form id="repertoire-workspace-form" class="repertoire-inline-form">
+          <input type="text" id="repertoire-workspace-input" class="search-input mono" placeholder="Add local workspace folder to scan (e.g. /home/user/Projects)" autocomplete="off" aria-label="Local workspace directory to track">
+          <button type="submit" class="btn" id="btn-repertoire-workspace">Add Folder</button>
+        </form>
+        <div id="workspace-roots-list" class="workspace-roots-list" aria-label="Tracked workspace folders"></div>
+      </div>
+
+      <div class="repertoire-filter-bar">
+        <input type="search" id="project-card-search" class="search-input" placeholder="Filter projects by name, path, or URL..." autocomplete="off" autofocus aria-label="Filter projects">
+        <div class="segmented" role="group" aria-label="Filter repertoire by source">
+          <button type="button" class="seg-btn repertoire-filter-btn" data-filter="all" aria-pressed="true">All</button>
+          <button type="button" class="seg-btn repertoire-filter-btn" data-filter="cached" aria-pressed="false">Cached</button>
+          <button type="button" class="seg-btn repertoire-filter-btn" data-filter="local" aria-pressed="false">Local</button>
+          <button type="button" class="seg-btn repertoire-filter-btn" data-filter="remote" aria-pressed="false">Remote</button>
+        </div>
+      </div>
+
+      <div id="project-card-grid" class="project-card-grid" role="list" aria-label="Available repositories"></div>
+      <p id="project-card-empty" class="repertoire-empty" hidden>No repositories match the current filter.</p>
     </div>
   </dialog>
 
