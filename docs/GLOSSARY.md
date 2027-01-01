@@ -244,6 +244,30 @@ _Avoid_: Full browser reload stack, unguarded global key jump
 A named Cockpit state snapshot persisted in `localStorage` pairing a user-supplied plain-text label with a shareable `#v=1&...` URL hash encoding projection, lens, Z-level, scope, branch, commit SHA, selection, size metric, attention filter, and flags.
 _Avoid_: Hardcoded preset, unshareable bookmark
 
+**Deterministic Query**:
+A declarative boolean predicate tree (`AND`, `OR`, `NOT`) evaluated purely over collected Atlas entity fields with zero arbitrary code evaluation, explicit missing-field warnings (never coercing absence to `0`), two-way table↔graph selection sync, `localStorage` persistence, and auditable CSV export with formula injection neutralization.
+_Avoid_: Eval filter, raw JS expression, zero-coerced query
+
+**Entity Comparator**:
+A neutral side-by-side comparison surface displaying two entities in aligned metric rows with explicit units, absence strictly distinct from zero, cross-kind `N/A` safety, zero winner verdict, lossless open-in-view actions, and Markdown/JSON export.
+_Avoid_: Scorecard, winner badge, ranked diff
+
+**Path Finder**:
+A deterministic graph traversal tool computing shortest path (BFS) and bounded all-simple paths (DFS) between two nodes across `contexts`, `modules`, or `calls` with explicit `forward`/`reverse` direction, clickable `file:line` Edge Inspector hops, and explicit no-path statements citing scope, direction, and `maxDepth`.
+_Avoid_: Unbounded path crawl, guessed call chain
+
+**Structural Cut Simulation**:
+A pure in-memory what-if analysis (`remove_node`, `cut_edge`, `replace_edge`) recomputing direct/transitive affected dependents, newly orphaned nodes, Tarjan cycles resolved/created, and architecture rule violations resolved/created side-by-side before vs after, paired with lossless discard and an explicit static-relations disclaimer.
+_Avoid_: Runtime impact proof, destructive graph edit
+
+**Investigation Notebook**:
+A persisted local analytical record capturing a title, research question, author-declared notes strictly separated from collected facts, pinned evidence (nodes, edges, metrics, refs, queries, comparisons), and snapshot provenance with cross-commit drift detection (`checkInvestigationDrift`).
+_Avoid_: Unattributed scratchpad, unversioned memo
+
+**Evidence Pack**:
+A portable Markdown or JSON export generated from an Investigation Notebook carrying full repository, branch, commit SHA, and URL hash provenance alongside structurally separated collected facts and author-declared notes.
+_Avoid_: Flat dump, untagged screenshot export
+
 
 
 
