@@ -8,11 +8,13 @@ and optional GitHub REST API fallback. All cached artifacts live under
 """
 
 import threading
+import time
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from atl.atlas_synthesis.domain.errors import SynthesisCancelledError
 from atl.config import AtlasSettings
 from atl.contracts.atlas_types import ProjectMetadata
 from atl.git_history.domain.errors import GitCommandError
@@ -25,6 +27,7 @@ from atl.git_history.infrastructure.remote_git import (
 from atl.git_history.infrastructure.subprocess_git import SubprocessGitAdapter
 from atl.presentation.composition import (
     AtlasOrchestrator,
+    ProgressCallback,
     detect_repo_layout,
     detect_repo_layout_from_git,
 )
@@ -117,6 +120,9 @@ class WorkspaceProjectService:
         self._workspace_refreshing = False
         self._refreshing_slugs: set[str] = set()
         self._refresh_errors: dict[str, str] = {}
+        self._progress_by_slug: dict[str, dict[str, Any]] = {}
+        self._cancel_events: dict[str, threading.Event] = {}
+        self._active_build_slug: str = ""
         self._bg_threads: list[threading.Thread] = []
 
         # Persist initial workspace directory so tracked roots survive restarts.
@@ -197,6 +203,78 @@ class WorkspaceProjectService:
             return cached.source_url
         return None
 
+    def _begin_progress(self, slug: str) -> tuple[threading.Event, ProgressCallback, float]:
+        """Initialize active progress state and cooperative cancel event for `slug`."""
+        cancel_event = threading.Event()
+        started_at = time.monotonic()
+
+        # Record initial progress snapshot and cancellation handle under lock.
+        with self._bg_lock:
+            self._cancel_events[slug] = cancel_event
+            self._active_build_slug = slug
+            self._progress_by_slug[slug] = {
+                "slug": slug,
+                "active": True,
+                "stage": "discover",
+                "label": "Starting analysis...",
+                "current": 0,
+                "total": 1,
+                "percent": 2,
+                "elapsed_s": 0.0,
+                "cancelled": False,
+            }
+
+        def _callback(stage: str, label: str, current: int, total: int, percent: int) -> None:
+            elapsed_s = round(time.monotonic() - started_at, 1)
+
+            # Update progress snapshot under lock while preserving any cancellation signal.
+            with self._bg_lock:
+                entry = self._progress_by_slug.get(slug)
+                was_cancelled = bool(entry.get("cancelled", False)) if entry is not None else False
+                self._progress_by_slug[slug] = {
+                    "slug": slug,
+                    "active": True,
+                    "stage": stage,
+                    "label": label,
+                    "current": current,
+                    "total": total,
+                    "percent": max(0, min(100, percent)),
+                    "elapsed_s": elapsed_s,
+                    "cancelled": was_cancelled or cancel_event.is_set(),
+                }
+
+        return cancel_event, _callback, started_at
+
+    def _finish_progress(
+        self,
+        slug: str,
+        *,
+        cancelled: bool = False,
+        error: str = "",
+    ) -> None:
+        """Finalize active progress tracking and clear live cancellation handle for `slug`."""
+        with self._bg_lock:
+            entry = self._progress_by_slug.get(slug)
+            if entry is not None:
+                existing_percent = int(entry.get("percent", 0))
+                entry["active"] = False
+                entry["cancelled"] = cancelled
+                if cancelled:
+                    entry["stage"] = "cancelled"
+                    entry["label"] = "Analysis cancelled"
+                    entry["percent"] = existing_percent
+                elif error:
+                    entry["stage"] = "error"
+                    entry["label"] = error
+                    entry["percent"] = existing_percent
+                else:
+                    entry["stage"] = "done"
+                    entry["label"] = "Atlas ready"
+                    entry["percent"] = 100
+            self._cancel_events.pop(slug, None)
+            if self._active_build_slug == slug:
+                self._active_build_slug = ""
+
     def _synthesize_remote_project(
         self,
         url: str,
@@ -207,42 +285,54 @@ class WorkspaceProjectService:
     ) -> dict[str, Any]:
         """Synthesize and persist a remote repository payload via bare clone or GitHub API."""
         max_commits = self._effective_remote_max_commits()
+        cancel_event, progress_cb, _ = self._begin_progress(slug)
 
         # Prefer self-cleaning ephemeral bare clone; fall back to GitHub REST API if blocked.
         try:
-            with ephemeral_bare_clone(url) as bare_dir:
-                git_repo = SubprocessGitAdapter(bare_dir)
-                rev = git_repo.get_current_branch() or "HEAD"
-                layout = detect_repo_layout_from_git(git_repo, rev, repo_name, Path(repo_name))
-                payload, _, _, _, _, _ = AtlasOrchestrator(bare_dir).synthesize_payload(
+            try:
+                with ephemeral_bare_clone(url) as bare_dir:
+                    git_repo = SubprocessGitAdapter(bare_dir)
+                    rev = git_repo.get_current_branch() or "HEAD"
+                    layout = detect_repo_layout_from_git(git_repo, rev, repo_name, Path(repo_name))
+                    payload, _, _, _, _, _ = AtlasOrchestrator(bare_dir).synthesize_payload(
+                        all_branches=True,
+                        include_worktree=False,
+                        git_repo_override=git_repo,
+                        layout_override=layout,
+                        max_commits=max_commits,
+                        progress_callback=progress_cb,
+                        cancel_event=cancel_event,
+                    )
+            except GitCommandError as clone_err:
+                gh_ref = parse_github_owner_repo(url)
+                if gh_ref is None:
+                    raise ValueError(
+                        f"Failed to analyze remote repository {url}: {clone_err}"
+                    ) from clone_err
+                owner, repo = gh_ref
+                gh_adapter = GitHubApiRepositoryAdapter(
+                    owner,
+                    repo,
+                    token=self._settings.github_token,
+                    max_commits=max_commits or 40,
+                )
+                rev = gh_adapter.get_current_branch() or "HEAD"
+                layout = detect_repo_layout_from_git(gh_adapter, rev, repo_name, Path(repo_name))
+                payload, _, _, _, _, _ = AtlasOrchestrator(Path.cwd()).synthesize_payload(
                     all_branches=True,
                     include_worktree=False,
-                    git_repo_override=git_repo,
+                    git_repo_override=gh_adapter,
                     layout_override=layout,
                     max_commits=max_commits,
+                    progress_callback=progress_cb,
+                    cancel_event=cancel_event,
                 )
-        except GitCommandError as clone_err:
-            gh_ref = parse_github_owner_repo(url)
-            if gh_ref is None:
-                raise ValueError(f"Failed to analyze remote repository {url}: {clone_err}") from (
-                    clone_err
-                )
-            owner, repo = gh_ref
-            gh_adapter = GitHubApiRepositoryAdapter(
-                owner,
-                repo,
-                token=self._settings.github_token,
-                max_commits=max_commits or 40,
-            )
-            rev = gh_adapter.get_current_branch() or "HEAD"
-            layout = detect_repo_layout_from_git(gh_adapter, rev, repo_name, Path(repo_name))
-            payload, _, _, _, _, _ = AtlasOrchestrator(Path.cwd()).synthesize_payload(
-                all_branches=True,
-                include_worktree=False,
-                git_repo_override=gh_adapter,
-                layout_override=layout,
-                max_commits=max_commits,
-            )
+        except SynthesisCancelledError as exc:
+            self._finish_progress(slug, cancelled=True)
+            raise InterruptedError("Analysis cancelled by user") from exc
+        except Exception as exc:
+            self._finish_progress(slug, error=str(exc))
+            raise
 
         now_iso = datetime.now(UTC).isoformat()
         metadata = ProjectMetadata(
@@ -258,6 +348,7 @@ class WorkspaceProjectService:
             source_url=url,
         )
         self._store.save_project(metadata, payload)
+        self._finish_progress(slug)
         return {
             "metadata": asdict(metadata),
             "payload": payload,
@@ -273,11 +364,24 @@ class WorkspaceProjectService:
         cached_meta: ProjectMetadata | None,
     ) -> dict[str, Any]:
         """Synthesize and persist a local repository payload without touching target repo."""
+        cancel_event, progress_cb, _ = self._begin_progress(slug)
         layout = detect_repo_layout(resolved)
-        payload, _, _, _, _, _ = AtlasOrchestrator(resolved).synthesize_payload(
-            all_branches=True,
-            include_worktree=False,
-        )
+
+        # Synthesize payload cooperatively and leave existing cache untouched on cancellation.
+        try:
+            payload, _, _, _, _, _ = AtlasOrchestrator(resolved).synthesize_payload(
+                all_branches=True,
+                include_worktree=False,
+                progress_callback=progress_cb,
+                cancel_event=cancel_event,
+            )
+        except SynthesisCancelledError as exc:
+            self._finish_progress(slug, cancelled=True)
+            raise InterruptedError("Analysis cancelled by user") from exc
+        except Exception as exc:
+            self._finish_progress(slug, error=str(exc))
+            raise
+
         now_iso = datetime.now(UTC).isoformat()
         metadata = ProjectMetadata(
             slug=slug,
@@ -292,6 +396,7 @@ class WorkspaceProjectService:
             source_url="",
         )
         self._store.save_project(metadata, payload)
+        self._finish_progress(slug)
         return {
             "metadata": asdict(metadata),
             "payload": payload,
@@ -350,6 +455,9 @@ class WorkspaceProjectService:
                         fingerprint,
                         cached_meta,
                     )
+            except InterruptedError:
+                self._finish_progress(slug, cancelled=True)
+                return
             except Exception as exc:
                 with self._bg_lock:
                     self._refresh_errors[slug] = str(exc)
@@ -580,11 +688,29 @@ class WorkspaceProjectService:
         return self._synthesize_local_project(resolved, slug, fingerprint, cached_meta)
 
     def get_project_status(self, slug: str) -> dict[str, Any]:
-        """Return background refresh state and latest cached metadata for `slug`."""
+        """Return background refresh state, progress snapshot, and metadata for `slug`."""
         valid_slug = validate_project_slug(slug)
         meta = self._store.load_metadata(valid_slug)
         with self._bg_lock:
-            refreshing = valid_slug in self._refreshing_slugs
+            progress = self._progress_by_slug.get(valid_slug)
+            progress_copy = (
+                dict(progress)
+                if progress is not None
+                else {
+                    "slug": valid_slug,
+                    "active": False,
+                    "stage": "idle",
+                    "label": "",
+                    "current": 0,
+                    "total": 0,
+                    "percent": 0,
+                    "elapsed_s": 0.0,
+                    "cancelled": False,
+                }
+            )
+            refreshing = (valid_slug in self._refreshing_slugs) or bool(
+                progress is not None and progress.get("active")
+            )
             error = self._refresh_errors.get(valid_slug, "")
         return {
             "slug": valid_slug,
@@ -593,7 +719,40 @@ class WorkspaceProjectService:
             "updated_at": meta.updated_at if meta is not None else "",
             "branch_tips_fingerprint": meta.branch_tips_fingerprint if meta is not None else "",
             "error": error,
+            "progress": progress_copy,
         }
+
+    def get_active_progress(self) -> dict[str, Any]:
+        """Return live staged progress for the currently running synthesis, if any."""
+        with self._bg_lock:
+            if self._active_build_slug and self._active_build_slug in self._progress_by_slug:
+                return dict(self._progress_by_slug[self._active_build_slug])
+            return {
+                "slug": "",
+                "active": False,
+                "stage": "idle",
+                "label": "",
+                "current": 0,
+                "total": 0,
+                "percent": 0,
+                "elapsed_s": 0.0,
+                "cancelled": False,
+            }
+
+    def cancel_project_refresh(self, slug: str) -> dict[str, Any]:
+        """Signal cooperative cancellation for an in-flight synthesis or refresh."""
+        valid_slug = validate_project_slug(slug)
+
+        # Mark active progress entry cancelled and set cooperative event under lock.
+        with self._bg_lock:
+            event = self._cancel_events.get(valid_slug)
+            if event is not None:
+                event.set()
+                entry = self._progress_by_slug.get(valid_slug)
+                if entry is not None:
+                    entry["cancelled"] = True
+                return {"slug": valid_slug, "cancelled": True, "was_running": True}
+            return {"slug": valid_slug, "cancelled": False, "was_running": False}
 
     def export_project(self, slug: str) -> dict[str, Any]:
         """Assemble and save a self-contained offline `atlas.html` in the cache store.

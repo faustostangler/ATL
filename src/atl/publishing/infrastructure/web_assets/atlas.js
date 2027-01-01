@@ -171,8 +171,114 @@
     loading: false,
     projectPollTimer: null,
     workspacePollTimer: null,
+    progressPollTimer: null,
+    activeAbortController: null,
+    activeBuildSlug: "",
     lastLoadMeta: null,
   };
+
+  function detectPayloadLanguages(rawPayload) {
+    if (rawPayload && Array.isArray(rawPayload.languages) && rawPayload.languages.length > 0) {
+      return rawPayload.languages.slice();
+    }
+    const extMap = {
+      ".py": "Python",
+      ".ts": "TypeScript",
+      ".tsx": "TypeScript",
+      ".js": "JavaScript",
+      ".jsx": "JavaScript",
+      ".go": "Go",
+      ".rs": "Rust",
+    };
+    const counts = new Map();
+    const commitList = (rawPayload && Array.isArray(rawPayload.commits)) ? rawPayload.commits : [];
+    const latest = commitList.length > 0 ? commitList[commitList.length - 1] : null;
+    const mods = (latest && Array.isArray(latest.modules)) ? latest.modules : [];
+    for (const mod of mods) {
+      const rp = String((mod && mod.repo_path) || "");
+      const dotIdx = rp.lastIndexOf(".");
+      if (dotIdx < 0) continue;
+      const ext = rp.slice(dotIdx).toLowerCase();
+      const lang = extMap[ext];
+      if (lang) {
+        counts.set(lang, (counts.get(lang) || 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map((entry) => entry[0]);
+  }
+
+  function isSelfViewPayload(rawPayload) {
+    if (!rawPayload || typeof rawPayload !== "object") return false;
+    return (
+      String(rawPayload.root_pkg || "").toLowerCase() === "atl" ||
+      String(rawPayload.repo_name || "").toLowerCase() === "atl"
+    );
+  }
+
+  function detectCommitWave(commit) {
+    if (!commit) return "";
+    const subject = String(commit.subject || "");
+    const waveMatch = subject.match(/\bwave[- ]?(\d+)\b/i);
+    if (waveMatch) return `W${waveMatch[1]}`;
+    if (/^merge\b/i.test(subject)) return "M";
+    return "";
+  }
+
+  function renderTimelineMarkers() {
+    const container = document.getElementById("timeline-markers");
+    if (!container) return;
+    clear(container);
+    const indices = getActiveBranchIndices();
+    if (!indices.length) return;
+
+    const candidates = [];
+    indices.forEach((globalIdx, pos) => {
+      const c = commits[globalIdx];
+      if (!c) return;
+      const wave = detectCommitWave(c);
+      const isEdge = pos === 0 || pos === indices.length - 1;
+      if (wave || isEdge) {
+        const shortDate = formatHumanDate(c.iso_date, c.file_ts).slice(5, 10) || String(c.iso_date || "").slice(5, 10);
+        candidates.push({
+          pos,
+          commit: c,
+          label: wave && wave !== "M" ? wave : (shortDate || `#${pos + 1}`),
+        });
+      }
+    });
+
+    if (!candidates.length) return;
+    const maxMarkers = 7;
+    let picked = candidates;
+    if (candidates.length > maxMarkers) {
+      picked = [];
+      for (let i = 0; i < maxMarkers; i++) {
+        const idx = Math.round((i * (candidates.length - 1)) / (maxMarkers - 1));
+        picked.push(candidates[idx]);
+      }
+    }
+
+    const seenPos = new Set();
+    for (const item of picked) {
+      if (seenPos.has(item.pos)) continue;
+      seenPos.add(item.pos);
+      const c = item.commit;
+      const dateStr = formatHumanDate(c.iso_date, c.file_ts) || String(c.iso_date || "");
+      const sha = c.short_sha || String(c.sha || "").slice(0, 7);
+      container.appendChild(el("button", {
+        type: "button",
+        className: `timeline-marker-btn${item.pos === state.branchPos ? " is-active" : ""}`,
+        title: `${dateStr} · ${sha} · ${c.subject || ""}`,
+        text: item.label,
+        onClick: () => {
+          const step = item.pos - state.branchPos;
+          if (step !== 0) stepCommit(step);
+        },
+      }));
+    }
+  }
 
   function normalizeBranchesForPayload(rawPayload, commitList) {
     if (Array.isArray(rawPayload.branches) && rawPayload.branches.length > 0) {
@@ -780,6 +886,7 @@
     state.commitIndex = indices.length ? indices[state.branchPos] : 0;
     slider.value = String(state.branchPos);
     syncSliderProgress(slider);
+    renderTimelineMarkers();
   }
 
   function populateCommitSelectWithGroups(sel, activeBranchName, activeSet) {
@@ -945,13 +1052,19 @@
     state.diffCacheKey = "";
     searchItems = [];
 
-    // Update branding header and document title safely via textContent.
+    // Update identity strip and document title safely via textContent.
     const repoLabel = String(payload.repo_name || "ATL");
+    const selfView = isSelfViewPayload(payload);
+    const detectedLangs = detectPayloadLanguages(payload);
     const brandNode = document.getElementById("brand-mark");
     if (brandNode) brandNode.textContent = String(payload.brand_mark || "ATL");
     const titleNode = document.getElementById("atlas-title");
-    if (titleNode) titleNode.textContent = `${repoLabel} Code Atlas`;
-    document.title = `${repoLabel} | ATL 5-Axis Code Atlas`;
+    if (titleNode) titleNode.textContent = `Viewing: ${repoLabel}`;
+    const selfBadge = document.getElementById("identity-self-badge");
+    if (selfBadge) selfBadge.hidden = !selfView;
+    const langPill = document.getElementById("identity-languages-pill");
+    if (langPill) langPill.textContent = detectedLangs.join(" · ") || "Unknown";
+    document.title = `${repoLabel}${selfView ? " (Self-view)" : ""} | Code Atlas`;
 
     // Sync controls to reset state without duplicating listeners.
     const modeSnapBtn = document.getElementById("mode-snapshot");
@@ -1185,10 +1298,36 @@
     document.getElementById("btn-toggle-inspector").addEventListener("click", () => toggleInspector());
     document.getElementById("btn-close-inspector").addEventListener("click", () => toggleInspector(false));
 
-    document.getElementById("btn-export-svg").addEventListener("click", exportCurrentSVG);
-    document.getElementById("btn-export-png").addEventListener("click", exportCurrentPNG);
+    const toggleTimelineBtn = document.getElementById("btn-toggle-timeline");
+    const timelineStrip = document.getElementById("timeline-strip");
+    if (toggleTimelineBtn && timelineStrip) {
+      toggleTimelineBtn.addEventListener("click", () => {
+        const nextHidden = !timelineStrip.hidden;
+        timelineStrip.hidden = nextHidden;
+        toggleTimelineBtn.setAttribute("aria-expanded", String(!nextHidden));
+        if (state.activeTab === "panel-graph" && cyInstance && !cyInstance.destroyed()) {
+          setTimeout(() => {
+            if (cyInstance && !cyInstance.destroyed()) {
+              isProgrammaticViewport = true;
+              cyInstance.resize();
+              cyInstance.fit(undefined, 32);
+              isProgrammaticViewport = false;
+            }
+          }, 50);
+        }
+      });
+    }
+
+    initExportsMenu();
+
+    const cancelLoadingBtn = document.getElementById("btn-cancel-loading");
+    if (cancelLoadingBtn) cancelLoadingBtn.addEventListener("click", () => { void cancelActiveAnalysis(); });
+    const cancelBannerBtn = document.getElementById("btn-cancel-banner");
+    if (cancelBannerBtn) cancelBannerBtn.addEventListener("click", () => { void cancelActiveAnalysis(); });
 
     initSearchDialog();
+    initInspectorResizer();
+    initGlossaryDialog();
 
     document.addEventListener("keydown", (e) => {
       const tag = (e.target && e.target.tagName) || "";
@@ -1364,12 +1503,271 @@
     return !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed);
   }
 
+  const SAFE_EDITOR_URI_TEMPLATES = [
+    "vscode://file/{path}:{line}",
+    "vscode-insiders://file/{path}:{line}",
+    "cursor://file/{path}:{line}",
+    "zed://file/{path}:{line}",
+    "idea://open?file={path}&line={line}",
+    "pycharm://open?file={path}&line={line}",
+    "subl://open?url=file://{path}&line={line}",
+  ];
+
   function isSafeRepoRelativePath(rawPath) {
     const p = String(rawPath || "").trim();
     if (!p || p.startsWith("/") || p.includes("\0")) return false;
-    if (/[\r\n\t]/.test(p)) return false;
+    if (/[\x00-\x1f\x7f]/.test(p)) return false;
     const parts = p.split("/");
     return !parts.some((seg) => seg === "..");
+  }
+
+  function buildSafeEditorHref(rootDir, repoPath, lineno, template) {
+    const root = String(rootDir || "").trim().replace(/\/+$/, "");
+    if (!root || /[\x00-\x1f\x7f]/.test(root)) return "";
+    if (!isSafeRepoRelativePath(repoPath)) return "";
+    const parsedLine = Number(lineno);
+    if (!Number.isInteger(parsedLine) || parsedLine < 1) return "";
+    const chosen = template ? String(template).trim() : SAFE_EDITOR_URI_TEMPLATES[0];
+    if (!SAFE_EDITOR_URI_TEMPLATES.includes(chosen)) return "";
+    const fullPath = `${root}/${String(repoPath).trim()}`;
+    return chosen.replace("{path}", fullPath).replace("{line}", String(parsedLine));
+  }
+
+  function copyTextToClipboard(text, buttonEl) {
+    const value = String(text || "");
+    const markCopied = () => {
+      if (!buttonEl) return;
+      const orig = buttonEl.dataset.origLabel || buttonEl.textContent || "Copy path";
+      buttonEl.dataset.origLabel = orig;
+      buttonEl.textContent = "Copied";
+      announce("Copied path to clipboard");
+      window.setTimeout(() => {
+        buttonEl.textContent = orig;
+      }, 1500);
+    };
+    const fallbackCopy = () => {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = value;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.left = "-9999px";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+        markCopied();
+      } catch (_err) {
+        announce("Unable to copy path automatically");
+      }
+    };
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard.writeText(value).then(markCopied, fallbackCopy);
+    } else {
+      fallbackCopy();
+    }
+  }
+
+  function inferLanguageFromPath(repoPath) {
+    const p = String(repoPath || "").toLowerCase();
+    if (p.endsWith(".py")) return "Python";
+    if (p.endsWith(".ts") || p.endsWith(".tsx")) return "TypeScript";
+    if (p.endsWith(".js") || p.endsWith(".jsx") || p.endsWith(".mjs") || p.endsWith(".cjs")) return "JavaScript";
+    if (p.endsWith(".go")) return "Go";
+    if (p.endsWith(".rs")) return "Rust";
+    return "Source";
+  }
+
+  function initInspectorResizer() {
+    const resizer = document.getElementById("inspector-resizer");
+    const inspector = document.getElementById("inspector");
+    if (!resizer || !inspector) return;
+
+    const minW = 280;
+    const maxW = () => Math.max(minW, Math.round(window.innerWidth * 0.56));
+    const applyWidth = (w, persist) => {
+      const clamped = clamp(Math.round(w), minW, maxW());
+      inspector.style.width = `${clamped}px`;
+      if (persist) {
+        try { window.localStorage.setItem("atl.inspectorWidth", String(clamped)); } catch (_err) { /* ignore sandboxed storage */ }
+      }
+    };
+    const notifyResize = () => {
+      if (state.activeTab === "panel-graph" && cyInstance && !cyInstance.destroyed()) {
+        isProgrammaticViewport = true;
+        cyInstance.resize();
+        cyInstance.fit(undefined, 32);
+        isProgrammaticViewport = false;
+        const pctEl = document.getElementById("graph-zoom-pct");
+        if (pctEl) pctEl.textContent = `${Math.round(cyInstance.zoom() * 100)}%`;
+      } else if (state.activeTab === "panel-treemap") {
+        renderTreemap();
+      }
+    };
+
+    try {
+      const stored = window.localStorage.getItem("atl.inspectorWidth");
+      if (stored !== null && /^\d+$/.test(stored.trim())) {
+        applyWidth(Number(stored.trim()), false);
+      }
+    } catch (_err) { /* ignore sandboxed storage */ }
+
+    let dragging = false;
+    let startX = 0;
+    let startW = 390;
+
+    resizer.addEventListener("pointerdown", (ev) => {
+      dragging = true;
+      startX = ev.clientX;
+      startW = inspector.getBoundingClientRect().width || 390;
+      resizer.classList.add("is-dragging");
+      if (typeof resizer.setPointerCapture === "function") {
+        try { resizer.setPointerCapture(ev.pointerId); } catch (_err) { /* ignore */ }
+      }
+      ev.preventDefault();
+    });
+
+    resizer.addEventListener("pointermove", (ev) => {
+      if (!dragging) return;
+      const delta = startX - ev.clientX;
+      applyWidth(startW + delta, false);
+    });
+
+    const endDrag = (ev) => {
+      if (!dragging) return;
+      dragging = false;
+      resizer.classList.remove("is-dragging");
+      if (ev && typeof resizer.releasePointerCapture === "function") {
+        try { resizer.releasePointerCapture(ev.pointerId); } catch (_err) { /* ignore */ }
+      }
+      const finalW = inspector.getBoundingClientRect().width || 390;
+      applyWidth(finalW, true);
+      notifyResize();
+    };
+    resizer.addEventListener("pointerup", endDrag);
+    resizer.addEventListener("pointercancel", endDrag);
+
+    resizer.addEventListener("keydown", (ev) => {
+      const currentW = inspector.getBoundingClientRect().width || 390;
+      if (ev.key === "ArrowLeft") {
+        ev.preventDefault();
+        applyWidth(currentW + 24, true);
+        notifyResize();
+      } else if (ev.key === "ArrowRight") {
+        ev.preventDefault();
+        applyWidth(currentW - 24, true);
+        notifyResize();
+      }
+    });
+  }
+
+  function initGlossaryDialog() {
+    const btn = document.getElementById("btn-open-glossary");
+    const dialog = document.getElementById("glossary-dialog");
+    if (!btn || !dialog) return;
+    btn.addEventListener("click", () => {
+      if (!dialog.open) dialog.showModal();
+    });
+    installDialogLightDismissFallback(dialog);
+  }
+
+  function renderShowStubsLabel(commit) {
+    const labelEl = document.getElementById("show-stubs-label");
+    if (!labelEl) return;
+    const mods = getVisibleModules(commit);
+    const stubCount = mods.filter((m) => !m.is_populated).length;
+    labelEl.textContent = `Show Stubs (${stubCount} empty/init files)`;
+    labelEl.title = "Stubs are modules with zero extracted classes, functions, constants, or type aliases (e.g. package __init__.py files)";
+  }
+
+  function renderUniversalLegend(container, viewKind, commit) {
+    if (!container) return;
+    clear(container);
+
+    const lens = state.lens;
+    const swatches = [];
+    let question = "";
+    let scaleNote = "";
+
+    const addSwatch = (color, label, dashed) => {
+      swatches.push(el("span", { className: "legend-item" },
+        el("span", {
+          className: dashed ? "legend-swatch legend-swatch-dashed" : "legend-swatch",
+          style: dashed ? "" : `background:${color}`,
+        }),
+        label
+      ));
+    };
+
+    if (viewKind === "panel-dsm") {
+      question = "DSM Matrix · Row imports Column";
+      addSwatch("#3b82f6", "Dependency");
+      addSwatch("#22c55e", "New in diff");
+      addSwatch("#e2e8f0", "Self (diagonal)");
+      scaleNote = "Click any cell to inspect";
+    } else if (lens === "diff") {
+      question = "Diff Lens · Color = Base A → Target B change";
+      addSwatch("#dcfce7", "Added (+)");
+      addSwatch("#fef3c7", "Modified (~)");
+      addSwatch("#ffe4e6", "Removed (-)");
+      addSwatch("#f8fafc", "Unchanged", true);
+    } else if (lens === "hotspots") {
+      const churnState = getCommitChurnState(commit);
+      question = "Hotspots Lens · Color = Churn × Max CC";
+      if (!churnState.available) {
+        scaleNote = "Hotspot scale unavailable (no churn data)";
+      } else {
+        let maxHeat = 1;
+        for (const m of getVisibleModules(commit)) {
+          maxHeat = Math.max(maxHeat, (m.churn || 0) * (m.complexity_max || 1));
+        }
+        addSwatch("#dbeafe", "Cool (0–25%)");
+        addSwatch("#fef3c7", "Warm (25–55%)");
+        addSwatch("#fed7aa", "Hot (55–80%)");
+        addSwatch("#ffe4e6", "Critical (80–100%)");
+        scaleNote = `0 → ${maxHeat} commits×CC`;
+      }
+    } else if (lens === "quality") {
+      question = "Quality Lens · Color = test & docstring health";
+      addSwatch("#dcfce7", "Tests + >=70% docs");
+      addSwatch("#fef3c7", "Partial tests or >=40% docs");
+      addSwatch("#ffe4e6", "Missing tests & low docs");
+      addSwatch("#f8fafc", "Stub / no symbols", true);
+    } else if (lens === "adr") {
+      question = `ADR / SPEC Lens · Highlight = linked to ${state.adrRef || "selected ref"}`;
+      addSwatch("#1e293b", `Linked to ${state.adrRef || "selected ref"}`);
+      addSwatch("#f8fafc", "Not linked", true);
+    } else {
+      question = "Architecture Lens · Color = architectural layer";
+      addSwatch("#fef3c7", "Core / Kernel");
+      addSwatch("#f3e8ff", "Contracts");
+      addSwatch("#ccfbf1", "Infra / Adapters");
+      addSwatch("#e0f2fe", "Services / Layers");
+      addSwatch("#dcfce7", "Domain / Tests");
+      addSwatch("#f8fafc", "Stub", true);
+    }
+
+    if (viewKind === "panel-treemap") {
+      const metricNames = { loc: "LOC", cc: "Complexity (CC)", symbols: "Symbols" };
+      const lensNames = {
+        architecture: "Architecture layer",
+        diff: "Diff change",
+        hotspots: "Churn × Max CC",
+        quality: "Test & doc health",
+        adr: `ADR link (${state.adrRef || "ref"})`,
+      };
+      question = `Treemap · Area = ${metricNames[state.treemapMetric] || state.treemapMetric} · Color = ${lensNames[lens] || lens}`;
+    } else if (viewKind === "panel-graph") {
+      scaleNote = scaleNote || "Solid arrow = dependency · Dashed = stub/raise";
+    }
+
+    container.appendChild(el("span", { className: "legend-question", text: question }));
+    if (swatches.length) {
+      container.appendChild(el("div", { className: "legend-swatches" }, swatches));
+    }
+    if (scaleNote) {
+      container.appendChild(el("span", { className: "legend-scale-note", text: scaleNote }));
+    }
   }
 
   function appendInlineMarkdown(parent, text) {
@@ -1825,14 +2223,17 @@
   function renderAll() {
     renderTimeBar();
     renderIncludeGeneratedToggle();
+    renderShowStubsLabel(getActiveCommit());
     renderLensNoticeBanner();
     renderDiffDrawer();
     if (state.lens === "adr") populateAdrSelect();
+    renderUniversalLegend(document.getElementById("universal-legend-bar"), state.activeTab, getActiveCommit());
     renderActivePanel();
     renderInspector();
   }
 
   function renderActivePanel() {
+    renderUniversalLegend(document.getElementById("universal-legend-bar"), state.activeTab, getActiveCommit());
     if (state.activeTab === "panel-graph") renderBlueprintGraph();
     else if (state.activeTab === "panel-treemap") renderTreemap();
     else if (state.activeTab === "panel-dsm") renderDSM();
@@ -1856,6 +2257,18 @@
       return;
     }
     document.getElementById("commit-index-badge").textContent = `${state.branchPos + 1} / ${indices.length}`;
+    const waveBadge = document.getElementById("commit-wave-badge");
+    if (waveBadge) {
+      const waveTag = detectCommitWave(c);
+      if (waveTag && waveTag !== "M") {
+        waveBadge.textContent = waveTag;
+        waveBadge.hidden = false;
+      } else {
+        waveBadge.textContent = "";
+        waveBadge.hidden = true;
+      }
+    }
+    renderTimelineMarkers();
     const tsEl = document.getElementById("commit-ts");
     tsEl.textContent = formatHumanDate(c.iso_date, c.file_ts);
     tsEl.title = c.iso_date || "";
@@ -1964,12 +2377,15 @@
 
     if (state.zoomLevel === 0) {
       const ctxs = getEffectiveContexts(commit).filter((c) => state.showStubs || (c.populated_files || 0) > 0);
+      const selfView = isSelfViewPayload(payload);
       for (const c of ctxs) {
         const pid = `zone:${c.zone || "Architecture"}`;
         addParent(pid, c.zone || "Architecture");
-        const label = `${c.name || c.id}\n${c.populated_files || 0}/${c.files || 0} files · ${c.loc || 0} LOC`;
+        const rawCtxName = c.name || c.id;
+        const displayCtxName = selfView && rawCtxName === "atl" ? "atl (root pkg)" : rawCtxName;
+        const label = `${displayCtxName}\n${c.populated_files || 0}/${c.files || 0} files · ${c.loc || 0} LOC`;
         addNode(c.id, pid, label, 210, 62, lensStyle(c, "context", commit, diff), {
-          kind: "context", id: c.id, name: c.name || c.id, context: c.id, data: c,
+          kind: "context", id: c.id, name: displayCtxName, context: c.id, data: c,
         });
       }
       for (const e of ((commit.edges && commit.edges.context_deps) || [])) {
@@ -2207,6 +2623,27 @@
       const entity = ev.target.data("entity");
       if (entity) selectEntity(entity);
     });
+    cyInstance.on("mouseover", "node[!isGroup]", (ev) => {
+      const entity = ev.target.data("entity");
+      if (!entity || !container) return;
+      const d = entity.data || {};
+      const parts = [entity.name || entity.id];
+      if (entity.kind === "context") {
+        parts.push(`${d.populated_files || 0}/${d.files || 0} files`, `${d.loc || 0} LOC`, `CC sum ${d.complexity_sum || 0}`);
+        if (d.churn !== undefined) parts.push(`Churn ${d.churn}`);
+      } else if (entity.kind === "module") {
+        const ccInfo = formatModuleCC(d);
+        parts.push(`${d.loc || 0} LOC`, ccInfo.available ? `${ccInfo.sumText} / ${ccInfo.maxText}` : "CC N/A");
+        if (d.churn !== undefined) parts.push(`Churn ${d.churn}`);
+        if (d.docstring_coverage !== undefined) parts.push(`Doc ${Math.round(d.docstring_coverage * 100)}%`);
+      } else if (d.complexity !== undefined) {
+        parts.push(`CC ${d.complexity}`);
+      }
+      container.title = parts.join(" · ");
+    });
+    cyInstance.on("mouseout", "node[!isGroup]", () => {
+      if (container) container.title = "";
+    });
     cyInstance.on("dbltap", "node[!isGroup]", (ev) => {
       const entity = ev.target.data("entity");
       if (!entity) return;
@@ -2400,17 +2837,7 @@
     });
 
     const legend = document.getElementById("treemap-legend");
-    clear(legend);
-    const legendItems = state.lens === "diff"
-      ? [["#dcfce7", "Added"], ["#fef3c7", "Modified"], ["#ffe4e6", "Removed"], ["#f8fafc", "Unchanged"]]
-      : state.lens === "quality"
-        ? [["#dcfce7", "High"], ["#fef3c7", "Partial"], ["#ffe4e6", "Gap"]]
-        : state.lens === "hotspots"
-          ? [["#dbeafe", "Cool"], ["#fef3c7", "Warm"], ["#fed7aa", "Hot"], ["#ffe4e6", "Critical"]]
-          : [];
-    for (const [color, text] of legendItems) {
-      legend.appendChild(el("span", {}, el("span", { className: "legend-swatch", style: `background:${color}` }), text));
-    }
+    renderUniversalLegend(legend, "panel-treemap", commit);
 
     const W = Math.max(600, frame.clientWidth || 900);
     const H = Math.max(360, frame.clientHeight || 520);
@@ -2686,11 +3113,20 @@
     }
 
     container.appendChild(rootUl);
-    document.getElementById("tree-count").textContent = `${count} items`;
+    document.getElementById("tree-count").textContent = `${count} visible nodes`;
   }
+
+  const TREE_BADGE_TITLES = {
+    CON: "Context (bounded domain package)",
+    MOD: "Module (source file)",
+    CLS: "Class / Interface / Struct",
+    FN: "Function",
+    MTH: "Method",
+  };
 
   function buildTreeBranch(label, kind, id, modId, ctxId, data, key, expanded, children, badges) {
     const isSel = state.selected && state.selected.id === id;
+    const badgeCode = kind.slice(0, 3).toUpperCase();
     const toggleBtn = el("button", {
       type: "button",
       className: "tree-toggle",
@@ -2706,7 +3142,7 @@
     const row = el("div", {
       className: `tree-row${isSel ? " is-selected" : ""}`,
       onClick: () => selectEntity({ kind, id, name: label, module: modId, context: ctxId, data }),
-    }, toggleBtn, el("span", { className: "pill pill-slate", text: kind.slice(0, 3).toUpperCase() }), el("span", { className: "tree-name", text: label }), el("span", { className: "tree-badges" }, badges));
+    }, toggleBtn, el("span", { className: "pill pill-slate", title: TREE_BADGE_TITLES[badgeCode] || kind, text: badgeCode }), el("span", { className: "tree-name", text: label }), el("span", { className: "tree-badges" }, badges));
     const li = el("li", { role: "treeitem", "aria-expanded": String(expanded) }, row);
     if (expanded && children.length) li.appendChild(el("ul", { className: "tree-children", role: "group" }, children));
     return li;
@@ -2714,11 +3150,12 @@
 
   function buildTreeLeaf(label, kind, id, modId, ctxId, data, badges) {
     const isSel = state.selected && state.selected.id === id;
+    const badgeCode = kind === "method" ? "MTH" : (kind === "function" ? "FN" : kind.slice(0, 3).toUpperCase());
     return el("li", { role: "treeitem" },
       el("div", {
         className: `tree-row${isSel ? " is-selected" : ""}`,
         onClick: () => selectEntity({ kind, id, name: label, module: modId, context: ctxId, data }),
-      }, el("span", { className: "tree-toggle", text: "•" }), el("span", { className: "pill pill-slate", text: kind.slice(0, 3).toUpperCase() }), el("span", { className: "tree-name", text: label }), el("span", { className: "tree-badges" }, badges))
+      }, el("span", { className: "tree-toggle", text: "•" }), el("span", { className: "pill pill-slate", title: TREE_BADGE_TITLES[badgeCode] || kind, text: badgeCode }), el("span", { className: "tree-name", text: label }), el("span", { className: "tree-badges" }, badges))
     );
   }
 
@@ -3011,10 +3448,11 @@
       })
     );
 
-    if (repoRoot && doc && doc.path && isSafeRepoRelativePath(doc.path)) {
+    const safeDocHref = buildSafeEditorHref(repoRoot, doc && doc.path, 1);
+    if (safeDocHref) {
       headerActions.appendChild(el("a", {
         className: "btn btn-sm insp-link",
-        href: `vscode://file/${repoRoot.replace(/\/$/, "")}/${doc.path}:1`,
+        href: safeDocHref,
         text: "Open Source",
       }));
     }
@@ -3099,6 +3537,115 @@
     }
   }
 
+  function collectCallersForSymbol(commit, sel) {
+    if (!commit || !sel) return [];
+    const byId = new Map();
+    const indexRecord = (rec) => {
+      if (rec && rec.id) byId.set(rec.id, rec);
+    };
+    const allCallables = [];
+    for (const m of commit.modules || []) {
+      for (const cls of m.classes || []) {
+        indexRecord({ id: cls.id, name: cls.name, module: m.id, context: m.context, kind: "class", data: cls });
+        for (const meth of cls.methods || []) {
+          const rec = { id: meth.id, name: `${cls.name}.${meth.name}`, shortName: meth.name, module: m.id, context: m.context, kind: "method", data: meth };
+          indexRecord(rec);
+          allCallables.push(rec);
+        }
+      }
+      for (const fn of m.functions || []) {
+        const rec = { id: fn.id, name: fn.name, shortName: fn.name, module: m.id, context: m.context, kind: "function", data: fn };
+        indexRecord(rec);
+        allCallables.push(rec);
+      }
+    }
+
+    const callers = new Map();
+    const edges = (commit.edges && commit.edges.call_edges) || [];
+    for (const e of edges) {
+      const s = e.source || e[0];
+      const t = e.target || e[1];
+      if (t === sel.id && s !== sel.id) {
+        const rec = byId.get(s);
+        if (rec) callers.set(rec.id, rec);
+      }
+    }
+
+    const targetShort = String(sel.name || "").split(".").pop();
+    if (targetShort) {
+      for (const rec of allCallables) {
+        if (rec.id === sel.id || callers.has(rec.id)) continue;
+        const calls = (rec.data && Array.isArray(rec.data.calls)) ? rec.data.calls : [];
+        if (calls.some((cal) => String(cal || "").split(".").pop() === targetShort)) {
+          callers.set(rec.id, rec);
+        }
+      }
+    }
+    return Array.from(callers.values());
+  }
+
+  function classifySymbolCalls(commit, rawCalls) {
+    const resolved = [];
+    const external = [];
+    const declared = new Map();
+    for (const m of (commit && commit.modules) || []) {
+      for (const cls of m.classes || []) {
+        declared.set(cls.name, { kind: "class", id: cls.id, name: cls.name, module: m.id, context: m.context, data: cls });
+        for (const meth of cls.methods || []) {
+          declared.set(meth.name, { kind: "method", id: meth.id, name: meth.name, module: m.id, context: m.context, data: meth });
+          declared.set(`${cls.name}.${meth.name}`, { kind: "method", id: meth.id, name: meth.name, module: m.id, context: m.context, data: meth });
+        }
+      }
+      for (const fn of m.functions || []) {
+        declared.set(fn.name, { kind: "function", id: fn.id, name: fn.name, module: m.id, context: m.context, data: fn });
+      }
+    }
+    const seen = new Set();
+    for (const raw of rawCalls || []) {
+      const name = String(raw || "").trim();
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      const short = name.split(".").pop();
+      const target = declared.get(name) || declared.get(short);
+      if (target) resolved.push({ name, target });
+      else external.push(name);
+    }
+    return { resolved, external };
+  }
+
+  function buildEmptyInspectorGuidance() {
+    const guidance = {
+      "panel-graph": {
+        title: "Blueprint Graph Inspector",
+        copy: "Click any Context, Module, Class, or Function node to inspect contracts, dependencies, and source. Double-click a node to drill down to the next Z-level.",
+      },
+      "panel-treemap": {
+        title: "Treemap Inspector",
+        copy: "Click a tile to inspect its metrics and dependencies, or drill down through Context → Module → Symbol scopes.",
+      },
+      "panel-dsm": {
+        title: "DSM Matrix Inspector",
+        copy: "Hover cells for row/column crosshairs and click any matrix cell to inspect that Context or Module and its dependency structure.",
+      },
+      "panel-tree": {
+        title: "Forest-to-Leaf Tree Inspector",
+        copy: "Click any tree item (CON, MOD, CLS, FN, MTH) to inspect its contracts, callers, callees, mapped tests, and source code.",
+      },
+      "panel-analytics": {
+        title: "Analytics & Lineage Inspector",
+        copy: "Click a commit bar in Evolution, a hotspot scatter bubble, or a row in the Symbol Lineage Ledger to inspect details and history.",
+      },
+    };
+    const info = guidance[state.activeTab] || {
+      title: "Select a node or symbol",
+      copy: "Click any Context, Module, Class, Method, or Function across Blueprint Graph, Treemap, DSM Matrix, Tree, or Lineage to inspect its contracts, blast radius, commit history, and source code.",
+    };
+    return el("div", { className: "empty-state" },
+      el("p", { className: "empty-title", text: info.title }),
+      el("p", { className: "empty-copy", text: info.copy })
+    );
+  }
+
   function renderInspector() {
     const body = document.getElementById("inspector-body");
     clear(body);
@@ -3108,10 +3655,7 @@
     }
     const sel = state.selected;
     if (!sel) {
-      body.appendChild(el("div", { className: "empty-state" },
-        el("p", { className: "empty-title", text: "Select a node or symbol" }),
-        el("p", { className: "empty-copy", text: "Click any Context, Module, Class, Method, or Function across Blueprint Graph, Treemap, DSM Matrix, Tree, or Lineage to inspect its contracts, blast radius, commit history, and source code." })
-      ));
+      body.appendChild(buildEmptyInspectorGuidance());
       return;
     }
 
@@ -3193,26 +3737,155 @@
         },
       })
     );
-    if (repoRoot && repoPath) {
+    if (repoPath) {
+      const copyBtn = el("button", {
+        type: "button",
+        className: "btn btn-sm",
+        text: "Copy path",
+        onClick: () => copyTextToClipboard(`${repoPath}:${lineno}`, copyBtn),
+      });
+      actions.appendChild(copyBtn);
+    }
+    const safeEditorHref = buildSafeEditorHref(repoRoot, repoPath, lineno);
+    if (safeEditorHref) {
       actions.appendChild(el("a", {
         className: "btn btn-sm insp-link",
-        href: `vscode://file/${repoRoot.replace(/\/$/, "")}/${repoPath}:${lineno}`,
-        text: "Open in VS Code",
+        href: safeEditorHref,
+        text: "Open in Editor",
       }));
     }
 
+    const headBadges = [
+      el("span", { className: "pill pill-dark", text: sel.kind.toUpperCase() }),
+      data.is_async ? el("span", { className: "pill pill-teal", text: "ASYNC" }) : null,
+      sel.kind === "context" && data.zone ? el("span", { className: "pill pill-amber", text: String(data.zone) }) : null,
+      sel.kind === "module" && repoPath ? el("span", { className: "pill pill-teal", text: inferLanguageFromPath(repoPath) }) : null,
+      sel.kind === "module" && (data.layer || data.zone) ? el("span", { className: "pill pill-blue", text: String(data.layer || data.zone) }) : null,
+      state.includeGenerated && sel.kind === "module" && isModuleGenerated(data)
+        ? el("span", { className: "pill pill-amber", text: "Asset/Gen" })
+        : null,
+    ];
+
     body.appendChild(el("div", { className: "insp-head-card" },
-      el("div", { className: "pill-list" },
-        el("span", { className: "pill pill-dark", text: sel.kind.toUpperCase() }),
-        data.is_async ? el("span", { className: "pill pill-teal", text: "ASYNC" }) : null,
-        state.includeGenerated && sel.kind === "module" && isModuleGenerated(data)
-          ? el("span", { className: "pill pill-amber", text: "Asset/Gen" })
-          : null
-      ),
+      el("div", { className: "pill-list" }, headBadges),
       el("h3", { className: "insp-name", text: data.qualified_name || sel.name || sel.id }),
       repoPath ? el("div", { className: "insp-meta", text: `${repoPath} · ${lineLabel}` }) : null,
+      data.signature ? el("pre", { className: "insp-sig-strip", text: String(data.signature) }) : null,
       actions
     ));
+
+    const churnState = getCommitChurnState(commit);
+    if (sel.kind === "context" && commit) {
+      const ctxMods = getVisibleModules(commit).filter((m) => normCtx(m.context) === normCtx(sel.id));
+      const popMods = ctxMods.filter((m) => m.is_populated);
+      const stubCount = ctxMods.length - popMods.length;
+      const totalFiles = Number(data.files !== undefined ? data.files : ctxMods.length);
+      const populatedFiles = Number(data.populated_files !== undefined ? data.populated_files : popMods.length);
+      const avgDoc = ctxMods.length
+        ? Math.round((ctxMods.reduce((acc, m) => acc + Number(m.docstring_coverage || 0), 0) / ctxMods.length) * 100)
+        : 0;
+      const testCount = data.test_count !== undefined
+        ? Number(data.test_count)
+        : ctxMods.reduce((acc, m) => acc + ((m.mapped_tests || []).length || 0), 0);
+
+      const ctxMetricPills = [
+        el("span", {
+          className: "pill pill-amber",
+          title: `${populatedFiles} files with extracted symbols out of ${totalFiles} total files (${Math.max(0, totalFiles - populatedFiles)} stub/empty files)`,
+          text: `${populatedFiles}/${totalFiles} files`,
+        }),
+        el("span", { className: "pill pill-slate", text: `LOC ${data.loc || 0}` }),
+        el("span", { className: "pill pill-blue", text: `CC sum ${data.complexity_sum || 0}` }),
+        churnState.available
+          ? el("span", { className: "pill pill-amber", title: "Distinct reachable commits touching this context", text: `Churn ${data.churn || 0}` })
+          : el("span", { className: "pill pill-slate", title: churnState.reason, text: "Churn N/A" }),
+        el("span", { className: "pill pill-green", text: `Tests ${testCount}` }),
+        el("span", { className: "pill pill-purple", text: `Doc ${avgDoc}%` }),
+      ];
+      body.appendChild(el("div", { className: "insp-section" },
+        el("h4", { className: "insp-section-title", text: "Overview & Metrics" }),
+        el("div", { className: "pill-list" }, ctxMetricPills)
+      ));
+
+      const ctxById = new Map((commit.contexts || []).map((c) => [c.id, c]));
+      const outgoing = [];
+      const incoming = [];
+      for (const e of (commit.edges && commit.edges.context_deps) || []) {
+        const s = e.source || e[0];
+        const t = e.target || e[1];
+        const w = e.weight ? ` (${e.weight})` : "";
+        if (s === sel.id && t !== sel.id) outgoing.push({ id: t, label: `${t}${w}` });
+        if (t === sel.id && s !== sel.id) incoming.push({ id: s, label: `${s}${w}` });
+      }
+      if (outgoing.length) {
+        body.appendChild(el("div", { className: "insp-section" },
+          el("h4", { className: "insp-section-title", text: `Depends On (Outgoing · ${outgoing.length})` }),
+          el("div", { className: "pill-list" }, outgoing.map((dep) => el("button", {
+            type: "button",
+            className: "pill pill-blue pill-btn",
+            text: dep.label,
+            onClick: () => {
+              const target = ctxById.get(dep.id);
+              selectEntity({ kind: "context", id: dep.id, name: (target && target.name) || dep.id, context: dep.id, data: target || {} });
+            },
+          })))
+        ));
+      }
+      if (incoming.length) {
+        body.appendChild(el("div", { className: "insp-section" },
+          el("h4", { className: "insp-section-title", text: `Used By (Incoming · ${incoming.length})` }),
+          el("div", { className: "pill-list" }, incoming.map((dep) => el("button", {
+            type: "button",
+            className: "pill pill-amber pill-btn",
+            text: dep.label,
+            onClick: () => {
+              const target = ctxById.get(dep.id);
+              selectEntity({ kind: "context", id: dep.id, name: (target && target.name) || dep.id, context: dep.id, data: target || {} });
+            },
+          })))
+        ));
+      }
+
+      const modRows = ctxMods.map((m) => {
+        const ccInfo = formatModuleCC(m);
+        return el("button", {
+          type: "button",
+          className: "insp-module-row",
+          onClick: () => selectEntity({
+            kind: "module",
+            id: m.id,
+            name: m.short_name || m.module_name || m.id,
+            module: m.id,
+            context: m.context,
+            data: m,
+          }),
+        },
+        el("span", { className: "insp-module-row-name", text: m.short_name || m.module_name || m.id }),
+        el("span", { className: "insp-module-row-meta" },
+          el("span", { className: "pill pill-slate", text: `${m.loc || 0} LOC` }),
+          el("span", { className: "pill pill-blue", text: ccInfo.available ? `CC ${ccInfo.maxValue}` : "CC N/A" }),
+          (m.mapped_tests || []).length ? el("span", { className: "pill pill-green", text: `${m.mapped_tests.length} tst` }) : null
+        ));
+      });
+      body.appendChild(el("div", { className: "insp-section" },
+        el("h4", { className: "insp-section-title", text: `Modules in Context (${ctxMods.length})` }),
+        el("div", { className: "insp-module-list" }, modRows),
+        stubCount > 0 ? el("div", { className: "insp-meta", text: `${stubCount} stub/empty files` }) : null
+      ));
+
+      if (Array.isArray(data.refs) && data.refs.length) {
+        body.appendChild(el("div", { className: "insp-section" },
+          el("h4", { className: "insp-section-title", text: `Linked ADRs & SPECs (${data.refs.length})` }),
+          el("div", { className: "pill-list" }, data.refs.map((r) => el("button", {
+            type: "button",
+            className: "pill pill-purple pill-btn",
+            text: normalizeDocId(r),
+            onClick: () => openDocumentReader(r),
+          })))
+        ));
+      }
+      return;
+    }
 
     const metricPills = [];
     if (data.loc !== undefined) metricPills.push(el("span", { className: "pill pill-slate", text: `LOC ${data.loc}` }));
@@ -3228,7 +3901,6 @@
       if (data.complexity !== undefined) metricPills.push(el("span", { className: "pill pill-blue", text: `CC ${data.complexity}` }));
       if (data.complexity_max !== undefined) metricPills.push(el("span", { className: "pill pill-blue", text: `Max CC ${data.complexity_max}` }));
     }
-    const churnState = getCommitChurnState(commit);
     if (data.churn !== undefined) {
       if (!churnState.available) {
         metricPills.push(el("span", {
@@ -3247,6 +3919,88 @@
     if (data.docstring_coverage !== undefined) metricPills.push(el("span", { className: "pill pill-purple", text: `Doc ${Math.round(data.docstring_coverage * 100)}%` }));
     if (Array.isArray(data.mapped_tests)) metricPills.push(el("span", { className: "pill pill-green", text: `Tests ${data.mapped_tests.length}` }));
     if (metricPills.length) body.appendChild(el("div", { className: "insp-section" }, el("h4", { className: "insp-section-title", text: "Metrics" }), el("div", { className: "pill-list" }, metricPills)));
+
+    if (sel.kind === "module" && commit) {
+      const modById = new Map((commit.modules || []).map((m) => [m.id, m]));
+      const modByName = new Map((commit.modules || []).map((m) => [m.module_name, m]));
+      const rawImports = Array.isArray(data.imports) ? data.imports : [];
+      const internalImports = [];
+      const externalImports = [];
+      for (const imp of rawImports) {
+        const target = modById.get(imp) || modByName.get(imp);
+        if (target) internalImports.push(target);
+        else externalImports.push(String(imp));
+      }
+      const importedBy = [];
+      for (const e of (commit.edges && commit.edges.module_deps) || []) {
+        const s = e.source || e[0];
+        const t = e.target || e[1];
+        if (t === sel.id && s !== sel.id) {
+          const srcMod = modById.get(s) || modByName.get(s);
+          if (srcMod) importedBy.push(srcMod);
+        }
+      }
+      if (internalImports.length) {
+        body.appendChild(el("div", { className: "insp-section" },
+          el("h4", { className: "insp-section-title", text: `Internal Imports (${internalImports.length})` }),
+          el("div", { className: "pill-list" }, internalImports.map((m) => el("button", {
+            type: "button",
+            className: "pill pill-blue pill-btn",
+            text: m.short_name || m.module_name || m.id,
+            onClick: () => selectEntity({ kind: "module", id: m.id, name: m.short_name || m.module_name || m.id, module: m.id, context: m.context, data: m }),
+          })))
+        ));
+      }
+      if (externalImports.length) {
+        body.appendChild(el("div", { className: "insp-section" },
+          el("h4", { className: "insp-section-title", text: `External Imports (${externalImports.length})` }),
+          el("div", { className: "pill-list" }, externalImports.slice(0, 24).map((imp) => el("span", { className: "pill pill-slate mono", text: imp })))
+        ));
+      }
+      if (importedBy.length) {
+        body.appendChild(el("div", { className: "insp-section" },
+          el("h4", { className: "insp-section-title", text: `Imported By (${importedBy.length})` }),
+          el("div", { className: "pill-list" }, importedBy.map((m) => el("button", {
+            type: "button",
+            className: "pill pill-amber pill-btn",
+            text: m.short_name || m.module_name || m.id,
+            onClick: () => selectEntity({ kind: "module", id: m.id, name: m.short_name || m.module_name || m.id, module: m.id, context: m.context, data: m }),
+          })))
+        ));
+      }
+      const clsList = Array.isArray(data.classes) ? data.classes : [];
+      const fnList = Array.isArray(data.functions) ? data.functions : [];
+      if (clsList.length || fnList.length) {
+        body.appendChild(el("div", { className: "insp-section" },
+          el("h4", { className: "insp-section-title", text: `Declared Symbols (${clsList.length} cls · ${fnList.length} fn)` }),
+          el("div", { className: "pill-list" }, [
+            ...clsList.map((cls) => el("button", {
+              type: "button",
+              className: "pill pill-purple pill-btn",
+              text: cls.name,
+              onClick: () => selectEntity({ kind: "class", id: cls.id, name: cls.name, module: data.id, context: data.context, data: cls }),
+            })),
+            ...fnList.map((fn) => el("button", {
+              type: "button",
+              className: "pill pill-teal pill-btn",
+              text: `${fn.name}()`,
+              onClick: () => selectEntity({ kind: "function", id: fn.id, name: fn.name, module: data.id, context: data.context, data: fn }),
+            })),
+          ])
+        ));
+      }
+      if (Array.isArray(data.refs) && data.refs.length) {
+        body.appendChild(el("div", { className: "insp-section" },
+          el("h4", { className: "insp-section-title", text: `Linked ADRs & SPECs (${data.refs.length})` }),
+          el("div", { className: "pill-list" }, data.refs.map((r) => el("button", {
+            type: "button",
+            className: "pill pill-purple pill-btn",
+            text: normalizeDocId(r),
+            onClick: () => openDocumentReader(r),
+          })))
+        ));
+      }
+    }
 
     if (data.doc_summary || data.doc) body.appendChild(el("div", { className: "insp-section" }, el("h4", { className: "insp-section-title", text: "Summary" }), el("div", { className: "kv-val", text: data.doc_summary || data.doc })));
     if (data.doc_args && Object.keys(data.doc_args).length) body.appendChild(buildKVSection("Args", data.doc_args));
@@ -3270,7 +4024,46 @@
       for (const cp of data.compositions) cMap[cp.field] = cp.target;
       body.appendChild(buildKVSection("Compositions", cMap));
     }
-    if (Array.isArray(data.calls) && data.calls.length) body.appendChild(el("div", { className: "insp-section" }, el("h4", { className: "insp-section-title", text: "Calls" }), el("div", { className: "pill-list" }, data.calls.slice(0, 24).map((cal) => el("button", { type: "button", className: "pill pill-blue pill-btn", text: cal, onClick: () => jumpBySymbolName(cal) })))));
+
+    if ((sel.kind === "class" || sel.kind === "method" || sel.kind === "function") && commit) {
+      const callers = collectCallersForSymbol(commit, sel);
+      if (callers.length) {
+        body.appendChild(el("div", { className: "insp-section" },
+          el("h4", { className: "insp-section-title", text: `Callers (${callers.length})` }),
+          el("div", { className: "pill-list" }, callers.slice(0, 24).map((caller) => el("button", {
+            type: "button",
+            className: "pill pill-amber pill-btn",
+            text: caller.name,
+            onClick: () => selectEntity(caller),
+          })))
+        ));
+      }
+      if (Array.isArray(data.calls) && data.calls.length) {
+        const grouped = classifySymbolCalls(commit, data.calls);
+        if (grouped.resolved.length) {
+          body.appendChild(el("div", { className: "insp-section" },
+            el("h4", { className: "insp-section-title", text: `Project Calls (Resolved · ${grouped.resolved.length})` }),
+            el("div", { className: "pill-list" }, grouped.resolved.slice(0, 24).map((item) => el("button", {
+              type: "button",
+              className: "pill pill-blue pill-btn",
+              text: item.name,
+              onClick: () => selectEntity(item.target),
+            })))
+          ));
+        }
+        if (grouped.external.length) {
+          body.appendChild(el("div", { className: "insp-section" },
+            el("details", { className: "insp-details" },
+              el("summary", { text: `External & Builtin Calls (${grouped.external.length})` }),
+              el("div", { className: "pill-list" }, grouped.external.slice(0, 32).map((ext) => el("span", { className: "pill pill-slate mono", text: ext })))
+            )
+          ));
+        }
+      }
+    } else if (Array.isArray(data.calls) && data.calls.length) {
+      body.appendChild(el("div", { className: "insp-section" }, el("h4", { className: "insp-section-title", text: "Calls" }), el("div", { className: "pill-list" }, data.calls.slice(0, 24).map((cal) => el("button", { type: "button", className: "pill pill-blue pill-btn", text: cal, onClick: () => jumpBySymbolName(cal) })))));
+    }
+
     if (Array.isArray(data.raises) && data.raises.length) body.appendChild(el("div", { className: "insp-section" }, el("h4", { className: "insp-section-title", text: "Raises" }), el("div", { className: "pill-list" }, data.raises.map((rz) => el("span", { className: "pill pill-rose mono", text: rz })))));
     if (Array.isArray(data.comments) && data.comments.length) body.appendChild(el("div", { className: "insp-section" }, el("h4", { className: "insp-section-title", text: "Inline Comments" }), el("ul", { className: "kv-list" }, data.comments.slice(0, 12).map((cm) => el("li", { className: "kv-val", text: cm })))));
     if (Array.isArray(data.mapped_tests) && data.mapped_tests.length) body.appendChild(el("div", { className: "insp-section" }, el("h4", { className: "insp-section-title", text: "Mapped Tests" }), el("div", { className: "pill-list" }, data.mapped_tests.map((t) => el("span", { className: "pill pill-green mono", text: `${t.path.split("/").pop()} (${t.count || 0})` })))));
@@ -3523,6 +4316,133 @@
     });
   }
 
+  // ── Unified Exports Popover Menu ────────────────────────────────────────────
+  function updateExportsContextSummary() {
+    const summaryEl = document.getElementById("exports-context-summary");
+    if (!summaryEl) return;
+    const c = getActiveCommit();
+    const repo = String(payload.repo_name || "ATL");
+    const sha = c ? (c.short_sha || String(c.sha || "").slice(0, 7)) : "n/a";
+    const dateStr = c ? (formatHumanDate(c.iso_date, c.file_ts) || "") : "";
+    const activeTabBtn = document.querySelector(`[role="tab"][data-panel="${state.activeTab}"]`);
+    const projLabel = activeTabBtn ? activeTabBtn.textContent.trim() : state.activeTab;
+    const scopePart = state.scope.module
+      ? state.scope.module.split(".").pop()
+      : (state.scope.context || "All");
+    summaryEl.textContent = `${repo} · ${state.activeBranch} · ${sha}${dateStr ? ` (${dateStr})` : ""} · ${projLabel} · Lens: ${state.lens} · Scope: ${scopePart}`;
+  }
+
+  function closeExportsPopover() {
+    const pop = document.getElementById("exports-popover");
+    const btn = document.getElementById("btn-exports-menu");
+    if (!pop) return;
+    if (typeof pop.hidePopover === "function" && "popover" in HTMLElement.prototype) {
+      try { if (pop.matches(":popover-open")) pop.hidePopover(); } catch (_err) { /* ignore */ }
+    }
+    pop.classList.remove("is-open");
+    if (btn) btn.setAttribute("aria-expanded", "false");
+  }
+
+  function positionExportsPopover(btn, pop) {
+    const r = btn.getBoundingClientRect();
+    const popWidth = Math.max(260, pop.offsetWidth || 260);
+    const popHeight = Math.max(160, pop.offsetHeight || 180);
+    const pad = 8;
+    let left = Math.round(r.left);
+    if (left + popWidth > window.innerWidth - pad) {
+      left = Math.round(r.right - popWidth);
+    }
+    left = clamp(left, pad, Math.max(pad, window.innerWidth - popWidth - pad));
+    let top = Math.round(r.bottom + 4);
+    if (top + popHeight > window.innerHeight - pad && r.top > popHeight + pad) {
+      top = Math.round(r.top - popHeight - 4);
+    }
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+    pop.style.right = "auto";
+  }
+
+  function initExportsMenu() {
+    const btn = document.getElementById("btn-exports-menu");
+    const pop = document.getElementById("exports-popover");
+    const svgBtn = document.getElementById("btn-export-svg");
+    const pngBtn = document.getElementById("btn-export-png");
+    const htmlBtn = document.getElementById("btn-export-offline-html");
+
+    if (svgBtn) {
+      svgBtn.addEventListener("click", () => {
+        closeExportsPopover();
+        exportCurrentSVG();
+      });
+    }
+    if (pngBtn) {
+      pngBtn.addEventListener("click", () => {
+        closeExportsPopover();
+        exportCurrentPNG();
+      });
+    }
+    if (htmlBtn) {
+      htmlBtn.hidden = !workspaceState.serverMode;
+      htmlBtn.addEventListener("click", () => {
+        closeExportsPopover();
+        void exportWorkspaceProjectHtml();
+      });
+    }
+    if (!btn || !pop) return;
+
+    const getVisibleMenuItems = () =>
+      Array.from(pop.querySelectorAll('[role="menuitem"]')).filter((item) => !item.hidden);
+
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (htmlBtn) htmlBtn.hidden = !workspaceState.serverMode;
+      const supportsPopover = "popover" in HTMLElement.prototype && typeof pop.showPopover === "function";
+      const isOpen = supportsPopover ? pop.matches(":popover-open") : pop.classList.contains("is-open");
+      if (isOpen) {
+        closeExportsPopover();
+        return;
+      }
+      updateExportsContextSummary();
+      positionExportsPopover(btn, pop);
+      if (supportsPopover) {
+        pop.showPopover();
+      } else {
+        pop.classList.add("is-open");
+      }
+      positionExportsPopover(btn, pop);
+      btn.setAttribute("aria-expanded", "true");
+    });
+
+    pop.addEventListener("keydown", (ev) => {
+      const items = getVisibleMenuItems();
+      if (!items.length) return;
+      const idx = items.indexOf(document.activeElement);
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        items[(idx + 1) % items.length].focus();
+      } else if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        items[(idx - 1 + items.length) % items.length].focus();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        closeExportsPopover();
+        btn.focus();
+      }
+    });
+
+    pop.addEventListener("toggle", () => {
+      if ("popover" in HTMLElement.prototype) {
+        btn.setAttribute("aria-expanded", String(pop.matches(":popover-open")));
+      }
+    });
+
+    document.addEventListener("click", (ev) => {
+      if (!pop.contains(ev.target) && ev.target !== btn && !btn.contains(ev.target)) {
+        closeExportsPopover();
+      }
+    });
+  }
+
   // ── Export SVG / PNG (2x) ───────────────────────────────────────────────────
   function getActiveSVG() {
     if (state.activeTab === "panel-treemap") return document.getElementById("treemap-svg");
@@ -3639,19 +4559,166 @@
     img.src = url;
   }
 
-  // ── Workspace Server Mode (Auto-enabled only when /api/projects responds) ───
+  // ── Workspace Server Mode & Staged Synthesis Progress ───────────────────────
   let loadingTimerId = null;
   let loadingStartedAt = 0;
 
-  function showLoadingOverlay(title, subtitle) {
+  const PROGRESS_STAGES = [
+    { key: "discover", label: "Discover" },
+    { key: "git_history", label: "Git History" },
+    { key: "extract_ast", label: "Parse AST" },
+    { key: "synthesize", label: "Synthesize" },
+    { key: "done", label: "Ready" },
+  ];
+
+  function renderLoadingStages(activeStageKey) {
+    const list = document.getElementById("atlas-loading-stages");
+    if (!list) return;
+    clear(list);
+    const normKey = activeStageKey === "build_edges" ? "synthesize" : String(activeStageKey || "discover");
+    const activeIdx = Math.max(0, PROGRESS_STAGES.findIndex((s) => s.key === normKey));
+    PROGRESS_STAGES.forEach((stage, idx) => {
+      const cls = idx < activeIdx
+        ? "loading-stage-item is-done"
+        : (idx === activeIdx ? "loading-stage-item is-active" : "loading-stage-item");
+      list.appendChild(el("li", { className: cls, text: stage.label }));
+    });
+  }
+
+  function applyProgressToUI(progress) {
+    if (!progress || typeof progress !== "object") return;
+    const stage = String(progress.stage || "discover");
+    const label = String(progress.label || stage);
+    const current = Number(progress.current || 0);
+    const total = Number(progress.total || 0);
+    const pct = clamp(Number(progress.percent || 0), 0, 100);
+    const counterText = total > 0 ? `${current} / ${total}` : label;
+    const elapsedText = typeof progress.elapsed_s === "number"
+      ? `${progress.elapsed_s.toFixed(1)}s`
+      : null;
+
+    renderLoadingStages(stage);
+    const overlayBar = document.getElementById("atlas-stage-progress");
+    if (overlayBar) overlayBar.value = pct;
+    const overlayCounter = document.getElementById("atlas-loading-counter");
+    if (overlayCounter) overlayCounter.textContent = counterText;
+    const overlayTitle = document.getElementById("atlas-loading-title");
+    if (overlayTitle && label) overlayTitle.textContent = label;
+    if (elapsedText) {
+      const overlayElapsed = document.getElementById("atlas-loading-elapsed");
+      if (overlayElapsed) overlayElapsed.textContent = elapsedText;
+    }
+
+    const bannerBar = document.getElementById("staged-banner-progress");
+    if (bannerBar) bannerBar.value = pct;
+    const bannerLabel = document.getElementById("staged-banner-label");
+    if (bannerLabel && label) bannerLabel.textContent = label;
+    const bannerCounter = document.getElementById("staged-banner-counter");
+    if (bannerCounter) bannerCounter.textContent = counterText;
+    if (elapsedText) {
+      const bannerElapsed = document.getElementById("staged-banner-elapsed");
+      if (bannerElapsed) bannerElapsed.textContent = elapsedText;
+    }
+  }
+
+  function stopProgressPolling() {
+    if (workspaceState.progressPollTimer !== null) {
+      window.clearInterval(workspaceState.progressPollTimer);
+      workspaceState.progressPollTimer = null;
+    }
+  }
+
+  function startProgressPolling(slug) {
+    stopProgressPolling();
+    const url = slug ? `/api/projects/${encodeURIComponent(slug)}/status` : "/api/progress";
+    const tick = async () => {
+      try {
+        const resp = await fetch(url, { headers: { Accept: "application/json" } });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        const prog = data && data.progress ? data.progress : data;
+        if (prog && typeof prog === "object" && (prog.stage || typeof prog.percent === "number")) {
+          applyProgressToUI(prog);
+        }
+      } catch (_err) {
+        // Ignore transient polling errors while build runs.
+      }
+    };
+    void tick();
+    workspaceState.progressPollTimer = window.setInterval(() => { void tick(); }, 600);
+  }
+
+  function showStagedBanner(label) {
+    const banner = document.getElementById("staged-progress-banner");
+    if (!banner) return;
+    const labelEl = document.getElementById("staged-banner-label");
+    const counterEl = document.getElementById("staged-banner-counter");
+    const barEl = document.getElementById("staged-banner-progress");
+    const elapsedEl = document.getElementById("staged-banner-elapsed");
+    if (labelEl && label) labelEl.textContent = String(label);
+    if (counterEl) counterEl.textContent = "Preparing...";
+    if (barEl) barEl.value = 0;
+    if (elapsedEl) elapsedEl.textContent = "0.0s";
+    banner.hidden = false;
+
+    if (loadingTimerId !== null) {
+      clearInterval(loadingTimerId);
+      loadingTimerId = null;
+    }
+    loadingStartedAt = Date.now();
+    loadingTimerId = setInterval(() => {
+      const target = document.getElementById("staged-banner-elapsed");
+      if (target) {
+        target.textContent = `${((Date.now() - loadingStartedAt) / 1000).toFixed(1)}s`;
+      }
+    }, 100);
+  }
+
+  function hideStagedBanner() {
+    const banner = document.getElementById("staged-progress-banner");
+    if (banner) banner.hidden = true;
+  }
+
+  async function cancelActiveAnalysis() {
+    const slug = workspaceState.activeBuildSlug || workspaceState.activeSlug;
+    stopProgressPolling();
+    if (slug) {
+      try {
+        await fetch(`/api/projects/${encodeURIComponent(slug)}/cancel`, {
+          method: "POST",
+          headers: { Accept: "application/json" },
+        });
+      } catch (_err) {
+        // Best-effort server-side cooperative cancel.
+      }
+    }
+    if (workspaceState.activeAbortController) {
+      try { workspaceState.activeAbortController.abort(); } catch (_err) { /* ignore */ }
+      workspaceState.activeAbortController = null;
+    }
+    hideLoadingOverlay();
+    hideStagedBanner();
+    setProjectControlsBusy(false);
+    setProjectStatus("Analysis cancelled", "ok");
+    announce("Analysis cancelled");
+  }
+
+  function showLoadingOverlay(title, subtitle, showCancel) {
     const overlay = document.getElementById("atlas-loading-overlay");
     if (!overlay) return;
     const titleEl = document.getElementById("atlas-loading-title");
     const subtitleEl = document.getElementById("atlas-loading-subtitle");
     const elapsedEl = document.getElementById("atlas-loading-elapsed");
+    const counterEl = document.getElementById("atlas-loading-counter");
+    const barEl = document.getElementById("atlas-stage-progress");
+    const cancelBtn = document.getElementById("btn-cancel-loading");
     if (titleEl && title) titleEl.textContent = String(title);
     if (subtitleEl && subtitle) subtitleEl.textContent = String(subtitle);
     if (elapsedEl) elapsedEl.textContent = "0.0s";
+    if (counterEl) counterEl.textContent = "Preparing...";
+    if (barEl) barEl.value = 0;
+    if (cancelBtn) cancelBtn.hidden = !showCancel;
+    renderLoadingStages("discover");
     overlay.hidden = false;
 
     if (loadingTimerId !== null) {
@@ -3674,6 +4741,8 @@
     }
     const overlay = document.getElementById("atlas-loading-overlay");
     if (overlay) overlay.hidden = true;
+    const cancelBtn = document.getElementById("btn-cancel-loading");
+    if (cancelBtn) cancelBtn.hidden = true;
   }
 
   function setProjectStatus(text, kind) {
@@ -4012,12 +5081,22 @@
       ? String(matchedProj.repo_name)
       : targetPath.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || targetPath;
     const isRemote = /^(?:https?|ssh):\/\//i.test(targetPath) || /^[^\s@]+@[^\s:]+:/.test(targetPath);
+    const buildSlug = matchedProj && matchedProj.slug ? String(matchedProj.slug) : workspaceState.activeSlug;
+    let controller = null;
 
     if (!silent) {
       clearProjectPollTimer();
+      stopProgressPolling();
       setProjectControlsBusy(true);
+      controller = typeof AbortController === "function" ? new AbortController() : null;
+      workspaceState.activeAbortController = controller;
+      workspaceState.activeBuildSlug = buildSlug;
       if (isCachedFastPath) {
         setProjectStatus("Loading cached...", "loading");
+      } else if (forceRebuild && commits.length > 0) {
+        setProjectStatus("Rebuilding...", "loading");
+        showStagedBanner(`Rebuilding ${displayLabel}...`);
+        startProgressPolling(buildSlug);
       } else {
         setProjectStatus(forceRebuild ? "Rebuilding..." : (isRemote ? "Cloning..." : "Loading..."), "loading");
         showLoadingOverlay(
@@ -4026,14 +5105,16 @@
             : (isRemote ? `Cloning & analyzing ${displayLabel}...` : `Analyzing ${displayLabel}...`),
           isRemote
             ? "Checking remote refs via ls-remote, using a self-cleaning ephemeral bare clone (or GitHub API fallback), and building the 5-axis Atlas."
-            : "Walking Git branches, parsing AST snapshots, and computing 5-axis metrics. First load caches automatically."
+            : "Walking Git branches, parsing AST snapshots, and computing 5-axis metrics. First load caches automatically.",
+          true
         );
+        startProgressPolling(buildSlug);
       }
       announce(forceRebuild ? `Rebuilding ${targetPath}` : `Loading ${targetPath}`);
     }
 
     try {
-      const resp = await fetch("/api/projects/load", {
+      const fetchOpts = {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -4044,12 +5125,21 @@
           force_rebuild: Boolean(forceRebuild),
           background_refresh: backgroundRefresh,
         }),
-      });
+      };
+      if (controller) fetchOpts.signal = controller.signal;
+      const resp = await fetch("/api/projects/load", fetchOpts);
       let body = null;
       try {
         body = await resp.json();
       } catch (_parseErr) {
         body = null;
+      }
+      if (resp.status === 409 && body && body.cancelled) {
+        if (!silent) {
+          setProjectStatus("Analysis cancelled", "ok");
+          announce("Analysis cancelled");
+        }
+        return false;
       }
       if (!resp.ok || !body) {
         const errMsg = (body && body.error) ? String(body.error) : `Load failed (HTTP ${resp.status})`;
@@ -4100,6 +5190,13 @@
       if (!silent) announce(`Loaded project ${label}`);
       return true;
     } catch (err) {
+      if (err && err.name === "AbortError") {
+        if (!silent) {
+          setProjectStatus("Analysis cancelled", "ok");
+          announce("Analysis cancelled");
+        }
+        return false;
+      }
       const msg = err && err.message ? String(err.message) : "Network error loading repository";
       if (!silent) {
         setProjectStatus(msg, "error");
@@ -4108,7 +5205,13 @@
       return false;
     } finally {
       if (!silent) {
+        stopProgressPolling();
+        if (workspaceState.activeAbortController === controller) {
+          workspaceState.activeAbortController = null;
+        }
+        workspaceState.activeBuildSlug = "";
         hideLoadingOverlay();
+        hideStagedBanner();
         setProjectControlsBusy(false);
       }
     }
@@ -4172,7 +5275,6 @@
     const repSearch = document.getElementById("project-card-search");
     const addBtn = document.getElementById("btn-add-repo");
     const rebuildBtn = document.getElementById("btn-rebuild-project");
-    const exportBtn = document.getElementById("btn-export-offline-html");
     const dialog = document.getElementById("repo-path-dialog");
     const form = document.getElementById("repo-path-form");
     const input = document.getElementById("repo-path-input");
@@ -4260,11 +5362,6 @@
         if (workspaceState.activeRepoPath) void loadWorkspaceProject(workspaceState.activeRepoPath, true);
       });
     }
-    if (exportBtn) {
-      exportBtn.addEventListener("click", () => {
-        void exportWorkspaceProjectHtml();
-      });
-    }
     if (addBtn && dialog && input && errNode) {
       addBtn.addEventListener("click", () => {
         errNode.textContent = "";
@@ -4345,6 +5442,8 @@
 
     const controls = document.getElementById("project-controls");
     if (controls) controls.hidden = false;
+    const htmlExportBtn = document.getElementById("btn-export-offline-html");
+    if (htmlExportBtn) htmlExportBtn.hidden = false;
     bindWorkspaceControls();
 
     const matchingInitial = workspaceState.projects.find(

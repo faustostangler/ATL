@@ -355,3 +355,380 @@ def test_wave15c_css_context_notice_toggle_and_lineage_summary_styles() -> None:
     assert ".insp-context-notice" in css
     assert ".include-generated-wrap" in css
     assert ".lineage-scope-summary" in css
+
+
+def test_wave16a_template_identity_exports_timeline_and_progress_hooks() -> None:
+    """Confirm Wave 16a HTML hooks for identity strip, unified exports, timeline, and progress."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    required_ids = (
+        'id="identity-strip"',
+        'id="identity-self-badge"',
+        'id="identity-languages-pill"',
+        'id="btn-exports-menu"',
+        'id="exports-popover"',
+        'id="exports-context-summary"',
+        'id="btn-toggle-timeline"',
+        'id="timeline-strip"',
+        'id="timeline-markers"',
+        'id="atlas-loading-stages"',
+        'id="atlas-stage-progress"',
+        'id="atlas-loading-counter"',
+        'id="btn-cancel-loading"',
+        'id="staged-progress-banner"',
+        'id="staged-banner-label"',
+        'id="staged-banner-counter"',
+        'id="staged-banner-progress"',
+        'id="staged-banner-elapsed"',
+        'id="btn-cancel-banner"',
+    )
+    for token in required_ids:
+        assert token in html, f"Missing required Wave 16a template hook: {token}"
+
+    assert 'popover="auto"' in html
+    assert 'aria-controls="exports-popover"' in html
+    assert 'aria-controls="timeline-strip"' in html
+    assert "Code Atlas" in html
+
+
+def test_wave16a_js_identity_markers_exports_and_staged_progress_contract() -> None:
+    """Verify Wave 16a JS helpers, API contracts, safe DOM rules, and zero innerHTML."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "function detectPayloadLanguages(",
+        "function isSelfViewPayload(",
+        "function renderTimelineMarkers(",
+        "function startProgressPolling(",
+        "function cancelActiveAnalysis(",
+        "atl (root pkg)",
+        "Viewing: ",
+        "Self-view",
+        "/cancel",
+        "/api/progress",
+        "Analysis cancelled",
+        "activeAbortController",
+        "progressPollTimer",
+        "activeBuildSlug",
+        "showPopover",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 16a JS token: {token}"
+
+    assert "innerHTML" not in js
+
+
+def test_wave16a_js_pure_identity_helpers_execute_cleanly() -> None:
+    """Execute pure `detectPayloadLanguages` and `isSelfViewPayload` checks via Node.js."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    lang_match = re.search(
+        r"function detectPayloadLanguages\(rawPayload\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    self_match = re.search(
+        r"function isSelfViewPayload\(rawPayload\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert lang_match is not None, "detectPayloadLanguages not found in atlas.js"
+    assert self_match is not None, "isSelfViewPayload not found in atlas.js"
+
+    script = (
+        lang_match.group(0)
+        + "\n"
+        + self_match.group(0)
+        + """
+const assert = require("assert");
+assert.deepStrictEqual(
+  detectPayloadLanguages({ languages: ["Python", "TypeScript"] }),
+  ["Python", "TypeScript"]
+);
+assert.deepStrictEqual(
+  detectPayloadLanguages({
+    commits: [{
+      modules: [
+        { repo_path: "src/a.py" },
+        { repo_path: "src/b.py" },
+        { repo_path: "src/c.py" },
+        { repo_path: "web/app.ts" },
+        { repo_path: "web/ui.tsx" },
+        { repo_path: "web/view.js" },
+      ]
+    }]
+  }),
+  ["Python", "TypeScript", "JavaScript"]
+);
+assert.strictEqual(isSelfViewPayload({ root_pkg: "atl", repo_name: "other" }), true);
+assert.strictEqual(isSelfViewPayload({ root_pkg: "foo", repo_name: "ATL" }), true);
+assert.strictEqual(isSelfViewPayload({ root_pkg: "demo", repo_name: "demo" }), false);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave16a_css_identity_exports_timeline_and_progress_styles() -> None:
+    """Verify Wave 16a CSS rules for identity strip, exports popover, timeline, and banner."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".identity-strip",
+        ".identity-tool-badge",
+        ".exports-popover",
+        ".timeline-strip",
+        ".timeline-markers",
+        ".timeline-marker-btn",
+        ".loading-stages",
+        ".stage-progress-bar",
+        ".staged-progress-banner",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 16a CSS selector: {sel}"
+
+
+def test_wave16b_template_resizer_legend_stubs_and_glossary_hooks() -> None:
+    """Confirm Wave 16b HTML hooks for resizer, universal legend, stub count, and glossary."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    required_tokens = (
+        'id="inspector-resizer"',
+        'role="separator"',
+        'aria-orientation="vertical"',
+        'id="universal-legend-bar"',
+        'id="btn-open-glossary"',
+        'id="glossary-dialog"',
+        'id="glossary-dialog-title"',
+        'class="glossary-list"',
+        'id="show-stubs-label"',
+    )
+    for token in required_tokens:
+        assert token in html, f"Missing required Wave 16b template hook: {token}"
+
+    glossary_terms = (
+        "Projection",
+        "Lens",
+        "Scope",
+        "Z-Level",
+        "Populated / Total Files",
+        "Stub",
+        "Churn",
+        "Cyclomatic Complexity",
+        "Blast Radius",
+        "Self-view",
+        "Snapshot Symbols vs Lineage Entries",
+    )
+    for term in glossary_terms:
+        assert term in html, f"Missing glossary term in template: {term}"
+
+    # Resizer must appear immediately before the inspector aside.
+    resizer_idx = html.index('id="inspector-resizer"')
+    inspector_idx = html.index('<aside class="inspector" id="inspector"')
+    assert resizer_idx < inspector_idx
+
+
+def test_wave16b_js_inspector_legend_glossary_and_safe_helpers() -> None:
+    """Verify Wave 16b JS helpers, safe DOM invariants, and zero innerHTML."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "function buildSafeEditorHref(",
+        "function copyTextToClipboard(",
+        "function collectCallersForSymbol(",
+        "function classifySymbolCalls(",
+        "function renderUniversalLegend(",
+        "function initInspectorResizer(",
+        "function initGlossaryDialog(",
+        "atl.inspectorWidth",
+        "SAFE_EDITOR_URI_TEMPLATES",
+        "vscode://file/{path}:{line}",
+        "cursor://file/{path}:{line}",
+        "zed://file/{path}:{line}",
+        "idea://open?file={path}&line={line}",
+        "pycharm://open?file={path}&line={line}",
+        "subl://open?url=file://{path}&line={line}",
+        "Depends On (Outgoing",
+        "Used By (Incoming",
+        "Internal Imports",
+        "External Imports",
+        "Imported By",
+        "Declared Symbols",
+        "External & Builtin Calls",
+        "Callers (",
+        "visible nodes",
+        "Hotspot scale unavailable (no churn data)",
+        "Show Stubs (",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 16b JS token: {token}"
+
+    assert "innerHTML" not in js
+
+
+def test_wave16b_js_build_safe_editor_href_validation() -> None:
+    """Execute `buildSafeEditorHref` and `isSafeRepoRelativePath` via Node.js."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    path_fn = re.search(
+        r"function isSafeRepoRelativePath\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    templates_decl = re.search(
+        r"const SAFE_EDITOR_URI_TEMPLATES = \[.*?\];",
+        js,
+        re.DOTALL,
+    )
+    href_fn = re.search(
+        r"function buildSafeEditorHref\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert path_fn is not None, "isSafeRepoRelativePath not found in atlas.js"
+    assert templates_decl is not None, "SAFE_EDITOR_URI_TEMPLATES not found in atlas.js"
+    assert href_fn is not None, "buildSafeEditorHref not found in atlas.js"
+
+    script = (
+        path_fn.group(0)
+        + "\n"
+        + templates_decl.group(0)
+        + "\n"
+        + href_fn.group(0)
+        + """
+const assert = require("assert");
+assert.strictEqual(
+  buildSafeEditorHref("/home/user/repo", "src/atl/app.py", 42),
+  "vscode://file//home/user/repo/src/atl/app.py:42"
+);
+assert.strictEqual(
+  buildSafeEditorHref("/home/user/repo", "src/atl/app.py", 7, "cursor://file/{path}:{line}"),
+  "cursor://file//home/user/repo/src/atl/app.py:7"
+);
+assert.strictEqual(
+  buildSafeEditorHref("/home/user/repo", "src/atl/app.py", 12, "idea://open?file={path}&line={line}"),
+  "idea://open?file=/home/user/repo/src/atl/app.py&line=12"
+);
+assert.strictEqual(buildSafeEditorHref("/home/user/repo", "../etc/passwd", 1), "");
+assert.strictEqual(buildSafeEditorHref("/home/user/repo", "/abs/path.py", 1), "");
+assert.strictEqual(buildSafeEditorHref("/home/user/repo", "src/bad\\0.py", 1), "");
+assert.strictEqual(buildSafeEditorHref("/home/user/repo", "src/bad\\n.py", 1), "");
+assert.strictEqual(buildSafeEditorHref("/home/user/repo", "src/ok.py", 0), "");
+assert.strictEqual(buildSafeEditorHref("/home/user/repo", "src/ok.py", -5), "");
+assert.strictEqual(
+  buildSafeEditorHref("/home/user/repo", "src/ok.py", 1, "javascript:alert(1)"),
+  ""
+);
+assert.strictEqual(buildSafeEditorHref("", "src/ok.py", 1), "");
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave16b_css_resizer_legend_inspector_and_glossary_styles() -> None:
+    """Verify Wave 16b CSS rules for resizer, legend bar, dense inspector, and glossary."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".inspector-resizer",
+        ".universal-legend-bar",
+        ".legend-question",
+        ".legend-swatches",
+        ".legend-swatch-dashed",
+        ".insp-sig-strip",
+        ".insp-details",
+        ".insp-module-list",
+        ".insp-module-row",
+        ".glossary-dialog",
+        ".glossary-list",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 16b CSS selector: {sel}"
+
+    inspector_match = re.search(r"\.inspector\s*\{[^}]*\}", css)
+    assert inspector_match is not None
+    inspector_block = inspector_match.group(0)
+    assert "min-width: 280px;" in inspector_block
+    assert "max-width: 56vw;" in inspector_block
+
+
+def test_exports_popover_clamps_left_inside_viewport() -> None:
+    """Verify `positionExportsPopover` never clips left of viewport padding."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    clamp_fn = re.search(
+        r"function clamp\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    pos_fn = re.search(
+        r"function positionExportsPopover\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert clamp_fn is not None, "clamp not found in atlas.js"
+    assert pos_fn is not None, "positionExportsPopover not found in atlas.js"
+
+    script = (
+        clamp_fn.group(0)
+        + "\n"
+        + pos_fn.group(0)
+        + """
+const assert = require("assert");
+global.window = { innerWidth: 1024, innerHeight: 768 };
+
+function runCase(rect, popWidth, popHeight) {
+  const pop = { offsetWidth: popWidth, offsetHeight: popHeight, style: {} };
+  const btn = { getBoundingClientRect: () => rect };
+  positionExportsPopover(btn, pop);
+  return {
+    left: parseInt(pop.style.left, 10),
+    top: parseInt(pop.style.top, 10),
+    right: pop.style.right,
+  };
+}
+
+// Button near left edge (would previously produce left = -184px).
+const nearLeft = runCase({ left: 4, right: 76, top: 8, bottom: 34 }, 260, 180);
+assert.strictEqual(nearLeft.left, 8);
+assert.strictEqual(nearLeft.top, 38);
+assert.strictEqual(nearLeft.right, "auto");
+
+// Button near right edge clamps right side inside 8px viewport padding.
+const nearRight = runCase({ left: 950, right: 1020, top: 8, bottom: 34 }, 260, 180);
+assert.strictEqual(nearRight.left, 1024 - 260 - 8);
+assert.strictEqual(nearRight.right, "auto");
+
+// Button near bottom edge flips popover above button.
+const nearBottom = runCase({ left: 400, right: 480, top: 720, bottom: 750 }, 260, 180);
+assert.strictEqual(nearBottom.left, 400);
+assert.strictEqual(nearBottom.top, 720 - 180 - 4);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout

@@ -127,6 +127,14 @@ class WorkspaceServicePort(Protocol):
         """Return background refresh status metadata for a validated project slug."""
         ...
 
+    def get_active_progress(self) -> dict[str, Any]:
+        """Return live staged progress for the currently running synthesis, if any."""
+        ...
+
+    def cancel_project_refresh(self, slug: str) -> dict[str, Any]:
+        """Signal cancellation for an in-flight synthesis or refresh for `slug`."""
+        ...
+
     def export_project(self, slug: str) -> dict[str, Any]:
         """Export self-contained offline `atlas.html` for a cached project slug."""
         ...
