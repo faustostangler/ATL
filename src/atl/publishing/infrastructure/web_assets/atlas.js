@@ -404,8 +404,15 @@
 
     // Axis F (Focus, Blast Radius & Document Reader)
     selected: null,
+    selectedIds: [],
+    selectedEdge: null,
     blastRadius: false,
+    blastMode: "all", // "all" | "direct" | "upstream" | "downstream"
     blastScope: null, // { entityId: string, zoomLevel: number }
+    z1DepFilter: "all", // "all" | "internal" | "cross" | "cycles"
+    collapsedZ1Contexts: new Set(),
+    expandedDenseGroups: new Set(),
+    showCyclesInInspector: false,
     inspectorOpen: true,
     activeDocId: null,
     docReturnState: null,
@@ -965,8 +972,15 @@
     lastGraphViewportKey = null;
     state.treemapScope = { context: null, module: null };
     state.blastRadius = false;
+    state.blastMode = "all";
     state.blastScope = null;
     state.selected = null;
+    state.selectedIds = [];
+    state.selectedEdge = null;
+    state.z1DepFilter = "all";
+    state.collapsedZ1Contexts = new Set();
+    state.expandedDenseGroups = new Set();
+    state.showCyclesInInspector = false;
     state.diffCache = null;
 
     if (state.mode === "diff") {
@@ -1035,8 +1049,15 @@
     state.lens = "architecture";
     state.adrRef = "";
     state.selected = null;
+    state.selectedIds = [];
+    state.selectedEdge = null;
     state.blastRadius = false;
+    state.blastMode = "all";
     state.blastScope = null;
+    state.z1DepFilter = "all";
+    state.collapsedZ1Contexts = new Set();
+    state.expandedDenseGroups = new Set();
+    state.showCyclesInInspector = false;
     state.activeDocId = null;
     state.docReturnState = null;
     state.diffDrawerOpen = true;
@@ -1298,23 +1319,95 @@
     document.getElementById("btn-toggle-inspector").addEventListener("click", () => toggleInspector());
     document.getElementById("btn-close-inspector").addEventListener("click", () => toggleInspector(false));
 
-    const toggleTimelineBtn = document.getElementById("btn-toggle-timeline");
-    const timelineStrip = document.getElementById("timeline-strip");
-    if (toggleTimelineBtn && timelineStrip) {
-      toggleTimelineBtn.addEventListener("click", () => {
-        const nextHidden = !timelineStrip.hidden;
-        timelineStrip.hidden = nextHidden;
-        toggleTimelineBtn.setAttribute("aria-expanded", String(!nextHidden));
-        if (state.activeTab === "panel-graph" && cyInstance && !cyInstance.destroyed()) {
-          setTimeout(() => {
-            if (cyInstance && !cyInstance.destroyed()) {
-              isProgrammaticViewport = true;
-              cyInstance.resize();
-              cyInstance.fit(undefined, 32);
-              isProgrammaticViewport = false;
-            }
-          }, 50);
+    const scopeCtxSel = document.getElementById("scope-context-select");
+    const scopeModSel = document.getElementById("scope-module-select");
+    const scopeClsSel = document.getElementById("scope-class-select");
+    if (scopeCtxSel) {
+      scopeCtxSel.addEventListener("change", () => {
+        const nextCtx = scopeCtxSel.value || null;
+        state.scope = { context: nextCtx, module: null, cls: null };
+        if (nextCtx && state.zoomLevel === 0) {
+          setSemanticZoom(1);
+        } else {
+          renderBlueprintGraph();
+          renderInspector();
         }
+      });
+    }
+    if (scopeModSel) {
+      scopeModSel.addEventListener("change", () => {
+        const nextMod = scopeModSel.value || null;
+        state.scope.module = nextMod;
+        state.scope.cls = null;
+        if (nextMod && state.zoomLevel < 2) {
+          setSemanticZoom(2);
+        } else {
+          renderBlueprintGraph();
+          renderInspector();
+        }
+      });
+    }
+    if (scopeClsSel) {
+      scopeClsSel.addEventListener("change", () => {
+        state.scope.cls = scopeClsSel.value || null;
+        renderBlueprintGraph();
+        renderInspector();
+      });
+    }
+
+    const z1DepSel = document.getElementById("z1-dep-filter");
+    if (z1DepSel) {
+      z1DepSel.addEventListener("change", () => {
+        state.z1DepFilter = z1DepSel.value || "all";
+        renderBlueprintGraph();
+      });
+    }
+    const z1CollapseBtn = document.getElementById("btn-z1-collapse-all");
+    if (z1CollapseBtn) {
+      z1CollapseBtn.addEventListener("click", () => {
+        const c = getActiveCommit();
+        if (!c) return;
+        for (const ctx of getEffectiveContexts(c)) {
+          state.collapsedZ1Contexts.add(normCtx(ctx.id));
+        }
+        renderBlueprintGraph();
+      });
+    }
+    const z1ExpandBtn = document.getElementById("btn-z1-expand-all");
+    if (z1ExpandBtn) {
+      z1ExpandBtn.addEventListener("click", () => {
+        state.collapsedZ1Contexts.clear();
+        renderBlueprintGraph();
+      });
+    }
+    const cyclePill = document.getElementById("cycle-status-pill");
+    if (cyclePill) {
+      cyclePill.addEventListener("click", () => {
+        state.selectedEdge = null;
+        state.activeDocId = null;
+        state.showCyclesInInspector = true;
+        if (!state.inspectorOpen) toggleInspector(true);
+        renderInspector();
+      });
+    }
+    const minimapEl = document.getElementById("graph-minimap");
+    if (minimapEl) {
+      minimapEl.addEventListener("click", (ev) => {
+        if (!cyInstance || cyInstance.destroyed()) return;
+        const boundsData = minimapEl._mapBounds;
+        if (!boundsData) return;
+        const rect = minimapEl.getBoundingClientRect();
+        const clickX = clamp(ev.clientX - rect.left, 0, rect.width);
+        const clickY = clamp(ev.clientY - rect.top, 0, rect.height);
+        const modelX = boundsData.x1 + (clickX / rect.width) * boundsData.w;
+        const modelY = boundsData.y1 + (clickY / rect.height) * boundsData.h;
+        const z = cyInstance.zoom();
+        cyInstance.animate({
+          pan: {
+            x: cyInstance.width() / 2 - modelX * z,
+            y: cyInstance.height() / 2 - modelY * z,
+          },
+        }, { duration: 160 });
       });
     }
 
@@ -2248,7 +2341,7 @@
     document.getElementById("btn-prev-commit").disabled = state.branchPos <= 0;
     document.getElementById("btn-next-commit").disabled = state.branchPos >= Math.max(0, indices.length - 1);
     if (!c) {
-      document.getElementById("commit-index-badge").textContent = "0 / 0";
+      document.getElementById("commit-index-badge").textContent = "Commit 0 of 0";
       document.getElementById("commit-ts").textContent = "";
       document.getElementById("commit-sha").textContent = "";
       document.getElementById("commit-subject").textContent = "No commits loaded.";
@@ -2256,7 +2349,7 @@
       document.getElementById("commit-delta").textContent = "";
       return;
     }
-    document.getElementById("commit-index-badge").textContent = `${state.branchPos + 1} / ${indices.length}`;
+    document.getElementById("commit-index-badge").textContent = `Commit ${state.branchPos + 1} of ${indices.length}`;
     const waveBadge = document.getElementById("commit-wave-badge");
     if (waveBadge) {
       const waveTag = detectCommitWave(c);
@@ -2289,7 +2382,7 @@
     const m = c.metrics || {};
     const deltaEl = document.getElementById("commit-delta");
     deltaEl.textContent =
-      `+${m.added || 0}/~${m.modified || 0}/-${m.removed || 0} · ${m.total_symbols || 0} snapshot sym · ${m.total_tests || 0} tests`;
+      `Symbols vs parent[0]: +${m.added || 0} added · ~${m.modified || 0} modified · -${m.removed || 0} removed | Snapshot: ${m.total_symbols || 0} symbols · ${m.total_tests || 0} tests`;
     deltaEl.title =
       "Changes relative to commit parent[0] · Active classes, methods, functions, and type aliases in this commit snapshot";
     if (state.mode === "diff") {
@@ -2305,11 +2398,22 @@
     }
   }
 
-  function selectEntity(entity) {
+  function selectEntity(entity, options) {
+    const opts = options && typeof options === "object" ? options : {};
     state.activeDocId = null;
     state.docReturnState = null;
-    clearBlastRadiusIfOutOfScope(entity.id);
-    state.selected = entity;
+    state.selectedEdge = null;
+    state.showCyclesInInspector = false;
+    if (!opts.preserveMulti) {
+      clearBlastRadiusIfOutOfScope(entity.id);
+      state.selected = entity;
+      state.selectedIds = [entity.id];
+      if (opts.activateBlast) {
+        state.blastRadius = true;
+        state.blastScope = { entityId: entity.id, zoomLevel: state.zoomLevel };
+      }
+    }
+    renderScopeControls();
     if (!state.inspectorOpen) toggleInspector(true);
     renderInspector();
     if (state.activeTab === "panel-graph") applyBlastRadiusToCy();
@@ -2317,32 +2421,254 @@
     announce(`Selected ${entity.kind} ${entity.name}`);
   }
 
+  function getCycleEdgeKeySet(commit, zoomLevel) {
+    const edgeSet = new Set();
+    const nodeSet = new Set();
+    const cyclesRoot = (commit && commit.edges && commit.edges.cycles) || {};
+    const list = zoomLevel === 0
+      ? (Array.isArray(cyclesRoot.contexts) ? cyclesRoot.contexts : [])
+      : (zoomLevel === 1 ? (Array.isArray(cyclesRoot.modules) ? cyclesRoot.modules : []) : []);
+    for (const cyc of list) {
+      if (!Array.isArray(cyc) || cyc.length < 2) continue;
+      for (let i = 0; i < cyc.length; i++) {
+        nodeSet.add(cyc[i]);
+        if (i + 1 < cyc.length) {
+          edgeSet.add(`${cyc[i]}->${cyc[i + 1]}`);
+        }
+      }
+    }
+    return { edgeSet, nodeSet, cycles: list };
+  }
+
+  function renderCycleStatusPill(commit) {
+    const pill = document.getElementById("cycle-status-pill");
+    if (!pill) return;
+    const zInfo = getCycleEdgeKeySet(commit, state.zoomLevel);
+    if (!zInfo.cycles.length) {
+      pill.hidden = true;
+      pill.textContent = "";
+      return;
+    }
+    const label = zInfo.cycles.length === 1 ? "1 cycle detected" : `${zInfo.cycles.length} cycles detected`;
+    pill.textContent = `⚠ ${label}`;
+    pill.hidden = false;
+  }
+
+  function computeUnionBlastRadius(commit, selectedIds, zoomLevel) {
+    const selectedSet = new Set(Array.isArray(selectedIds) ? selectedIds : []);
+    const edgesObj = (commit && commit.edges) || {};
+    const rawEdges = zoomLevel === 0
+      ? (edgesObj.context_deps || [])
+      : zoomLevel === 1
+        ? (edgesObj.module_deps || [])
+        : zoomLevel === 2
+          ? (edgesObj.class_relations || [])
+          : [...(edgesObj.call_edges || []), ...(edgesObj.raise_edges || [])];
+
+    const outgoing = new Map();
+    const incoming = new Map();
+    const addAdj = (map, from, to) => {
+      let arr = map.get(from);
+      if (!arr) { arr = []; map.set(from, arr); }
+      if (!arr.includes(to)) arr.push(to);
+    };
+    for (const e of rawEdges) {
+      const s = e.source || e[0];
+      const t = e.target || e[1];
+      if (!s || !t || s === t) continue;
+      addAdj(outgoing, s, t);
+      addAdj(incoming, t, s);
+    }
+
+    const bfs = (startId, adj) => {
+      const visited = new Map();
+      const queue = [{ id: startId, dist: 0, path: [startId] }];
+      visited.set(startId, { dist: 0, path: [startId] });
+      while (queue.length > 0) {
+        const cur = queue.shift();
+        const neighbors = adj.get(cur.id) || [];
+        for (const nxt of neighbors) {
+          if (visited.has(nxt)) continue;
+          const nextPath = cur.path.concat(nxt);
+          visited.set(nxt, { dist: cur.dist + 1, path: nextPath });
+          queue.push({ id: nxt, dist: cur.dist + 1, path: nextPath });
+        }
+      }
+      visited.delete(startId);
+      return visited;
+    };
+
+    const upstreamMap = new Map();
+    const downstreamMap = new Map();
+    const internalSelectedCycles = [];
+    const seenCycleKeys = new Set();
+
+    for (const sid of selectedSet) {
+      const up = bfs(sid, incoming);
+      for (const [nid, info] of up.entries()) {
+        if (selectedSet.has(nid)) continue;
+        const existing = upstreamMap.get(nid);
+        if (!existing) {
+          upstreamMap.set(nid, { minDist: info.dist, paths: [info.path], hitBy: new Set([sid]) });
+        } else {
+          if (info.dist < existing.minDist) existing.minDist = info.dist;
+          existing.paths.push(info.path);
+          existing.hitBy.add(sid);
+        }
+      }
+
+      const down = bfs(sid, outgoing);
+      for (const [nid, info] of down.entries()) {
+        if (selectedSet.has(nid)) {
+          const rev = bfs(nid, outgoing);
+          if (rev.has(sid)) {
+            const ckey = [sid, nid].sort().join("<->");
+            if (!seenCycleKeys.has(ckey)) {
+              seenCycleKeys.add(ckey);
+              internalSelectedCycles.push(info.path.concat(rev.get(sid).path.slice(1)));
+            }
+          }
+          continue;
+        }
+        const existing = downstreamMap.get(nid);
+        if (!existing) {
+          downstreamMap.set(nid, { minDist: info.dist, paths: [info.path], hitBy: new Set([sid]) });
+        } else {
+          if (info.dist < existing.minDist) existing.minDist = info.dist;
+          existing.paths.push(info.path);
+          existing.hitBy.add(sid);
+        }
+      }
+    }
+
+    const bothIds = new Set();
+    const sharedIds = new Set();
+    let directUp = 0;
+    let transitiveUp = 0;
+    for (const [nid, info] of upstreamMap.entries()) {
+      if (info.minDist === 1) directUp += 1;
+      else transitiveUp += 1;
+      if (info.hitBy.size >= 2) sharedIds.add(nid);
+      if (downstreamMap.has(nid)) bothIds.add(nid);
+    }
+
+    let directDown = 0;
+    let transitiveDown = 0;
+    for (const [nid, info] of downstreamMap.entries()) {
+      if (info.minDist === 1) directDown += 1;
+      else transitiveDown += 1;
+      if (info.hitBy.size >= 2) sharedIds.add(nid);
+    }
+
+    return {
+      selectedSet,
+      upstreamMap,
+      downstreamMap,
+      bothIds,
+      sharedIds,
+      internalSelectedCycles,
+      directUp,
+      transitiveUp,
+      directDown,
+      transitiveDown,
+      totalUp: upstreamMap.size,
+      totalDown: downstreamMap.size,
+    };
+  }
+
   // ── Tab 1: Blueprint Graph (Cytoscape.js + ELK.js) ──────────────────────────
-  function renderGraphBreadcrumb() {
-    const bc = document.getElementById("graph-breadcrumb");
-    clear(bc);
-    const items = [
-      { label: "All", onClick: () => { state.scope = { context: null, module: null, cls: null }; setSemanticZoom(0); } },
-    ];
-    if (state.scope.context) {
-      items.push({ label: state.scope.context, onClick: () => { state.scope.module = null; state.scope.cls = null; setSemanticZoom(1); } });
-    }
-    if (state.scope.module) {
-      items.push({ label: state.scope.module.split(".").pop(), onClick: () => { state.scope.cls = null; setSemanticZoom(2); } });
-    }
-    if (state.scope.cls) {
-      items.push({ label: state.scope.cls, onClick: () => setSemanticZoom(3) });
-    }
-    items.forEach((item, i) => {
-      if (i > 0) bc.appendChild(el("span", { className: "crumb-sep", text: "›" }));
-      bc.appendChild(el("button", {
-        type: "button",
-        className: "crumb-btn",
-        "aria-current": i === items.length - 1 ? "location" : null,
-        text: item.label,
-        onClick: item.onClick,
+  function renderScopeControls() {
+    const commit = getActiveCommit();
+    const ctxSel = document.getElementById("scope-context-select");
+    const modSel = document.getElementById("scope-module-select");
+    const clsSel = document.getElementById("scope-class-select");
+    const modSep = document.getElementById("scope-mod-sep");
+    const clsSep = document.getElementById("scope-cls-sep");
+    const pill = document.getElementById("scope-status-pill");
+    const z1Controls = document.getElementById("z1-controls");
+    const z1DepSel = document.getElementById("z1-dep-filter");
+
+    if (z1Controls) z1Controls.hidden = state.zoomLevel !== 1;
+    if (z1DepSel) z1DepSel.value = state.z1DepFilter || "all";
+
+    if (!ctxSel || !commit) return;
+    const ctxs = getEffectiveContexts(commit);
+    const selfView = isSelfViewPayload(payload);
+    clear(ctxSel);
+    ctxSel.appendChild(el("option", { value: "", text: `All contexts (${ctxs.length})` }));
+    for (const c of ctxs) {
+      const displayName = selfView && (c.name || c.id) === "atl" ? "atl (root pkg)" : (c.name || c.id);
+      ctxSel.appendChild(el("option", {
+        value: c.id,
+        text: `${displayName} (${c.files || 0} mod)`,
       }));
-    });
+    }
+    ctxSel.value = state.scope.context || "";
+
+    const showMod = Boolean(state.scope.context) || state.zoomLevel >= 2;
+    if (modSel && modSep) {
+      modSel.hidden = !showMod;
+      modSep.hidden = !showMod;
+      if (showMod) {
+        let mods = getVisibleModules(commit);
+        if (state.scope.context) {
+          mods = mods.filter((m) => normCtx(m.context) === normCtx(state.scope.context));
+        }
+        clear(modSel);
+        const ctxLabel = state.scope.context ? normCtx(state.scope.context) : "all contexts";
+        modSel.appendChild(el("option", { value: "", text: `All modules in ${ctxLabel}` }));
+        for (const m of mods) {
+          modSel.appendChild(el("option", {
+            value: m.id,
+            text: m.short_name || m.module_name || m.id,
+          }));
+        }
+        modSel.value = state.scope.module || "";
+      }
+    }
+
+    const activeMod = state.scope.module
+      ? getVisibleModules(commit).find((m) => m.id === state.scope.module)
+      : null;
+    const modClasses = activeMod && Array.isArray(activeMod.classes) ? activeMod.classes : [];
+    const showCls = Boolean(state.scope.module) && modClasses.length > 0;
+    if (clsSel && clsSep) {
+      clsSel.hidden = !showCls;
+      clsSep.hidden = !showCls;
+      if (showCls) {
+        clear(clsSel);
+        clsSel.appendChild(el("option", { value: "", text: `All classes (${modClasses.length})` }));
+        for (const cls of modClasses) {
+          clsSel.appendChild(el("option", { value: cls.name, text: cls.name }));
+        }
+        clsSel.value = state.scope.cls || "";
+      }
+    }
+
+    if (pill) {
+      const zLabel = `Z${state.zoomLevel}`;
+      const scopePart = state.scope.cls
+        ? state.scope.cls
+        : state.scope.module
+          ? state.scope.module.split(".").pop()
+          : state.scope.context
+            ? normCtx(state.scope.context)
+            : "All";
+      const selCount = state.selectedIds.length;
+      const selPart = selCount > 1
+        ? `Sel: ${selCount} boxes`
+        : state.selected
+          ? `Sel: ${trunc(state.selected.name || state.selected.id, 18)}`
+          : state.selectedEdge
+            ? "Sel: edge"
+            : "Sel: none";
+      pill.textContent = `Scope: ${scopePart} · ${selPart} · ${zLabel}`;
+    }
+    renderCycleStatusPill(commit);
+  }
+
+  function renderGraphBreadcrumb() {
+    renderScopeControls();
   }
 
   function buildCytoscapeElements(commit, diff) {
@@ -2356,14 +2682,15 @@
       elements.push({ group: "nodes", data: { id, label: label.toUpperCase(), isGroup: true } });
     };
 
-    const addNode = (id, parent, label, width, height, style, entity) => {
+    const addNode = (id, parent, label, width, height, style, entity, extra) => {
       nodeIds.add(id);
       elements.push({
         group: "nodes",
-        data: {
+        data: Object.assign({
           id,
           parent: parent || undefined,
           label,
+          origLabel: label,
           w: width,
           h: height,
           fill: style.fill,
@@ -2371,9 +2698,11 @@
           textColor: style.text,
           borderStyle: style.style || "solid",
           entity,
-        },
+        }, extra || {}),
       });
     };
+
+    const cycleInfo = getCycleEdgeKeySet(commit, state.zoomLevel);
 
     if (state.zoomLevel === 0) {
       const ctxs = getEffectiveContexts(commit).filter((c) => state.showStubs || (c.populated_files || 0) > 0);
@@ -2383,54 +2712,164 @@
         addParent(pid, c.zone || "Architecture");
         const rawCtxName = c.name || c.id;
         const displayCtxName = selfView && rawCtxName === "atl" ? "atl (root pkg)" : rawCtxName;
-        const label = `${displayCtxName}\n${c.populated_files || 0}/${c.files || 0} files · ${c.loc || 0} LOC`;
-        addNode(c.id, pid, label, 210, 62, lensStyle(c, "context", commit, diff), {
-          kind: "context", id: c.id, name: displayCtxName, context: c.id, data: c,
-        });
+        const docSummary = c.doc && c.doc.summary && c.doc.status !== "undeclared"
+          ? trunc(c.doc.summary, 42)
+          : "No description declared";
+        const label = `${displayCtxName}\n${docSummary}\n${c.populated_files || 0}/${c.files || 0} files · ${c.loc || 0} LOC`;
+        const isCycleNode = cycleInfo.nodeSet.has(c.id);
+        addNode(
+          c.id,
+          pid,
+          isCycleNode ? `[CYCLE] ${label}` : label,
+          245,
+          78,
+          lensStyle(c, "context", commit, diff),
+          { kind: "context", id: c.id, name: displayCtxName, context: c.id, data: c },
+          { isCycle: isCycleNode }
+        );
       }
       for (const e of ((commit.edges && commit.edges.context_deps) || [])) {
         const s = e.source || e[0];
         const t = e.target || e[1];
         if (!nodeIds.has(s) || !nodeIds.has(t) || s === t) continue;
-        const added = diff.addedContextEdges.has(`${s}->${t}`);
+        const edgeKey = `${s}->${t}`;
+        const added = diff.addedContextEdges.has(edgeKey);
+        const isCycleEdge = cycleInfo.edgeSet.has(edgeKey);
+        const baseLabel = e.label || (e.weight ? `${e.weight} imp` : "");
         elements.push({
           group: "edges",
           data: {
-            id: `e:${s}->${t}`,
+            id: `e:${edgeKey}`,
             source: s,
             target: t,
-            label: e.label || (e.weight ? `${e.weight} imports` : ""),
-            color: added ? "#22c55e" : "#64748b",
+            label: isCycleEdge ? (baseLabel ? `CYCLE · ${baseLabel}` : "CYCLE") : baseLabel,
+            color: isCycleEdge ? "#dc2626" : (added ? "#22c55e" : "#64748b"),
             edgeStyle: "solid",
+            edgeKind: "context",
+            weight: e.weight || (Array.isArray(e.evidences) ? e.evidences.length : 1),
+            modulePairs: e.module_pairs || 0,
+            evidences: Array.isArray(e.evidences) ? e.evidences : [],
+            isCycle: isCycleEdge,
           },
         });
       }
     } else if (state.zoomLevel === 1) {
       let mods = getVisibleModules(commit).filter((m) => state.showStubs || m.is_populated);
       if (state.scope.context) mods = mods.filter((m) => normCtx(m.context) === normCtx(state.scope.context));
+
+      const modsByCtx = new Map();
+      const baseNameCounts = new Map();
       for (const m of mods) {
-        const pid = `ctx:${m.context || "root"}`;
-        addParent(pid, m.context || "root");
-        const ccInfo = formatModuleCC(m);
-        const label = `${m.short_name || m.module_name}\n${m.loc || 0} LOC · ${ccInfo.maxText}`;
-        addNode(m.id, pid, label, 195, 58, lensStyle(m, "module", commit, diff), {
-          kind: "module", id: m.id, name: m.short_name || m.module_name, module: m.id, context: m.context, data: m,
-        });
+        const ck = normCtx(m.context || "root");
+        if (!modsByCtx.has(ck)) modsByCtx.set(ck, []);
+        modsByCtx.get(ck).push(m);
+        const base = String(m.short_name || m.module_name || "").split(".").pop();
+        baseNameCounts.set(base, (baseNameCounts.get(base) || 0) + 1);
       }
-      for (const e of ((commit.edges && commit.edges.module_deps) || [])) {
-        const s = e.source || e[0];
-        const t = e.target || e[1];
-        if (!nodeIds.has(s) || !nodeIds.has(t) || s === t) continue;
-        const added = diff.addedModuleEdges.has(`${s}->${t}`);
+
+      const rawModDeps = (commit.edges && commit.edges.module_deps) || [];
+      const modCtxMap = new Map(mods.map((m) => [m.id, normCtx(m.context || "root")]));
+      const ctxInOut = new Map();
+      for (const ck of modsByCtx.keys()) ctxInOut.set(ck, { inCount: 0, outCount: 0 });
+      for (const e of rawModDeps) {
+        const sCtx = modCtxMap.get(e.source || e[0]);
+        const tCtx = modCtxMap.get(e.target || e[1]);
+        if (sCtx && tCtx && sCtx !== tCtx) {
+          if (ctxInOut.has(sCtx)) ctxInOut.get(sCtx).outCount += 1;
+          if (ctxInOut.has(tCtx)) ctxInOut.get(tCtx).inCount += 1;
+        }
+      }
+
+      const effCtxByName = new Map(getEffectiveContexts(commit).map((c) => [normCtx(c.id), c]));
+      const modToNodeId = new Map();
+      for (const [ck, ctxMods] of modsByCtx.entries()) {
+        const ctxObj = effCtxByName.get(ck);
+        const pop = ctxMods.filter((m) => m.is_populated).length;
+        const tot = ctxMods.length;
+        const loc = ctxMods.reduce((acc, m) => acc + Number(m.loc || 0), 0);
+        const io = ctxInOut.get(ck) || { inCount: 0, outCount: 0 };
+
+        if (state.collapsedZ1Contexts.has(ck)) {
+          const sumId = `ctx-summary:${ck}`;
+          const label = `${ck}\n${pop}/${tot} files · ${loc} LOC\n${io.inCount} in / ${io.outCount} out · click to expand`;
+          addNode(
+            sumId,
+            null,
+            label,
+            240,
+            72,
+            PALETTE.slate,
+            null,
+            { isCtxSummary: true, ctxKey: ck }
+          );
+          for (const m of ctxMods) modToNodeId.set(m.id, sumId);
+        } else {
+          const pid = `ctx:${ck}`;
+          const headerLabel = `${ck} · ${pop}/${tot} files · ${loc} LOC (${io.inCount} in / ${io.outCount} out)`;
+          addParent(pid, headerLabel);
+          elements[elements.length - 1].data.origLabel = headerLabel.toUpperCase();
+          elements[elements.length - 1].data.ctxKey = ck;
+          for (const m of ctxMods) {
+            const ccInfo = formatModuleCC(m);
+            const rawShort = m.short_name || m.module_name || m.id;
+            const base = String(rawShort).split(".").pop();
+            const isHomonym = (baseNameCounts.get(base) || 0) > 1;
+            const titleLine = isHomonym
+              ? `${ck} · ${m.layer || "module"}\n${base}`
+              : rawShort;
+            const isCycleNode = cycleInfo.nodeSet.has(m.id);
+            const label = `${titleLine}\n${m.loc || 0} LOC · ${ccInfo.maxText}`;
+            addNode(
+              m.id,
+              pid,
+              isCycleNode ? `[CYCLE] ${label}` : label,
+              isHomonym ? 210 : 195,
+              isHomonym ? 68 : 58,
+              lensStyle(m, "module", commit, diff),
+              { kind: "module", id: m.id, name: rawShort, module: m.id, context: m.context, data: m },
+              { isCycle: isCycleNode, ctxKey: ck }
+            );
+            modToNodeId.set(m.id, m.id);
+          }
+        }
+      }
+
+      const depFilter = state.z1DepFilter || "all";
+      const seenAgg = new Set();
+      for (const e of rawModDeps) {
+        const rawS = e.source || e[0];
+        const rawT = e.target || e[1];
+        const s = modToNodeId.get(rawS);
+        const t = modToNodeId.get(rawT);
+        if (!s || !t || s === t) continue;
+        const sCtx = modCtxMap.get(rawS);
+        const tCtx = modCtxMap.get(rawT);
+        const isInternal = sCtx === tCtx;
+        const rawKey = `${rawS}->${rawT}`;
+        const isCycleEdge = cycleInfo.edgeSet.has(rawKey);
+        if (depFilter === "internal" && !isInternal) continue;
+        if (depFilter === "cross" && isInternal) continue;
+        if (depFilter === "cycles" && !isCycleEdge) continue;
+        const displayKey = `${s}->${t}`;
+        if (seenAgg.has(displayKey)) continue;
+        seenAgg.add(displayKey);
+        const added = diff.addedModuleEdges.has(rawKey);
+        const w = e.weight || (Array.isArray(e.evidences) ? e.evidences.length : 1);
+        const baseLabel = e.label || (w > 1 ? `${w}` : "");
         elements.push({
           group: "edges",
           data: {
-            id: `e:${s}->${t}`,
+            id: `e:${displayKey}`,
             source: s,
             target: t,
-            label: e.label || "",
-            color: added ? "#22c55e" : "#64748b",
-            edgeStyle: "solid",
+            label: isCycleEdge ? (baseLabel ? `CYCLE · ${baseLabel}` : "CYCLE") : baseLabel,
+            color: isCycleEdge ? "#dc2626" : (added ? "#22c55e" : (isInternal ? "#94a3b8" : "#3b82f6")),
+            edgeStyle: isCycleEdge ? "solid" : (isInternal ? "dashed" : "solid"),
+            edgeKind: "module",
+            isInternal,
+            weight: w,
+            evidences: Array.isArray(e.evidences) ? e.evidences : [],
+            isCycle: isCycleEdge,
           },
         });
       }
@@ -2438,16 +2877,34 @@
       let mods = getVisibleModules(commit).filter((m) => state.showStubs || m.is_populated);
       if (state.scope.module) mods = mods.filter((m) => m.id === state.scope.module);
       else if (state.scope.context) mods = mods.filter((m) => normCtx(m.context) === normCtx(state.scope.context));
+      const allClasses = [];
       for (const m of mods) {
-        if (!(m.classes || []).length) continue;
+        for (const cls of m.classes || []) allClasses.push({ mod: m, cls });
+      }
+      const denseKey = `z2:${state.scope.context || "*"}:${state.scope.module || "*"}`;
+      const maxLeaves = 36;
+      const shouldGroup = allClasses.length > maxLeaves && !state.expandedDenseGroups.has(denseKey);
+      const visibleEntries = shouldGroup ? allClasses.slice(0, maxLeaves) : allClasses;
+      for (const { mod: m, cls } of visibleEntries) {
         const pid = `mod:${m.id}`;
         addParent(pid, m.short_name || m.module_name);
-        for (const cls of m.classes || []) {
-          const label = `${cls.name}\n${cls.kind || "class"} · ${(cls.fields || []).length}f/${(cls.methods || []).length}m`;
-          addNode(cls.id, pid, label, 200, 58, lensStyle(cls, "class", commit, diff), {
-            kind: "class", id: cls.id, name: cls.name, module: m.id, context: m.context, data: cls,
-          });
-        }
+        const label = `${cls.name}\n${cls.kind || "class"} · ${(cls.fields || []).length}f/${(cls.methods || []).length}m`;
+        addNode(cls.id, pid, label, 200, 58, lensStyle(cls, "class", commit, diff), {
+          kind: "class", id: cls.id, name: cls.name, module: m.id, context: m.context, data: cls,
+        });
+      }
+      if (shouldGroup) {
+        const hiddenCount = allClasses.length - visibleEntries.length;
+        addNode(
+          `dense-more:${denseKey}`,
+          null,
+          `+${hiddenCount} more symbols\n(click to expand)`,
+          205,
+          56,
+          PALETTE.slate,
+          null,
+          { isDenseMore: true, denseKey }
+        );
       }
       for (const e of ((commit.edges && commit.edges.class_relations) || [])) {
         if (!nodeIds.has(e.source) || !nodeIds.has(e.target) || e.source === e.target) continue;
@@ -2460,6 +2917,9 @@
             label: e.label || e.kind || "",
             color: e.kind === "inherits" ? "#a855f7" : "#64748b",
             edgeStyle: e.kind === "inherits" ? "solid" : "dashed",
+            edgeKind: "class",
+            evidences: [],
+            weight: 1,
           },
         });
       }
@@ -2467,39 +2927,63 @@
       let mods = getVisibleModules(commit).filter((m) => state.showStubs || m.is_populated);
       if (state.scope.module) mods = mods.filter((m) => m.id === state.scope.module);
       else if (state.scope.context) mods = mods.filter((m) => normCtx(m.context) === normCtx(state.scope.context));
-      let count = 0;
+      const allCallables = [];
       for (const m of mods) {
         for (const cls of m.classes || []) {
           if (state.scope.cls && cls.name !== state.scope.cls) continue;
           for (const meth of cls.methods || []) {
-            if (count++ >= 64) break;
-            const label = `${cls.name}.${meth.name}\nCC ${meth.complexity || 1} · L${meth.lineno || 0}`;
-            addNode(meth.id, null, label, 210, 54, lensStyle(meth, "method", commit, diff), {
-              kind: "method", id: meth.id, name: meth.name, module: m.id, context: m.context, data: meth,
+            allCallables.push({
+              id: meth.id,
+              label: `${cls.name}.${meth.name}\nCC ${meth.complexity || 1} · L${meth.lineno || 0}`,
+              width: 210,
+              style: lensStyle(meth, "method", commit, diff),
+              entity: { kind: "method", id: meth.id, name: meth.name, module: m.id, context: m.context, data: meth },
             });
           }
         }
         if (!state.scope.cls) {
           for (const fn of m.functions || []) {
-            if (count++ >= 64) break;
-            const label = `${fn.name}()\nCC ${fn.complexity || 1} · L${fn.lineno || 0}`;
-            addNode(fn.id, null, label, 200, 54, lensStyle(fn, "function", commit, diff), {
-              kind: "function", id: fn.id, name: fn.name, module: m.id, context: m.context, data: fn,
+            allCallables.push({
+              id: fn.id,
+              label: `${fn.name}()\nCC ${fn.complexity || 1} · L${fn.lineno || 0}`,
+              width: 200,
+              style: lensStyle(fn, "function", commit, diff),
+              entity: { kind: "function", id: fn.id, name: fn.name, module: m.id, context: m.context, data: fn },
             });
           }
         }
+      }
+      const denseKey = `z3:${state.scope.context || "*"}:${state.scope.module || "*"}:${state.scope.cls || "*"}`;
+      const maxLeaves = 36;
+      const shouldGroup = allCallables.length > maxLeaves && !state.expandedDenseGroups.has(denseKey);
+      const visibleCallables = shouldGroup ? allCallables.slice(0, maxLeaves) : allCallables;
+      for (const item of visibleCallables) {
+        addNode(item.id, null, item.label, item.width, 54, item.style, item.entity);
+      }
+      if (shouldGroup) {
+        const hiddenCount = allCallables.length - visibleCallables.length;
+        addNode(
+          `dense-more:${denseKey}`,
+          null,
+          `+${hiddenCount} more symbols\n(click to expand)`,
+          205,
+          56,
+          PALETTE.slate,
+          null,
+          { isDenseMore: true, denseKey }
+        );
       }
       for (const e of ((commit.edges && commit.edges.call_edges) || [])) {
         const s = e.source || e[0];
         const t = e.target || e[1];
         if (!nodeIds.has(s) || !nodeIds.has(t) || s === t) continue;
-        elements.push({ group: "edges", data: { id: `call:${s}->${t}`, source: s, target: t, label: "calls", color: "#3b82f6", edgeStyle: "solid" } });
+        elements.push({ group: "edges", data: { id: `call:${s}->${t}`, source: s, target: t, label: "calls", color: "#3b82f6", edgeStyle: "solid", edgeKind: "call", evidences: [], weight: 1 } });
       }
       for (const e of ((commit.edges && commit.edges.raise_edges) || [])) {
         const s = e.source || e[0];
         const t = e.target || e[1];
         if (!nodeIds.has(s) || !nodeIds.has(t) || s === t) continue;
-        elements.push({ group: "edges", data: { id: `raise:${s}->${t}`, source: s, target: t, label: "raises", color: "#f43f5e", edgeStyle: "dashed" } });
+        elements.push({ group: "edges", data: { id: `raise:${s}->${t}`, source: s, target: t, label: "raises", color: "#f43f5e", edgeStyle: "dashed", edgeKind: "raise", evidences: [], weight: 1 } });
       }
     }
     return elements;
@@ -2589,40 +3073,187 @@
           selector: ".is-selected",
           style: {
             "border-color": "#0f172a",
-            "border-width": 3,
+            "border-width": 3.5,
           },
         },
         {
-          selector: ".blast-up",
+          selector: ".blast-up-direct",
           style: {
             "background-color": "#fef3c7",
-            "border-color": "#f59e0b",
-            "border-width": 2.4,
-            "line-color": "#f59e0b",
-            "target-arrow-color": "#f59e0b",
+            "border-color": "#d97706",
+            "border-width": 3.5,
+            "border-style": "solid",
           },
         },
         {
-          selector: ".blast-down",
+          selector: ".blast-up-trans",
           style: {
-            "background-color": "#e0f2fe",
+            "background-color": "#fffbeb",
+            "border-color": "#f59e0b",
+            "border-width": 2.2,
+            "border-style": "dashed",
+          },
+        },
+        {
+          selector: ".blast-down-direct",
+          style: {
+            "background-color": "#dbeafe",
+            "border-color": "#1d4ed8",
+            "border-width": 3.5,
+            "border-style": "solid",
+          },
+        },
+        {
+          selector: ".blast-down-trans",
+          style: {
+            "background-color": "#eff6ff",
             "border-color": "#3b82f6",
-            "border-width": 2.4,
-            "line-color": "#3b82f6",
-            "target-arrow-color": "#3b82f6",
+            "border-width": 2.2,
+            "border-style": "dashed",
+          },
+        },
+        {
+          selector: ".blast-both",
+          style: {
+            "background-color": "#f3e8ff",
+            "border-color": "#7c3aed",
+            "border-width": 3.5,
+            "border-style": "double",
+          },
+        },
+        {
+          selector: ".blast-edge-up",
+          style: {
+            width: 3,
+            "line-color": "#d97706",
+            "target-arrow-color": "#d97706",
+            "z-index": 20,
+          },
+        },
+        {
+          selector: ".blast-edge-down",
+          style: {
+            width: 3,
+            "line-color": "#1d4ed8",
+            "target-arrow-color": "#1d4ed8",
+            "z-index": 20,
+          },
+        },
+        {
+          selector: ".cycle-node",
+          style: {
+            "border-color": "#dc2626",
+            "border-width": 2.6,
+          },
+        },
+        {
+          selector: ".cycle-edge",
+          style: {
+            width: 2.6,
+            "line-color": "#dc2626",
+            "target-arrow-color": "#dc2626",
           },
         },
         {
           selector: ".dimmed",
-          style: { opacity: 0.18 },
+          style: { opacity: 0.14 },
         },
       ],
     });
 
+    let toggleBlastTimer = null;
     cyInstance.on("tap", "node[!isGroup]", (ev) => {
-      const entity = ev.target.data("entity");
-      if (entity) selectEntity(entity);
+      const nodeData = ev.target.data() || {};
+      if (nodeData.isCtxSummary && nodeData.ctxKey) {
+        state.collapsedZ1Contexts.delete(nodeData.ctxKey);
+        renderBlueprintGraph();
+        return;
+      }
+      if (nodeData.isDenseMore && nodeData.denseKey) {
+        state.expandedDenseGroups.add(nodeData.denseKey);
+        renderBlueprintGraph();
+        return;
+      }
+      const entity = nodeData.entity;
+      if (!entity) return;
+
+      if (toggleBlastTimer !== null) {
+        window.clearTimeout(toggleBlastTimer);
+        toggleBlastTimer = null;
+      }
+
+      const isMulti = Boolean(ev.originalEvent && (ev.originalEvent.ctrlKey || ev.originalEvent.metaKey));
+      if (isMulti) {
+        const idx = state.selectedIds.indexOf(entity.id);
+        if (idx >= 0) state.selectedIds.splice(idx, 1);
+        else state.selectedIds.push(entity.id);
+        state.selectedEdge = null;
+        state.activeDocId = null;
+        state.showCyclesInInspector = false;
+        state.blastRadius = state.selectedIds.length > 0;
+        if (state.selectedIds.length > 0) {
+          const lastId = state.selectedIds[state.selectedIds.length - 1];
+          const lastNode = cyInstance.getElementById(lastId);
+          state.selected = (lastNode && lastNode.length && lastNode.data("entity")) || entity;
+          state.blastScope = { entityId: lastId, zoomLevel: state.zoomLevel };
+        } else {
+          state.selected = null;
+          state.blastScope = null;
+        }
+        renderScopeControls();
+        if (!state.inspectorOpen) toggleInspector(true);
+        renderInspector();
+        applyBlastRadiusToCy();
+        return;
+      }
+
+      const isSoleActive = state.selectedIds.length === 1 && state.selectedIds[0] === entity.id && state.blastRadius;
+      if (isSoleActive) {
+        toggleBlastTimer = window.setTimeout(() => {
+          toggleBlastTimer = null;
+          state.blastRadius = false;
+          state.blastScope = null;
+          renderScopeControls();
+          renderInspector();
+          applyBlastRadiusToCy();
+        }, 210);
+        return;
+      }
+
+      state.selectedEdge = null;
+      state.activeDocId = null;
+      state.showCyclesInInspector = false;
+      state.selected = entity;
+      state.selectedIds = [entity.id];
+      state.blastRadius = true;
+      state.blastScope = { entityId: entity.id, zoomLevel: state.zoomLevel };
+      renderScopeControls();
+      if (!state.inspectorOpen) toggleInspector(true);
+      renderInspector();
+      applyBlastRadiusToCy();
     });
+
+    cyInstance.on("tap", "edge", (ev) => {
+      const ed = ev.target.data() || {};
+      state.selectedEdge = {
+        id: ed.id,
+        source: ed.source,
+        target: ed.target,
+        edgeKind: ed.edgeKind || "dependency",
+        weight: ed.weight || 1,
+        modulePairs: ed.modulePairs || 0,
+        evidences: Array.isArray(ed.evidences) ? ed.evidences : [],
+        isCycle: Boolean(ed.isCycle),
+        isInternal: ed.isInternal,
+        label: ed.label || "",
+      };
+      state.activeDocId = null;
+      state.showCyclesInInspector = false;
+      renderScopeControls();
+      if (!state.inspectorOpen) toggleInspector(true);
+      renderInspector();
+    });
+
     cyInstance.on("mouseover", "node[!isGroup]", (ev) => {
       const entity = ev.target.data("entity");
       if (!entity || !container) return;
@@ -2645,6 +3276,10 @@
       if (container) container.title = "";
     });
     cyInstance.on("dbltap", "node[!isGroup]", (ev) => {
+      if (toggleBlastTimer !== null) {
+        window.clearTimeout(toggleBlastTimer);
+        toggleBlastTimer = null;
+      }
       const entity = ev.target.data("entity");
       if (!entity) return;
       if (entity.kind === "context") {
@@ -2669,9 +3304,84 @@
             pan: { x: pan.x, y: pan.y },
           };
         }
+        renderMinimap();
       }
     });
     return cyInstance;
+  }
+
+  function renderMinimap() {
+    const box = document.getElementById("graph-minimap");
+    const svg = document.getElementById("graph-minimap-svg");
+    if (!box || !svg || !cyInstance || cyInstance.destroyed()) {
+      if (box) box.hidden = true;
+      return;
+    }
+    const leaves = cyInstance.nodes("[!isGroup]");
+    if (!leaves.length) {
+      box.hidden = true;
+      return;
+    }
+    const bb = cyInstance.elements().boundingBox();
+    const ext = cyInstance.extent();
+    const fitsCompletely =
+      bb.x1 >= ext.x1 - 12 &&
+      bb.y1 >= ext.y1 - 12 &&
+      bb.x2 <= ext.x2 + 12 &&
+      bb.y2 <= ext.y2 + 12;
+    if (fitsCompletely) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    const W = 184;
+    const H = 118;
+    const pad = 16;
+    const x1 = Math.min(bb.x1, ext.x1) - pad;
+    const y1 = Math.min(bb.y1, ext.y1) - pad;
+    const x2 = Math.max(bb.x2, ext.x2) + pad;
+    const y2 = Math.max(bb.y2, ext.y2) + pad;
+    const mw = Math.max(1, x2 - x1);
+    const mh = Math.max(1, y2 - y1);
+    box._mapBounds = { x1, y1, w: mw, h: mh };
+
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    clear(svg);
+    const sx = (v) => ((v - x1) / mw) * W;
+    const sy = (v) => ((v - y1) / mh) * H;
+
+    leaves.forEach((n) => {
+      const nb = n.boundingBox({ includeLabels: false });
+      const nw = Math.max(3, ((nb.x2 - nb.x1) / mw) * W);
+      const nh = Math.max(2.5, ((nb.y2 - nb.y1) / mh) * H);
+      const fill = n.hasClass("is-selected")
+        ? "#0f172a"
+        : n.hasClass("blast-up-direct") || n.hasClass("blast-up-trans")
+          ? "#d97706"
+          : n.hasClass("blast-down-direct") || n.hasClass("blast-down-trans")
+            ? "#1d4ed8"
+            : "#64748b";
+      svg.appendChild(svgEl("rect", {
+        x: sx(nb.x1).toFixed(1),
+        y: sy(nb.y1).toFixed(1),
+        width: nw.toFixed(1),
+        height: nh.toFixed(1),
+        rx: 1.5,
+        fill,
+        opacity: n.hasClass("dimmed") ? "0.25" : "0.82",
+      }));
+    });
+
+    svg.appendChild(svgEl("rect", {
+      x: sx(ext.x1).toFixed(1),
+      y: sy(ext.y1).toFixed(1),
+      width: Math.max(6, (ext.w / mw) * W).toFixed(1),
+      height: Math.max(6, (ext.h / mh) * H).toFixed(1),
+      fill: "rgba(37, 99, 235, 0.12)",
+      stroke: "#2563eb",
+      "stroke-width": 1.6,
+      rx: 2,
+    }));
   }
 
   function renderBlueprintGraph() {
@@ -2683,6 +3393,7 @@
       else if (cyInstance && !cyInstance.destroyed()) {
         cyInstance.elements().remove();
       }
+      renderMinimap();
       return;
     }
 
@@ -2701,7 +3412,6 @@
       cy.add(elements);
     });
 
-    // Run ELK layered layout with clean fallback to breadthfirst/grid.
     const vpKey = viewportKey();
     const isSameView = vpKey === lastGraphViewportKey;
     const applyViewportAfterLayout = () => {
@@ -2713,20 +3423,21 @@
         cyInstance.pan({ x: saved.pan.x, y: saved.pan.y });
       } else {
         delete state.viewportMemory[vpKey];
-        cyInstance.fit(undefined, 32);
+        cyInstance.fit(undefined, 28);
       }
       lastGraphViewportKey = vpKey;
       isProgrammaticViewport = false;
       const pctEl = document.getElementById("graph-zoom-pct");
       if (pctEl) pctEl.textContent = `${Math.round(cyInstance.zoom() * 100)}%`;
       applyBlastRadiusToCy();
+      renderMinimap();
     };
 
     const leafCount = elements.filter((e) => e.group === "nodes" && !e.data.isGroup).length;
     const runFallbackLayout = () => {
       if (gen !== graphRenderGen || !cyInstance || cyInstance.destroyed()) return;
       const layoutName = leafCount > 1 ? "breadthfirst" : "grid";
-      activeLayout = cyInstance.layout({ name: layoutName, directed: true, padding: 36, fit: true, animate: false });
+      activeLayout = cyInstance.layout({ name: layoutName, directed: true, padding: 32, fit: true, animate: false });
       activeLayout.run();
       applyViewportAfterLayout();
     };
@@ -2736,13 +3447,16 @@
         const layout = cy.layout({
           name: "elk",
           fit: true,
-          padding: 36,
+          padding: 32,
           elk: {
             algorithm: "layered",
             "elk.direction": "RIGHT",
+            "elk.aspectRatio": 1.85,
+            "elk.layered.nodePlacement.strategy": "BRANDES_KOEPF",
             "elk.edgeRouting": "ORTHOGONAL",
-            "elk.spacing.nodeNode": 32,
-            "elk.layered.spacing.nodeNodeBetweenLayers": 64,
+            "elk.spacing.nodeNode": 28,
+            "elk.layered.spacing.nodeNodeBetweenLayers": 76,
+            "elk.hierarchyHandling": "INCLUDE_CHILDREN",
             "elk.padding": "[top=36,left=22,bottom=22,right=22]",
           },
         });
@@ -2762,21 +3476,121 @@
   }
 
   function applyBlastRadiusToCy() {
-    if (!cyInstance) return;
-    cyInstance.elements().removeClass("is-selected blast-up blast-down dimmed");
-    if (!state.selected) return;
-    const node = cyInstance.getElementById(state.selected.id);
-    if (!node || !node.length) return;
-    node.addClass("is-selected");
-    if (!state.blastRadius) return;
-    if (clearBlastRadiusIfOutOfScope(state.selected.id)) return;
+    if (!cyInstance || cyInstance.destroyed()) return;
+    cyInstance.batch(() => {
+      cyInstance.elements().removeClass(
+        "is-selected blast-up-direct blast-up-trans blast-down-direct blast-down-trans blast-both blast-edge-up blast-edge-down cycle-node cycle-edge dimmed"
+      );
+      cyInstance.nodes("[!isGroup]").forEach((n) => {
+        const orig = n.data("origLabel");
+        if (orig !== undefined) n.data("label", orig);
+        if (n.data("isCycle")) n.addClass("cycle-node");
+      });
+      cyInstance.nodes("[?isGroup]").forEach((g) => {
+        const orig = g.data("origLabel");
+        if (orig !== undefined) g.data("label", orig);
+      });
+      cyInstance.edges().forEach((e) => {
+        if (e.data("isCycle")) e.addClass("cycle-edge");
+      });
 
-    const up = node.predecessors();
-    const down = node.successors();
-    const focused = node.union(up).union(down).union(node.ancestors());
-    cyInstance.elements().not(focused).addClass("dimmed");
-    up.addClass("blast-up");
-    down.addClass("blast-down");
+      const activeIds = state.selectedIds.length
+        ? state.selectedIds.slice()
+        : (state.selected ? [state.selected.id] : []);
+      if (!activeIds.length) return;
+
+      const selectedNodes = cyInstance.collection();
+      for (const sid of activeIds) {
+        const n = cyInstance.getElementById(sid);
+        if (n && n.length) {
+          n.addClass("is-selected");
+          selectedNodes.merge(n);
+        }
+      }
+      if (!selectedNodes.length) return;
+      if (!state.blastRadius) return;
+
+      const commit = getActiveCommit();
+      const union = computeUnionBlastRadius(commit, activeIds, state.zoomLevel);
+      const mode = state.blastMode || "all";
+      const showUp = mode === "all" || mode === "direct" || mode === "upstream";
+      const showDown = mode === "all" || mode === "direct" || mode === "downstream";
+      const directOnly = mode === "direct";
+
+      const focused = cyInstance.collection();
+      focused.merge(selectedNodes);
+      focused.merge(selectedNodes.ancestors());
+
+      const reachedByCtx = new Map();
+      const recordReached = (n) => {
+        const ck = n.data("ctxKey");
+        if (!ck) return;
+        reachedByCtx.set(ck, (reachedByCtx.get(ck) || 0) + 1);
+      };
+
+      const upIds = new Set();
+      const downIds = new Set();
+      cyInstance.nodes("[!isGroup]").forEach((n) => {
+        const nid = n.id();
+        if (union.selectedSet.has(nid)) {
+          recordReached(n);
+          return;
+        }
+        const upInfo = showUp ? union.upstreamMap.get(nid) : null;
+        const downInfo = showDown ? union.downstreamMap.get(nid) : null;
+        const keepUp = upInfo && (!directOnly || upInfo.minDist === 1);
+        const keepDown = downInfo && (!directOnly || downInfo.minDist === 1);
+        if (!keepUp && !keepDown) return;
+
+        focused.merge(n);
+        focused.merge(n.ancestors());
+        recordReached(n);
+        const orig = n.data("origLabel") || n.data("label") || "";
+        if (keepUp && keepDown) {
+          n.addClass("blast-both");
+          n.data("label", `↑↓ ${orig}`);
+          upIds.add(nid);
+          downIds.add(nid);
+        } else if (keepUp) {
+          n.addClass(upInfo.minDist === 1 ? "blast-up-direct" : "blast-up-trans");
+          n.data("label", `↑${upInfo.minDist} ${orig}`);
+          upIds.add(nid);
+        } else if (keepDown) {
+          n.addClass(downInfo.minDist === 1 ? "blast-down-direct" : "blast-down-trans");
+          n.data("label", `↓${downInfo.minDist} ${orig}`);
+          downIds.add(nid);
+        }
+      });
+
+      cyInstance.edges().forEach((e) => {
+        const s = e.data("source");
+        const t = e.data("target");
+        const isSelOut = union.selectedSet.has(s);
+        const isSelIn = union.selectedSet.has(t);
+        if (showUp && (isSelIn || upIds.has(t)) && upIds.has(s)) {
+          e.addClass("blast-edge-up");
+          focused.merge(e);
+        } else if (showDown && (isSelOut || downIds.has(s)) && downIds.has(t)) {
+          e.addClass("blast-edge-down");
+          focused.merge(e);
+        }
+      });
+
+      if (state.zoomLevel === 1) {
+        cyInstance.nodes("[?isGroup]").forEach((g) => {
+          const ck = g.data("ctxKey");
+          if (!ck) return;
+          const total = g.children("[!isGroup]").length;
+          const reached = reachedByCtx.get(ck) || 0;
+          if (reached > 0) {
+            g.data("label", `${ck.toUpperCase()} · ${reached}/${total} REACHED`);
+          }
+        });
+      }
+
+      cyInstance.elements().not(focused).addClass("dimmed");
+    });
+    renderMinimap();
   }
 
   function zoomGraphBy(factor) {
@@ -3646,6 +4460,451 @@
     );
   }
 
+  function formatDocFieldText(val) {
+    if (Array.isArray(val)) return val.map((x) => String(x)).filter(Boolean).join(" · ");
+    return String(val || "").trim();
+  }
+
+  function renderEdgeInspector(body, edgeData, commit) {
+    if (!edgeData) return;
+    const modById = new Map(((commit && commit.modules) || []).map((m) => [m.id, m]));
+    const ctxById = new Map(((commit && commit.contexts) || []).map((c) => [c.id, c]));
+    const resolveLabel = (id) => {
+      if (ctxById.has(id)) return ctxById.get(id).name || id;
+      if (modById.has(id)) return modById.get(id).short_name || modById.get(id).module_name || id;
+      return String(id || "");
+    };
+    const sourceName = resolveLabel(edgeData.source);
+    const targetName = resolveLabel(edgeData.target);
+    const evidences = Array.isArray(edgeData.evidences) ? edgeData.evidences : [];
+    const weight = Number(edgeData.weight || evidences.length || 1);
+    const modPairs = Number(edgeData.modulePairs || 0);
+
+    const headPills = [
+      el("span", { className: "pill pill-dark", text: "EDGE" }),
+      el("span", { className: "pill pill-blue", text: edgeData.edgeKind || "dependency" }),
+      edgeData.isCycle ? el("span", { className: "pill pill-rose", text: "CYCLE PARTICIPANT" }) : null,
+      edgeData.isInternal === true ? el("span", { className: "pill pill-slate", text: "Internal" }) : null,
+      edgeData.isInternal === false ? el("span", { className: "pill pill-blue", text: "Cross-context" }) : null,
+    ];
+
+    const summaryLine = edgeData.edgeKind === "context" && modPairs > 0
+      ? `${weight} concrete imports across ${modPairs} module pairs`
+      : `${weight} concrete import record${weight === 1 ? "" : "s"}`;
+
+    const actionRow = el("div", { className: "insp-actions" },
+      el("button", {
+        type: "button",
+        className: "btn btn-sm",
+        text: "← Back to node",
+        onClick: () => {
+          state.selectedEdge = null;
+          renderScopeControls();
+          renderInspector();
+        },
+      }),
+      el("button", {
+        type: "button",
+        className: "btn btn-sm",
+        text: `Inspect ${trunc(sourceName, 16)}`,
+        onClick: () => {
+          const isCtx = ctxById.has(edgeData.source);
+          const rec = isCtx ? ctxById.get(edgeData.source) : modById.get(edgeData.source);
+          if (rec) {
+            selectEntity({
+              kind: isCtx ? "context" : "module",
+              id: rec.id,
+              name: resolveLabel(rec.id),
+              module: isCtx ? null : rec.id,
+              context: isCtx ? rec.id : rec.context,
+              data: rec,
+            });
+          }
+        },
+      }),
+      el("button", {
+        type: "button",
+        className: "btn btn-sm",
+        text: `Inspect ${trunc(targetName, 16)}`,
+        onClick: () => {
+          const isCtx = ctxById.has(edgeData.target);
+          const rec = isCtx ? ctxById.get(edgeData.target) : modById.get(edgeData.target);
+          if (rec) {
+            selectEntity({
+              kind: isCtx ? "context" : "module",
+              id: rec.id,
+              name: resolveLabel(rec.id),
+              module: isCtx ? null : rec.id,
+              context: isCtx ? rec.id : rec.context,
+              data: rec,
+            });
+          }
+        },
+      })
+    );
+
+    if (edgeData.edgeKind === "context") {
+      actionRow.appendChild(el("button", {
+        type: "button",
+        className: "btn btn-sm btn-active",
+        text: "Open producing modules in Z1",
+        onClick: () => {
+          state.scope = { context: edgeData.source, module: null, cls: null };
+          state.selectedEdge = null;
+          setSemanticZoom(1);
+        },
+      }));
+    }
+
+    body.appendChild(el("div", { className: "insp-head-card" },
+      el("div", { className: "pill-list" }, headPills),
+      el("h3", { className: "insp-name", text: `${sourceName} → ${targetName}` }),
+      el("div", { className: "insp-meta", text: `${sourceName} imports / depends on ${targetName} · ${summaryLine}` }),
+      actionRow
+    ));
+
+    const listEl = el("div", { className: "edge-evidence-list" });
+    if (!evidences.length) {
+      listEl.appendChild(el("div", {
+        className: "ctx-doc-card is-undeclared",
+        text: "No line-level import evidence recorded for this edge.",
+      }));
+    } else {
+      for (const ev of evidences) {
+        const sp = String(ev.source_path || "");
+        const ln = Number(ev.lineno || 1);
+        const safeHref = buildSafeEditorHref(repoRoot, sp, ln);
+        const pathLabel = sp ? `${sp}:${ln}` : `${ev.source_module || ""}:${ln}`;
+        const copyBtn = el("button", {
+          type: "button",
+          className: "btn btn-sm",
+          text: "Copy path",
+          onClick: () => copyTextToClipboard(pathLabel, copyBtn),
+        });
+        const syms = Array.isArray(ev.symbols) ? ev.symbols : [];
+        const res = String(ev.resolution || "resolved");
+        const resCls = res === "resolved" ? "pill-green" : (res === "external" ? "pill-slate" : "pill-amber");
+        listEl.appendChild(el("div", { className: "edge-evidence-card" },
+          el("div", { className: "edge-evidence-head" },
+            safeHref
+              ? el("a", { className: "edge-evidence-path", href: safeHref, text: pathLabel })
+              : el("span", { className: "mono", text: pathLabel }),
+            el("span", { className: "pill-list" },
+              el("span", { className: `pill ${resCls}`, text: res }),
+              copyBtn
+            )
+          ),
+          syms.length
+            ? el("div", { className: "pill-list" }, syms.map((sym) => el("span", { className: "pill pill-purple mono", text: sym })))
+            : el("div", { className: "insp-meta", text: `Module import (${ev.kind || "import"})` })
+        ));
+      }
+    }
+
+    body.appendChild(el("div", { className: "insp-section" },
+      el("h4", { className: "insp-section-title", text: `Concrete Evidences (${evidences.length})` }),
+      listEl
+    ));
+  }
+
+  function renderCyclesInspector(body, commit) {
+    const info = getCycleEdgeKeySet(commit, state.zoomLevel);
+    const levelLabel = state.zoomLevel === 0 ? "Contexts (Z0)" : "Modules (Z1)";
+    body.appendChild(el("div", { className: "insp-head-card" },
+      el("div", { className: "pill-list" },
+        el("span", { className: "pill pill-rose", text: "CYCLES" }),
+        el("span", { className: "pill pill-slate", text: levelLabel })
+      ),
+      el("h3", { className: "insp-name", text: `${info.cycles.length} Dependency Cycle${info.cycles.length === 1 ? "" : "s"}` }),
+      el("div", { className: "insp-actions" },
+        el("button", {
+          type: "button",
+          className: "btn btn-sm",
+          text: "Close",
+          onClick: () => {
+            state.showCyclesInInspector = false;
+            renderInspector();
+          },
+        }),
+        state.zoomLevel === 1
+          ? el("button", {
+              type: "button",
+              className: "btn btn-sm btn-active",
+              text: "Filter: Cycles only",
+              onClick: () => {
+                state.z1DepFilter = "cycles";
+                renderBlueprintGraph();
+              },
+            })
+          : null
+      )
+    ));
+    const list = el("div", { className: "edge-evidence-list" });
+    if (!info.cycles.length) {
+      list.appendChild(el("div", { className: "ctx-doc-card", text: "No cycles detected at this zoom level." }));
+    } else {
+      info.cycles.forEach((cyc, idx) => {
+        list.appendChild(el("div", { className: "edge-evidence-card" },
+          el("strong", { text: `Cycle #${idx + 1}` }),
+          el("span", { className: "mono", text: cyc.join(" → ") })
+        ));
+      });
+    }
+    body.appendChild(el("div", { className: "insp-section" },
+      el("h4", { className: "insp-section-title", text: "Detected Strongly Connected Cycles" }),
+      list
+    ));
+  }
+
+  function renderDeclaredContextDoc(body, data, commit) {
+    const doc = data && data.doc;
+    const section = el("div", { className: "insp-section" },
+      el("h4", { className: "insp-section-title", text: "Declared Documentation (B1)" })
+    );
+    if (!doc || doc.status === "undeclared") {
+      const rootPkg = payload.root_pkg ? `${payload.root_pkg}/` : "";
+      const expectedPath = (doc && doc.source_path) || `src/${rootPkg}${data.name || data.id}/__init__.py`;
+      section.appendChild(el("div", { className: "ctx-doc-card is-undeclared" },
+        el("strong", { text: "No structured description declared for this context." }),
+        el("span", {
+          className: "ctx-doc-provenance",
+          text: `Expected package docstring in ${expectedPath} (Responsibility, Start here if, Entry points, Inputs, Outputs, Non-responsibilities).`,
+        })
+      ));
+      body.appendChild(section);
+      return;
+    }
+
+    const card = el("div", { className: "ctx-doc-card" });
+    if (doc.summary) card.appendChild(el("div", {}, el("strong", { text: "Summary: " }), doc.summary));
+    if (doc.responsibility) card.appendChild(el("div", {}, el("strong", { text: "Responsibility: " }), formatDocFieldText(doc.responsibility)));
+    if (doc.start_here_if) card.appendChild(el("div", {}, el("strong", { text: "Start here if: " }), formatDocFieldText(doc.start_here_if)));
+    if (doc.inputs) card.appendChild(el("div", {}, el("strong", { text: "Inputs: " }), formatDocFieldText(doc.inputs)));
+    if (doc.outputs) card.appendChild(el("div", {}, el("strong", { text: "Outputs: " }), formatDocFieldText(doc.outputs)));
+    if (doc.non_responsibilities) card.appendChild(el("div", {}, el("strong", { text: "Non-responsibilities: " }), formatDocFieldText(doc.non_responsibilities)));
+
+    const eps = Array.isArray(doc.entry_points) ? doc.entry_points : [];
+    if (eps.length) {
+      const epRow = el("div", { className: "pill-list" });
+      for (const ep of eps) {
+        if (ep.status === "broken") {
+          epRow.appendChild(el("span", {
+            className: "pill pill-rose mono",
+            text: `Broken ref: ${ep.ref}`,
+          }));
+        } else {
+          epRow.appendChild(el("button", {
+            type: "button",
+            className: "pill pill-green pill-btn mono",
+            text: ep.ref,
+            onClick: () => {
+              const targetId = ep.target_id || "";
+              const kind = ep.target_kind || "module";
+              if (!commit) return;
+              for (const m of commit.modules || []) {
+                if (kind === "module" && m.id === targetId) {
+                  return selectEntity({ kind: "module", id: m.id, name: m.short_name || m.module_name, module: m.id, context: m.context, data: m });
+                }
+                for (const cls of m.classes || []) {
+                  if (kind === "class" && cls.id === targetId) {
+                    return selectEntity({ kind: "class", id: cls.id, name: cls.name, module: m.id, context: m.context, data: cls });
+                  }
+                }
+                for (const fn of m.functions || []) {
+                  if (kind === "function" && fn.id === targetId) {
+                    return selectEntity({ kind: "function", id: fn.id, name: fn.name, module: m.id, context: m.context, data: fn });
+                  }
+                }
+              }
+            },
+          }));
+        }
+      }
+      card.appendChild(el("div", {}, el("strong", { text: "Entry points:" }), epRow));
+    }
+
+    const seeAlso = Array.isArray(doc.see_also) ? doc.see_also : [];
+    if (seeAlso.length) {
+      card.appendChild(el("div", { className: "pill-list" },
+        el("strong", { text: "See also:" }),
+        seeAlso.map((ref) => el("button", {
+          type: "button",
+          className: "pill pill-purple pill-btn",
+          text: normalizeDocId(ref),
+          onClick: () => openDocumentReader(ref),
+        }))
+      ));
+    }
+
+    if (doc.source_path) {
+      card.appendChild(el("div", {
+        className: "ctx-doc-provenance",
+        text: `Source: ${doc.source_path}:${doc.source_line || 1}`,
+      }));
+    }
+    section.appendChild(card);
+    body.appendChild(section);
+  }
+
+  function renderMultiSelectBlastSummary(body, commit) {
+    const union = computeUnionBlastRadius(commit, state.selectedIds, state.zoomLevel);
+    const modById = new Map(((commit && commit.modules) || []).map((m) => [m.id, m]));
+    const ctxById = new Map(((commit && commit.contexts) || []).map((c) => [c.id, c]));
+    const labelOf = (id) => {
+      if (ctxById.has(id)) return ctxById.get(id).name || id;
+      if (modById.has(id)) return modById.get(id).short_name || modById.get(id).module_name || id;
+      return String(id).split(".").pop() || id;
+    };
+
+    const chips = el("div", { className: "blast-chip-row" });
+    for (const sid of state.selectedIds) {
+      chips.appendChild(el("button", {
+        type: "button",
+        className: "pill pill-dark pill-btn",
+        title: "Remove from multi-select",
+        text: `${labelOf(sid)} ×`,
+        onClick: () => {
+          state.selectedIds = state.selectedIds.filter((x) => x !== sid);
+          if (state.selectedIds.length === 0) {
+            state.selected = null;
+            state.blastRadius = false;
+            state.blastScope = null;
+          } else {
+            const nextId = state.selectedIds[state.selectedIds.length - 1];
+            const node = cyInstance && cyInstance.getElementById(nextId);
+            if (node && node.length && node.data("entity")) state.selected = node.data("entity");
+          }
+          renderScopeControls();
+          renderInspector();
+          applyBlastRadiusToCy();
+        },
+      }));
+    }
+    chips.appendChild(el("button", {
+      type: "button",
+      className: "btn btn-sm",
+      text: "Clear all",
+      onClick: () => {
+        state.selectedIds = [];
+        state.selected = null;
+        state.blastRadius = false;
+        state.blastScope = null;
+        renderScopeControls();
+        renderInspector();
+        applyBlastRadiusToCy();
+      },
+    }));
+
+    body.appendChild(el("div", { className: "insp-head-card" },
+      el("div", { className: "pill-list" },
+        el("span", { className: "pill pill-dark", text: "MULTI-SELECT UNION" }),
+        el("span", { className: "pill pill-blue", text: `${state.selectedIds.length} boxes` })
+      ),
+      el("h3", { className: "insp-name", text: "Union Blast Radius" }),
+      chips
+    ));
+
+    body.appendChild(el("div", { className: "insp-section" },
+      el("h4", { className: "insp-section-title", text: "Exact Set-Union Counts" }),
+      el("div", { className: "blast-summary-grid" },
+        el("div", { className: "blast-stat-card is-up" }, el("span", { text: "Unique Dependents (↑)" }), el("strong", { text: String(union.totalUp) }), el("span", { text: `${union.directUp} direct · ${union.transitiveUp} transitive` })),
+        el("div", { className: "blast-stat-card is-down" }, el("span", { text: "Unique Dependencies (↓)" }), el("strong", { text: String(union.totalDown) }), el("span", { text: `${union.directDown} direct · ${union.transitiveDown} transitive` })),
+        el("div", { className: "blast-stat-card" }, el("span", { text: "Shared by >= 2 boxes" }), el("strong", { text: String(union.sharedIds.size) })),
+        el("div", { className: "blast-stat-card is-both" }, el("span", { text: "Both (↑↓)" }), el("strong", { text: String(union.bothIds.size) }))
+      )
+    ));
+
+    if (union.internalSelectedCycles.length) {
+      body.appendChild(el("div", { className: "insp-section" },
+        el("h4", { className: "insp-section-title", text: `Cycles Between Selected (${union.internalSelectedCycles.length})` }),
+        el("div", { className: "edge-evidence-list" },
+          union.internalSelectedCycles.map((cyc) => el("div", { className: "edge-evidence-card mono", text: cyc.map(labelOf).join(" → ") }))
+        )
+      ));
+    }
+  }
+
+  function renderRelationalSummary(body, sel, commit) {
+    if (!commit || (sel.kind !== "module" && sel.kind !== "context")) return;
+    const zLevel = sel.kind === "context" ? 0 : 1;
+    const union = computeUnionBlastRadius(commit, [sel.id], zLevel);
+    const modById = new Map(((commit && commit.modules) || []).map((m) => [m.id, m]));
+    const ctxById = new Map(((commit && commit.contexts) || []).map((c) => [c.id, c]));
+    const labelOf = (id) => {
+      if (ctxById.has(id)) return ctxById.get(id).name || id;
+      if (modById.has(id)) return modById.get(id).short_name || modById.get(id).module_name || id;
+      return String(id || "");
+    };
+
+    const modeBar = el("div", { className: "blast-mode-bar" },
+      [
+        ["all", "All"],
+        ["direct", "Direct"],
+        ["upstream", "Upstream ↑"],
+        ["downstream", "Downstream ↓"],
+      ].map(([mode, label]) => el("button", {
+        type: "button",
+        className: `btn btn-sm${state.blastMode === mode ? " btn-active" : ""}`,
+        "aria-pressed": String(state.blastMode === mode),
+        text: label,
+        onClick: () => {
+          state.blastMode = mode;
+          renderInspector();
+          if (state.activeTab === "panel-graph") applyBlastRadiusToCy();
+        },
+      }))
+    );
+
+    const filterDecl = `Assets ${state.includeGenerated ? "included" : "excluded"} · Stubs ${state.showStubs ? "shown" : "hidden"}`;
+    const section = el("div", { className: "insp-section" },
+      el("h4", { className: "insp-section-title", text: "Relational Summary (B4)" }),
+      el("div", { className: "blast-summary-grid" },
+        el("div", { className: "blast-stat-card is-down" }, el("span", { text: `Direct dependencies: ${union.directDown}` }), el("span", { text: `Additional transitive dependencies: ${union.transitiveDown}` })),
+        el("div", { className: "blast-stat-card is-up" }, el("span", { text: `Direct dependents: ${union.directUp}` }), el("span", { text: `Additional transitive dependents: ${union.transitiveUp}` }))
+      ),
+      el("div", { className: "insp-meta", text: `Total Blast Radius: ↑${union.totalUp} / ↓${union.totalDown} · ${filterDecl}` }),
+      modeBar
+    );
+
+    const addRelList = (title, mapObj, pillClass) => {
+      if (!mapObj.size) return;
+      const entries = Array.from(mapObj.entries()).sort((a, b) => a[1].minDist - b[1].minDist || a[0].localeCompare(b[0]));
+      const rows = entries.slice(0, 14).map(([nid, info]) => el("div", { className: "edge-evidence-card" },
+        el("button", {
+          type: "button",
+          className: `pill ${pillClass} pill-btn`,
+          text: `${info.minDist === 1 ? "Direct" : `Hop ${info.minDist}`} · ${labelOf(nid)}`,
+          onClick: () => {
+            const isCtx = ctxById.has(nid);
+            const rec = isCtx ? ctxById.get(nid) : modById.get(nid);
+            if (rec) {
+              selectEntity({
+                kind: isCtx ? "context" : "module",
+                id: rec.id,
+                name: labelOf(rec.id),
+                module: isCtx ? null : rec.id,
+                context: isCtx ? rec.id : rec.context,
+                data: rec,
+              });
+            }
+          },
+        }),
+        info.minDist >= 2 && info.paths.length
+          ? el("span", { className: "blast-path-note", text: `Path: ${info.paths[0].map(labelOf).join(" → ")}` })
+          : null
+      ));
+      section.appendChild(el("div", { className: "edge-evidence-list" }, el("strong", { text: title }), rows));
+    };
+
+    if (state.blastMode === "all" || state.blastMode === "upstream" || state.blastMode === "direct") {
+      addRelList("Upstream Dependents (↑)", union.upstreamMap, "pill-amber");
+    }
+    if (state.blastMode === "all" || state.blastMode === "downstream" || state.blastMode === "direct") {
+      addRelList("Downstream Dependencies (↓)", union.downstreamMap, "pill-blue");
+    }
+    body.appendChild(section);
+  }
+
   function renderInspector() {
     const body = document.getElementById("inspector-body");
     clear(body);
@@ -3653,13 +4912,24 @@
       renderDocumentReaderPanel(body, state.activeDocId);
       return;
     }
+    const commit = getActiveCommit();
+    if (state.showCyclesInInspector && commit) {
+      renderCyclesInspector(body, commit);
+      return;
+    }
+    if (state.selectedEdge && commit) {
+      renderEdgeInspector(body, state.selectedEdge, commit);
+      return;
+    }
+    if (state.selectedIds.length > 1 && commit) {
+      renderMultiSelectBlastSummary(body, commit);
+      return;
+    }
     const sel = state.selected;
     if (!sel) {
       body.appendChild(buildEmptyInspectorGuidance());
       return;
     }
-
-    const commit = getActiveCommit();
     if (!isEntityPresentInCurrentView(sel, commit)) {
       const zLabels = ["Z0 Contexts", "Z1 Modules", "Z2 Classes", "Z3 Call Graph"];
       const viewLabel =
@@ -3776,6 +5046,8 @@
 
     const churnState = getCommitChurnState(commit);
     if (sel.kind === "context" && commit) {
+      renderDeclaredContextDoc(body, data, commit);
+      renderRelationalSummary(body, sel, commit);
       const ctxMods = getVisibleModules(commit).filter((m) => normCtx(m.context) === normCtx(sel.id));
       const popMods = ctxMods.filter((m) => m.is_populated);
       const stubCount = ctxMods.length - popMods.length;
@@ -3921,6 +5193,7 @@
     if (metricPills.length) body.appendChild(el("div", { className: "insp-section" }, el("h4", { className: "insp-section-title", text: "Metrics" }), el("div", { className: "pill-list" }, metricPills)));
 
     if (sel.kind === "module" && commit) {
+      renderRelationalSummary(body, sel, commit);
       const modById = new Map((commit.modules || []).map((m) => [m.id, m]));
       const modByName = new Map((commit.modules || []).map((m) => [m.module_name, m]));
       const rawImports = Array.isArray(data.imports) ? data.imports : [];
