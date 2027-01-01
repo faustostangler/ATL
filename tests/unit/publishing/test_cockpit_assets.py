@@ -3652,3 +3652,559 @@ def test_wave21b_css_selectors() -> None:
     )
     for sel in required_selectors:
         assert sel in css, f"Missing required Wave 21b CSS selector: {sel}"
+
+
+def test_wave22a_template_surface_and_deps_panes() -> None:
+    """Confirm Wave 22a template hooks for #inv-pane-surface and #inv-pane-deps."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    # Investigate mode bar buttons
+    assert 'data-mode="surface"' in html
+    assert "Public Surface" in html
+    assert 'data-mode="deps"' in html
+    assert "External Deps" in html
+
+    required_ids = (
+        'id="inv-pane-surface"',
+        'id="surface-rules-version-badge"',
+        'id="surface-policy-banner"',
+        'id="surface-base-select"',
+        'id="surface-target-select"',
+        'id="surface-summary-pills"',
+        'id="surface-filter-select"',
+        'id="surface-search-input"',
+        'id="surface-changes-table"',
+        'id="surface-changes-tbody"',
+        'id="surface-inventory-table"',
+        'id="surface-inventory-tbody"',
+        'id="inv-pane-deps"',
+    )
+    for token in required_ids:
+        assert token in html, f"Missing required Wave 22a template hook: {token}"
+
+    assert "Rules v1.0.0" in html
+
+    filter_values = (
+        'value="all"',
+        'value="potentially_incompatible"',
+        'value="additive"',
+        'value="cli"',
+        'value="dto_enum"',
+    )
+    for fv in filter_values:
+        assert fv in html, f"Missing required Wave 22a filter option: {fv}"
+
+    # Verify clean placeholder #inv-pane-deps exists and starts hidden.
+    deps_match = re.search(r'<div[^>]*id="inv-pane-deps"[^>]*>', html)
+    assert deps_match is not None
+    assert "hidden" in deps_match.group(0)
+
+
+def test_wave22a_js_contracts_and_zero_innerhtml() -> None:
+    """Verify Wave 22a JS tokens, safe DOM rules, and zero innerHTML."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        'const COMPAT_RULES_VERSION = "1.0.0";',
+        "function diffPublicSurfacesJs(",
+        "function renderSurfacePane(",
+        "function renderDepsPane(",
+        'else if (next === "surface") renderSurfacePane();',
+        'else if (next === "deps") renderDepsPane();',
+        "Exported Symbols",
+        "Potentially Incompatible",
+        "Structural Changes",
+        "Additive",
+        "CLI / Scripts",
+        "Structural change (versioning policy undeclared)",
+        "potentially incompatible under rule ",
+        "PS001",
+        "PS002",
+        "PS003",
+        "PS004",
+        "PS005",
+        "PS006",
+        "PS007",
+        "PS008",
+        "PS009",
+        "PS010",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 22a JS token: {token}"
+
+    assert "innerHTML" not in js
+
+
+def test_wave22a_js_diff_public_surfaces_unit() -> None:
+    """Execute pure `diffPublicSurfacesJs` via Node.js verifying PS001..PS010 and policy honesty."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    ver_decl = re.search(r'const COMPAT_RULES_VERSION = "[^"]+";', js)
+    fn_match = re.search(
+        r"function diffPublicSurfacesJs\(baseSurface, targetSurface\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert ver_decl is not None, "COMPAT_RULES_VERSION not found in atlas.js"
+    assert fn_match is not None, "diffPublicSurfacesJs not found in atlas.js"
+
+    script = (
+        ver_decl.group(0)
+        + "\n"
+        + fn_match.group(0)
+        + """
+const assert = require("assert");
+
+// Declared policy: test PS001..PS010 + additive changes
+const baseDeclared = {
+  rules_version: "1.0.0",
+  versioning_policy: "declared",
+  entries: [
+    {
+      symbol: "pkg.gone",
+      kind: "export",
+      export_source: "__all__",
+      file: "src/pkg/__init__.py",
+      line: 3,
+      signature: "pkg.gone",
+    },
+    {
+      symbol: "pkg.fetch",
+      kind: "callable",
+      export_source: "__all__",
+      file: "src/pkg/client.py",
+      line: 12,
+      signature: "(url: str, timeout: int = 30, mode: str = 'fast') -> Response",
+      params: [
+        { name: "url", kind: "POSITIONAL_OR_KEYWORD", has_default: false, annotation: "str" },
+        {
+          name: "timeout",
+          kind: "POSITIONAL_OR_KEYWORD",
+          has_default: true,
+          default: "30",
+          annotation: "int",
+        },
+        {
+          name: "mode",
+          kind: "POSITIONAL_OR_KEYWORD",
+          has_default: true,
+          default: "'fast'",
+          annotation: "str",
+        },
+      ],
+      return_annotation: "Response",
+    },
+    {
+      symbol: "pkg.ConfigDTO",
+      kind: "dto",
+      export_source: "__all__",
+      file: "src/pkg/dto.py",
+      line: 10,
+      signature: "dataclass ConfigDTO",
+      fields: [
+        { name: "host", annotation: "str", required: true, has_default: false },
+        { name: "port", annotation: "int", required: false, has_default: true, default: "8080" },
+        { name: "old_field", annotation: "str", required: false, has_default: true, default: "''" },
+      ],
+    },
+    {
+      symbol: "pkg.Status",
+      kind: "enum",
+      export_source: "__all__",
+      file: "src/pkg/enums.py",
+      line: 5,
+      signature: "Enum Status",
+      members: [
+        { name: "OK", value: "ok" },
+        { name: "FAIL", value: "fail" },
+        { name: "PENDING", value: "pending" },
+      ],
+    },
+    {
+      symbol: "atl-old",
+      kind: "project_script",
+      export_source: "cli_script",
+      file: "pyproject.toml",
+      line: 40,
+      signature: "atl.cli:old_main",
+    },
+  ],
+};
+
+const targetDeclared = {
+  rules_version: "1.0.0",
+  versioning_policy: "declared",
+  entries: [
+    {
+      symbol: "pkg.fetch",
+      kind: "callable",
+      export_source: "__all__",
+      file: "src/pkg/client.py",
+      line: 14,
+      signature: "(timeout: int, url: bytes, *, retries: int, note: str = '') -> dict",
+      params: [
+        {
+          name: "timeout",
+          kind: "POSITIONAL_OR_KEYWORD",
+          has_default: false,
+          annotation: "int",
+        },
+        {
+          name: "url",
+          kind: "POSITIONAL_OR_KEYWORD",
+          has_default: false,
+          annotation: "bytes",
+        },
+        { name: "retries", kind: "KEYWORD_ONLY", has_default: false, annotation: "int" },
+        {
+          name: "note",
+          kind: "KEYWORD_ONLY",
+          has_default: true,
+          default: "''",
+          annotation: "str",
+        },
+      ],
+      return_annotation: "dict",
+    },
+    {
+      symbol: "pkg.ConfigDTO",
+      kind: "dto",
+      export_source: "__all__",
+      file: "src/pkg/dto.py",
+      line: 11,
+      signature: "dataclass ConfigDTO",
+      fields: [
+        { name: "host", annotation: "str", required: true, has_default: false },
+        { name: "port", annotation: "str", required: true, has_default: false },
+        { name: "extra", annotation: "bool", required: false, has_default: true, default: "False" },
+      ],
+    },
+    {
+      symbol: "pkg.Status",
+      kind: "enum",
+      export_source: "__all__",
+      file: "src/pkg/enums.py",
+      line: 6,
+      signature: "Enum Status",
+      members: [
+        { name: "OK", value: "success" },
+        { name: "PENDING", value: "pending" },
+        { name: "WARN", value: "warn" },
+      ],
+    },
+    {
+      symbol: "pkg.new_helper",
+      kind: "callable",
+      export_source: "public_convention",
+      file: "src/pkg/helpers.py",
+      line: 1,
+      signature: "() -> None",
+      params: [],
+      return_annotation: "None",
+    },
+  ],
+};
+
+const res = diffPublicSurfacesJs(baseDeclared, targetDeclared);
+assert.strictEqual(res.rules_version, "1.0.0");
+assert.strictEqual(res.versioning_policy, "declared");
+
+const ruleIds = new Set(res.changes.map((c) => c.rule_id).filter(Boolean));
+const expectedRules = [
+  "PS001", "PS002", "PS003", "PS004", "PS005",
+  "PS006", "PS007", "PS008", "PS009", "PS010",
+];
+for (const expected of expectedRules) {
+  assert.ok(
+    ruleIds.has(expected),
+    "Expected rule " + expected + " in " + JSON.stringify([...ruleIds])
+  );
+}
+
+const ps001 = res.changes.find((c) => c.rule_id === "PS001");
+assert.strictEqual(ps001.classification, "potentially incompatible under rule PS001");
+assert.strictEqual(ps001.before_loc, "src/pkg/__init__.py:3");
+assert.strictEqual(ps001.is_potentially_incompatible, true);
+
+const ps002 = res.changes.find((c) => c.rule_id === "PS002" && c.symbol === "pkg.fetch");
+assert.strictEqual(ps002.before_loc, "src/pkg/client.py:12");
+assert.strictEqual(ps002.after_loc, "src/pkg/client.py:14");
+
+const addedSym = res.changes.find(
+  (c) => c.symbol === "pkg.new_helper" && c.change_type === "added"
+);
+assert.ok(addedSym);
+assert.strictEqual(addedSym.is_additive, true);
+assert.ok(res.summary.exported_symbols === 4);
+assert.ok(res.summary.potentially_incompatible >= 10);
+assert.ok(res.summary.additive >= 1);
+
+// Determinism check
+const res2 = diffPublicSurfacesJs(baseDeclared, targetDeclared);
+assert.strictEqual(JSON.stringify(res), JSON.stringify(res2));
+
+// Undeclared policy: ZERO "potentially incompatible" or "breaking" verdicts
+const baseUndecl = Object.assign({}, baseDeclared, { versioning_policy: "undeclared" });
+const targetUndecl = Object.assign({}, targetDeclared, { versioning_policy: "undeclared" });
+const resUndecl = diffPublicSurfacesJs(baseUndecl, targetUndecl);
+assert.strictEqual(resUndecl.versioning_policy, "undeclared");
+assert.strictEqual(resUndecl.summary.potentially_incompatible, 0);
+for (const c of resUndecl.changes) {
+  assert.ok(
+    !/potentially incompatible|breaking/i.test(c.classification),
+    "Unexpected verdict: " + c.classification
+  );
+}
+assert.ok(resUndecl.changes.some((c) => c.rule_id === "PS001"));
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave22a_css_selectors_and_inv_pane_card_flex_shrink() -> None:
+    """Verify `.inv-pane > .card { flex-shrink: 0; }` fix and Wave 22a CSS selectors."""
+    css = _read_asset(CSS_PATH)
+
+    flex_match = re.search(r"\.inv-pane\s*>\s*\.card\s*\{[^}]*\}", css)
+    assert flex_match is not None, "Missing .inv-pane > .card rule in atlas.css"
+    assert "flex-shrink: 0;" in flex_match.group(0)
+
+    required_selectors = (
+        ".surface-version-badge",
+        ".surface-policy-banner",
+        ".surface-controls",
+        ".surface-summary-pills",
+        ".surface-filters",
+        ".surface-table-wrap",
+        ".surface-badge-incompat",
+        ".surface-badge-structural",
+        ".surface-badge-additive",
+        ".surface-rule-pill",
+        ".deps-vuln-banner",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 22a CSS selector: {sel}"
+
+
+def test_wave22b_template_deps_pane_and_external_boundary_toggle() -> None:
+    """Confirm Wave 22b template hooks for #inv-pane-deps and #chk-show-external-boundary."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    required_ids = (
+        'id="chk-show-external-boundary"',
+        'id="external-boundary-wrap"',
+        'id="inv-pane-deps"',
+        'id="deps-vulnerability-badge"',
+        'id="deps-vulnerability-banner"',
+        'id="deps-base-select"',
+        'id="deps-summary-pills"',
+        'id="deps-filter-select"',
+        'id="deps-search-input"',
+        'id="deps-table"',
+        'id="deps-tbody"',
+        'id="deps-unresolved-section"',
+        'id="deps-unresolved-table"',
+        'id="deps-unresolved-tbody"',
+        'id="deps-diff-section"',
+        'id="deps-diff-table"',
+        'id="deps-diff-tbody"',
+    )
+    for token in required_ids:
+        assert token in html, f"Missing required Wave 22b template hook: {token}"
+
+    assert "No vulnerability assessment" in html
+    assert "External Boundary" in html
+
+    filter_values = (
+        'value="all"',
+        'value="direct"',
+        'value="transitive"',
+        'value="production"',
+        'value="dev"',
+        'value="vendored"',
+        'value="missing_license"',
+        'value="changed"',
+    )
+    for fv in filter_values:
+        assert fv in html, f"Missing required Wave 22b filter option: {fv}"
+
+    # Verify #inv-pane-deps starts hidden and no longer carries placeholder card class.
+    deps_match = re.search(r'<div[^>]*id="inv-pane-deps"[^>]*>', html)
+    assert deps_match is not None
+    assert "hidden" in deps_match.group(0)
+    assert "deps-placeholder-card" not in html
+
+
+def test_wave22b_js_contracts_and_zero_innerhtml() -> None:
+    """Verify Wave 22b JS tokens, honesty states, external boundary logic, and zero innerHTML."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "function diffExternalDepsJs(",
+        "function renderDepsPane(",
+        'else if (next === "deps") renderDepsPane();',
+        "showExternalBoundary",
+        "chk-show-external-boundary",
+        "ext:",
+        "No vulnerability assessment",
+        "License missing",
+        "Total Packages",
+        "Direct",
+        "Transitive",
+        "Missing License",
+        "Unresolved Imports",
+        "Version Changes",
+        "isExternalBoundary",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 22b JS token: {token}"
+
+    assert "innerHTML" not in js
+    assert "eval(" not in js
+    assert "new Function(" not in js
+    assert "SCX" not in js
+
+
+def test_wave22b_js_diff_external_deps_unit() -> None:
+    """Execute pure `diffExternalDepsJs` via Node.js verifying added, removed, changed deltas."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    fn_match = re.search(
+        r"function diffExternalDepsJs\(baseDeps, targetDeps\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert fn_match is not None, "diffExternalDepsJs not found in atlas.js"
+
+    script = (
+        fn_match.group(0)
+        + """
+const assert = require("assert");
+
+const baseDeps = {
+  packages: [
+    {
+      name: "httpx",
+      ecosystem: "pypi",
+      resolved_version: "0.26.0",
+      scope: "production",
+      direct: true,
+      license: "BSD-3-Clause",
+    },
+    {
+      name: "oldpkg",
+      ecosystem: "pypi",
+      resolved_version: "1.0.0",
+      scope: "dev",
+      direct: true,
+      license: "",
+    },
+    {
+      name: "click",
+      ecosystem: "pypi",
+      resolved_version: "8.1.7",
+      scope: "production",
+      direct: true,
+      license: "BSD-3-Clause",
+    },
+  ],
+};
+const targetDeps = {
+  packages: [
+    {
+      name: "httpx",
+      ecosystem: "pypi",
+      resolved_version: "0.27.0",
+      scope: "production",
+      direct: true,
+      license: "BSD-3-Clause",
+    },
+    {
+      name: "newpkg",
+      ecosystem: "pypi",
+      resolved_version: "0.1.0",
+      scope: "transitive",
+      direct: false,
+      license: "",
+    },
+    {
+      name: "click",
+      ecosystem: "pypi",
+      resolved_version: "8.1.7",
+      scope: "production",
+      direct: true,
+      license: "BSD-3-Clause",
+    },
+  ],
+};
+
+const changes = diffExternalDepsJs(baseDeps, targetDeps);
+assert.strictEqual(changes.length, 3);
+
+const byName = new Map(changes.map((c) => [c.name, c]));
+assert.strictEqual(byName.get("httpx").change_type, "changed");
+assert.strictEqual(byName.get("httpx").before_version, "0.26.0");
+assert.strictEqual(byName.get("httpx").after_version, "0.27.0");
+
+assert.strictEqual(byName.get("oldpkg").change_type, "removed");
+assert.strictEqual(byName.get("oldpkg").before_version, "1.0.0");
+assert.strictEqual(byName.get("oldpkg").after_version, "");
+
+assert.strictEqual(byName.get("newpkg").change_type, "added");
+assert.strictEqual(byName.get("newpkg").before_version, "");
+assert.strictEqual(byName.get("newpkg").after_version, "0.1.0");
+
+// Determinism check
+assert.strictEqual(
+  JSON.stringify(changes),
+  JSON.stringify(diffExternalDepsJs(baseDeps, targetDeps))
+);
+
+// Null/empty resilience
+assert.deepStrictEqual(diffExternalDepsJs(null, null), []);
+assert.strictEqual(diffExternalDepsJs(null, targetDeps).length, 3);
+assert.strictEqual(diffExternalDepsJs(baseDeps, null).length, 3);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave22b_css_selectors() -> None:
+    """Verify Wave 22b CSS selectors for External Dependencies, licenses, paths, and diffs."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".deps-vuln-banner",
+        ".deps-vuln-banner-assessed",
+        ".deps-controls",
+        ".deps-summary-pills",
+        ".deps-filters",
+        ".deps-table-wrap",
+        ".deps-license-missing",
+        ".deps-path-badge",
+        ".deps-consumer-links",
+        ".deps-diff-added",
+        ".deps-diff-removed",
+        ".deps-diff-changed",
+        ".deps-unresolved-wrap",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 22b CSS selector: {sel}"

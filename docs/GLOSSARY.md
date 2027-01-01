@@ -292,6 +292,30 @@ _Avoid_: Untyped config usage, generic reference
 A security-hardened metadata record capturing only the logical name, definition `file:line`, and Configuration Consumers of a secret-named field or environment lookup; never reads `.env`/unversioned local files or host `os.environ`, redacts literal defaults unconditionally to `"[REDACTED_SECRET_DEFAULT]"`, and forbids storing values, excerpts, or reversible hashes.
 _Avoid_: Secret entry, env dump, masked value
 
+**Public Surface**:
+The deterministic inventory of externally exposed repository contracts extracted statically from a snapshot: `__all__` declarations, package exports, callable signatures (parameters, kinds, defaults, type annotations, return types), public DTO fields, enums, CLI commands (`@app.command`), and `[project.scripts]` entries.
+_Avoid_: API dump, public list, guessed exports
+
+**Potentially Incompatible Change**:
+A structural modification detected between two snapshots under a versioned compatibility rule (`COMPAT_RULES_VERSION = "1.0.0"`, `PS001`..`PS010`) labeled `"potentially incompatible under rule <id>"` when a versioning policy is declared, or surfaced as a neutral structural change without a contract-break verdict when versioning policy is undeclared.
+_Avoid_: Proven breaking change, unconditional break verdict
+
+**Resolved External Dependency**:
+A third-party package entry parsed strictly offline from tracked manifests, lockfiles (`pyproject.toml`, `uv.lock`, `package.json`/`package-lock.json`), `THIRD_PARTY_NOTICES.md`, or optional SBOM artifacts with resolved version, `direct` or `transitive` scope, license status (explicit `"License missing"` when absent), and consumer attribution via auditable `IMPORT_TO_PACKAGE_TABLE`.
+_Avoid_: Installed package, runtime pip freeze entry
+
+**Transitive Dependency Path**:
+A cycle-free chain of dependency edges starting at a `direct` declared dependency and terminating at a `transitive` Resolved External Dependency, computed deterministically from lockfile or SBOM graph relations without installer execution or network fetches.
+_Avoid_: Flat sub-dependency list, unbounded crawl
+
+**SBOM Artifact**:
+An optional, repository-derived Software Bill of Materials document in CycloneDX (JSON) or SPDX (JSON) format parsed strictly as inert data to enrich Resolved External Dependency records, license metadata, and dependency graph edges.
+_Avoid_: Executed scan, live registry manifest
+
+**No Vulnerability Assessment**:
+The mandatory explicit vulnerability state displayed whenever no vulnerability report artifact is supplied for a snapshot, ensuring absence of security scan data is never misrepresented as `"safe"`, `"clean"`, or `0` vulnerabilities.
+_Avoid_: Safe by omission, implicit clean status
+
 
 
 

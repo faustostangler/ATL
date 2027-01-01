@@ -873,6 +873,7 @@
     zoomLevel: 0, // 0: Contexts, 1: Modules, 2: Classes, 3: Call Graph
     graphSizeMetric: "uniform",
     showStubs: true,
+    showExternalBoundary: false,
     includeGenerated: false,
     scope: { context: null, module: null, cls: null },
     viewportMemory: {},
@@ -1939,6 +1940,18 @@
     state.configSearchQuery = "";
     state.configSortKey = "name";
     state.configSortDir = "asc";
+    state.surfaceBaseIndex = null;
+    state.surfaceTargetIndex = null;
+    state.surfaceFilter = "all";
+    state.surfaceSearchQuery = "";
+    state.surfaceSortKey = "symbol";
+    state.surfaceSortDir = "asc";
+    state.depsBaseIndex = null;
+    state.depsFilter = "all";
+    state.depsSearchQuery = "";
+    state.depsSortKey = "name";
+    state.depsSortDir = "asc";
+    state.showExternalBoundary = false;
     state.dsmSort = "context_layer";
     state.dsmSearch = "";
     state.dsmCyclesOnly = false;
@@ -2173,6 +2186,15 @@
       state.showStubs = stubChk.checked;
       renderBlueprintGraph();
     });
+
+    const extBoundaryChk = document.getElementById("chk-show-external-boundary");
+    if (extBoundaryChk) {
+      extBoundaryChk.checked = Boolean(state.showExternalBoundary);
+      extBoundaryChk.addEventListener("change", () => {
+        state.showExternalBoundary = extBoundaryChk.checked;
+        renderBlueprintGraph();
+      });
+    }
 
     const genChk = document.getElementById("chk-include-generated");
     if (genChk) {
@@ -4696,6 +4718,62 @@
           },
         });
       }
+
+      // Overlay summarized direct production external packages when toggle is enabled.
+      if (state.showExternalBoundary && commit.external_deps && Array.isArray(commit.external_deps.packages)) {
+        const directProd = commit.external_deps.packages.filter((p) => {
+          if (!p || !p.name) return false;
+          const isDirect = p.direct === true || p.is_direct === true || p.relation === "direct";
+          const scope = String(p.scope || "").toLowerCase();
+          return isDirect && scope === "production";
+        });
+        if (directProd.length) {
+          const extParentId = "zone:external-boundary";
+          addParent(extParentId, "External Boundary (Direct Production)");
+          const modById = new Map((commit.modules || []).map((m) => [m.id, m]));
+          const seenExtEdges = new Set();
+          for (const pkg of directProd) {
+            const pkgName = String(pkg.name);
+            const extId = `ext:${pkgName}`;
+            const ver = String(pkg.resolved_version || pkg.version || "");
+            const label = ver ? `${pkgName}\n${ver}` : pkgName;
+            addNode(
+              extId,
+              extParentId,
+              label,
+              180,
+              52,
+              { fill: "#f0fdfa", stroke: "#0d9488", text: "#115e59", borderStyle: "dashed", borderWidth: 2 },
+              { kind: "external_package", id: extId, name: pkgName, data: pkg },
+              { isExternalBoundary: true }
+            );
+            const consumers = Array.isArray(pkg.consumers) ? pkg.consumers : [];
+            for (const c of consumers) {
+              const modId = typeof c === "string" ? c : String(c.module || c.path || "");
+              const modRec = modById.get(modId);
+              const ctxId = modRec ? modRec.context : "";
+              if (!ctxId || !nodeIds.has(ctxId)) continue;
+              const ek = `${ctxId}->${extId}`;
+              if (seenExtEdges.has(ek)) continue;
+              seenExtEdges.add(ek);
+              elements.push({
+                group: "edges",
+                data: {
+                  id: `e:${ek}`,
+                  source: ctxId,
+                  target: extId,
+                  label: "ext",
+                  color: "#0d9488",
+                  edgeStyle: "dashed",
+                  edgeKind: "external",
+                  weight: 1,
+                  evidences: [],
+                },
+              });
+            }
+          }
+        }
+      }
       for (const m of ruleEval.missingExpected) {
         const s = m.source;
         const t = m.target;
@@ -4876,6 +4954,60 @@
             ruleSource: m.rule_source || "",
           },
         });
+      }
+
+      // Overlay summarized direct production external packages in Z1 when enabled.
+      if (state.showExternalBoundary && commit.external_deps && Array.isArray(commit.external_deps.packages)) {
+        const directProd = commit.external_deps.packages.filter((p) => {
+          if (!p || !p.name) return false;
+          const isDirect = p.direct === true || p.is_direct === true || p.relation === "direct";
+          const scope = String(p.scope || "").toLowerCase();
+          return isDirect && scope === "production";
+        });
+        if (directProd.length) {
+          const extParentId = "zone:external-boundary";
+          addParent(extParentId, "External Boundary (Direct Production)");
+          const seenExtEdges = new Set();
+          for (const pkg of directProd) {
+            const pkgName = String(pkg.name);
+            const extId = `ext:${pkgName}`;
+            const ver = String(pkg.resolved_version || pkg.version || "");
+            const label = ver ? `${pkgName}\n${ver}` : pkgName;
+            addNode(
+              extId,
+              extParentId,
+              label,
+              180,
+              52,
+              { fill: "#f0fdfa", stroke: "#0d9488", text: "#115e59", borderStyle: "dashed", borderWidth: 2 },
+              { kind: "external_package", id: extId, name: pkgName, data: pkg },
+              { isExternalBoundary: true }
+            );
+            const consumers = Array.isArray(pkg.consumers) ? pkg.consumers : [];
+            for (const c of consumers) {
+              const rawMod = typeof c === "string" ? c : String(c.module || c.path || "");
+              const s = modToNodeId.get(rawMod);
+              if (!s) continue;
+              const ek = `${s}->${extId}`;
+              if (seenExtEdges.has(ek)) continue;
+              seenExtEdges.add(ek);
+              elements.push({
+                group: "edges",
+                data: {
+                  id: `e:${ek}`,
+                  source: s,
+                  target: extId,
+                  label: "ext",
+                  color: "#0d9488",
+                  edgeStyle: "dashed",
+                  edgeKind: "external",
+                  weight: 1,
+                  evidences: [],
+                },
+              });
+            }
+          }
+        }
       }
     } else if (state.zoomLevel === 2) {
       let mods = getVisibleModules(commit).filter((m) => state.showStubs || m.is_populated);
@@ -12111,8 +12243,1004 @@
     }
   }
 
+  const COMPAT_RULES_VERSION = "1.0.0";
+
+  function diffPublicSurfacesJs(baseSurface, targetSurface) {
+    const version = (targetSurface && (targetSurface.compat_rules_version || targetSurface.rules_version))
+      || (baseSurface && (baseSurface.compat_rules_version || baseSurface.rules_version))
+      || COMPAT_RULES_VERSION;
+    const rawPolicy = (targetSurface && targetSurface.versioning_policy)
+      || (baseSurface && baseSurface.versioning_policy)
+      || "";
+    const policyDeclared =
+      (targetSurface && targetSurface.versioning_policy_declared === true) ||
+      (baseSurface && baseSurface.versioning_policy_declared === true) ||
+      String(rawPolicy).toLowerCase() === "declared";
+    const versioningPolicy = policyDeclared ? "declared" : "undeclared";
+
+    function normEntries(surf) {
+      const list = surf && Array.isArray(surf.symbols)
+        ? surf.symbols
+        : (surf && Array.isArray(surf.entries) ? surf.entries : []);
+      const out = [];
+      for (const item of list) {
+        if (!item || typeof item !== "object") continue;
+        const symbol = String(item.symbol || item.qualified_name || item.name || "").trim();
+        if (!symbol) continue;
+        const file = String(item.file || item.path || "");
+        const line = Number(item.line || item.lineno || 0);
+        const kind = String(item.kind || "export");
+        const exportSource = String(item.export_source || "public_convention");
+        out.push({
+          symbol,
+          kind,
+          export_source: exportSource,
+          file,
+          line,
+          loc: file ? (line > 0 ? `${file}:${line}` : file) : "",
+          signature: String(item.signature || ""),
+          params: Array.isArray(item.params) ? item.params : [],
+          return_annotation: item.returns != null
+            ? String(item.returns)
+            : (item.return_annotation != null
+              ? String(item.return_annotation)
+              : (item.return_type != null ? String(item.return_type) : "")),
+          fields: Array.isArray(item.fields) ? item.fields : [],
+          members: Array.isArray(item.enum_members)
+            ? item.enum_members
+            : (Array.isArray(item.members) ? item.members : []),
+        });
+      }
+      out.sort((a, b) => a.symbol.localeCompare(b.symbol) || a.kind.localeCompare(b.kind));
+      return out;
+    }
+
+    function makeFinding(ruleId, changeType, kind, symbol, beforeE, afterE, beforeDetail, afterDetail, isAdditive) {
+      let classification = "Additive";
+      let isPotentiallyIncompatible = false;
+      if (!isAdditive) {
+        if (ruleId && versioningPolicy === "declared") {
+          classification = `potentially incompatible under rule ${ruleId}`;
+          isPotentiallyIncompatible = true;
+        } else {
+          classification = "Structural change (versioning policy undeclared)";
+        }
+      }
+      return {
+        rule_id: ruleId || null,
+        rules_version: version,
+        kind: String(kind || "export"),
+        symbol: String(symbol || ""),
+        change_type: changeType,
+        classification,
+        is_potentially_incompatible: isPotentiallyIncompatible,
+        is_additive: Boolean(isAdditive),
+        before_loc: beforeE ? beforeE.loc : "",
+        after_loc: afterE ? afterE.loc : "",
+        before_file: beforeE ? beforeE.file : "",
+        before_line: beforeE ? beforeE.line : 0,
+        after_file: afterE ? afterE.file : "",
+        after_line: afterE ? afterE.line : 0,
+        before_detail: String(beforeDetail || ""),
+        after_detail: String(afterDetail || ""),
+      };
+    }
+
+    function isCliKind(kind) {
+      return kind === "cli_command" || kind === "project_script";
+    }
+
+    const baseEntries = normEntries(baseSurface);
+    const targetEntries = normEntries(targetSurface);
+    const baseMap = new Map(baseEntries.map((e) => [e.symbol, e]));
+    const targetMap = new Map(targetEntries.map((e) => [e.symbol, e]));
+    const allSymbols = Array.from(new Set([...baseMap.keys(), ...targetMap.keys()])).sort();
+    const changes = [];
+
+    for (const sym of allSymbols) {
+      const b = baseMap.get(sym) || null;
+      const t = targetMap.get(sym) || null;
+
+      // Symbol removed: PS010 for CLI/scripts, PS001 for other public symbols.
+      if (b && !t) {
+        const ruleId = isCliKind(b.kind) ? "PS010" : "PS001";
+        changes.push(makeFinding(ruleId, "removed", b.kind, sym, b, null, b.signature || b.kind, "(removed)", false));
+        continue;
+      }
+
+      // Symbol added: additive change.
+      if (!b && t) {
+        changes.push(makeFinding(null, "added", t.kind, sym, null, t, "(absent)", t.signature || t.kind, true));
+        continue;
+      }
+
+      let emittedSpecific = false;
+
+      // Compare callable parameters and return annotations (PS002..PS007).
+      if (b.params.length || t.params.length) {
+        const bParams = new Map(b.params.filter((p) => p && p.name).map((p) => [String(p.name), p]));
+        const tParams = new Map(t.params.filter((p) => p && p.name).map((p) => [String(p.name), p]));
+
+        // PS003: parameter removed or renamed.
+        for (const [pName, bp] of bParams.entries()) {
+          if (!tParams.has(pName)) {
+            emittedSpecific = true;
+            changes.push(makeFinding(
+              "PS003",
+              "modified",
+              t.kind,
+              sym,
+              b,
+              t,
+              `param ${pName}: ${bp.annotation || "Any"}`,
+              `param ${pName} removed`,
+              false
+            ));
+          }
+        }
+
+        // PS002: required parameter added; optional parameter added is additive.
+        for (const [pName, tp] of tParams.entries()) {
+          if (!bParams.has(pName)) {
+            const hasDefault = Boolean(tp.has_default);
+            const pKind = String(tp.kind || "POSITIONAL_OR_KEYWORD");
+            const isVariadic = pKind === "VAR_POSITIONAL" || pKind === "VAR_KEYWORD";
+            if (!hasDefault && !isVariadic) {
+              emittedSpecific = true;
+              changes.push(makeFinding(
+                "PS002",
+                "modified",
+                t.kind,
+                sym,
+                b,
+                t,
+                "(absent)",
+                `required param ${pName}: ${tp.annotation || "Any"}`,
+                false
+              ));
+            } else {
+              emittedSpecific = true;
+              changes.push(makeFinding(
+                null,
+                "modified",
+                t.kind,
+                sym,
+                b,
+                t,
+                "(absent)",
+                `optional param ${pName}${tp.default != null ? "=" + String(tp.default) : ""}`,
+                true
+              ));
+            }
+          }
+        }
+
+        // PS004: positional parameter reordered or parameter kind narrowed.
+        const posKinds = new Set(["POSITIONAL_ONLY", "POSITIONAL_OR_KEYWORD"]);
+        const bPosNames = b.params
+          .filter((p) => p && p.name && posKinds.has(String(p.kind || "POSITIONAL_OR_KEYWORD")) && tParams.has(String(p.name)))
+          .map((p) => String(p.name));
+        const tPosNames = t.params
+          .filter((p) => p && p.name && posKinds.has(String(p.kind || "POSITIONAL_OR_KEYWORD")) && bParams.has(String(p.name)))
+          .map((p) => String(p.name));
+
+        let orderChanged = false;
+        const sharedPosCount = Math.min(bPosNames.length, tPosNames.length);
+        for (let i = 0; i < sharedPosCount; i += 1) {
+          if (bPosNames[i] !== tPosNames[i]) {
+            orderChanged = true;
+            break;
+          }
+        }
+        if (orderChanged) {
+          emittedSpecific = true;
+          changes.push(makeFinding(
+            "PS004",
+            "modified",
+            t.kind,
+            sym,
+            b,
+            t,
+            `positional order: (${bPosNames.join(", ")})`,
+            `positional order: (${tPosNames.join(", ")})`,
+            false
+          ));
+        }
+
+        for (const [pName, bp] of bParams.entries()) {
+          const tp = tParams.get(pName);
+          if (!tp) continue;
+          const bKind = String(bp.kind || "POSITIONAL_OR_KEYWORD");
+          const tKind = String(tp.kind || "POSITIONAL_OR_KEYWORD");
+          if (bKind !== tKind && posKinds.has(bKind) && tKind === "KEYWORD_ONLY") {
+            emittedSpecific = true;
+            changes.push(makeFinding(
+              "PS004",
+              "modified",
+              t.kind,
+              sym,
+              b,
+              t,
+              `param ${pName} kind: ${bKind}`,
+              `param ${pName} kind: ${tKind}`,
+              false
+            ));
+          }
+
+          // PS005: default removed or changed.
+          const bHasDef = Boolean(bp.has_default);
+          const tHasDef = Boolean(tp.has_default);
+          const bDef = bp.default != null ? String(bp.default) : "";
+          const tDef = tp.default != null ? String(tp.default) : "";
+          if ((bHasDef && !tHasDef) || (bHasDef && tHasDef && bDef !== tDef)) {
+            emittedSpecific = true;
+            changes.push(makeFinding(
+              "PS005",
+              "modified",
+              t.kind,
+              sym,
+              b,
+              t,
+              `param ${pName} default: ${bDef || "(present)"}`,
+              tHasDef ? `param ${pName} default: ${tDef}` : `param ${pName} default removed`,
+              false
+            ));
+          }
+
+          // PS006: parameter type annotation narrowed or changed.
+          const bAnn = bp.annotation != null ? String(bp.annotation) : "";
+          const tAnn = tp.annotation != null ? String(tp.annotation) : "";
+          if (bAnn !== tAnn && (bAnn || tAnn)) {
+            emittedSpecific = true;
+            changes.push(makeFinding(
+              "PS006",
+              "modified",
+              t.kind,
+              sym,
+              b,
+              t,
+              `param ${pName}: ${bAnn || "untyped"}`,
+              `param ${pName}: ${tAnn || "untyped"}`,
+              false
+            ));
+          }
+        }
+      }
+
+      // PS007: return type annotation changed.
+      if (b.return_annotation !== t.return_annotation && (b.return_annotation || t.return_annotation)) {
+        emittedSpecific = true;
+        changes.push(makeFinding(
+          "PS007",
+          "modified",
+          t.kind,
+          sym,
+          b,
+          t,
+          `returns ${b.return_annotation || "untyped"}`,
+          `returns ${t.return_annotation || "untyped"}`,
+          false
+        ));
+      }
+
+      // PS008: DTO field removed, made required, or type changed.
+      if (b.fields.length || t.fields.length) {
+        const bFields = new Map(b.fields.filter((f) => f && f.name).map((f) => [String(f.name), f]));
+        const tFields = new Map(t.fields.filter((f) => f && f.name).map((f) => [String(f.name), f]));
+        for (const [fName, bf] of bFields.entries()) {
+          const tf = tFields.get(fName);
+          if (!tf) {
+            emittedSpecific = true;
+            changes.push(makeFinding(
+              "PS008",
+              "modified",
+              t.kind,
+              sym,
+              b,
+              t,
+              `field ${fName}: ${bf.annotation || "Any"}`,
+              `field ${fName} removed`,
+              false
+            ));
+            continue;
+          }
+          const bReq = Boolean(bf.required);
+          const tReq = Boolean(tf.required);
+          const bFType = bf.annotation != null ? String(bf.annotation) : "";
+          const tFType = tf.annotation != null ? String(tf.annotation) : "";
+          if ((!bReq && tReq) || (bFType !== tFType && (bFType || tFType))) {
+            emittedSpecific = true;
+            changes.push(makeFinding(
+              "PS008",
+              "modified",
+              t.kind,
+              sym,
+              b,
+              t,
+              `field ${fName}: ${bFType || "Any"}${bReq ? " (required)" : " (optional)"}`,
+              `field ${fName}: ${tFType || "Any"}${tReq ? " (required)" : " (optional)"}`,
+              false
+            ));
+          }
+        }
+        for (const [fName, tf] of tFields.entries()) {
+          if (!bFields.has(fName)) {
+            emittedSpecific = true;
+            if (tf.required) {
+              changes.push(makeFinding(
+                "PS008",
+                "modified",
+                t.kind,
+                sym,
+                b,
+                t,
+                "(absent)",
+                `required field ${fName}: ${tf.annotation || "Any"}`,
+                false
+              ));
+            } else {
+              changes.push(makeFinding(
+                null,
+                "modified",
+                t.kind,
+                sym,
+                b,
+                t,
+                "(absent)",
+                `optional field ${fName}: ${tf.annotation || "Any"}`,
+                true
+              ));
+            }
+          }
+        }
+      }
+
+      // PS009: Enum member removed or value changed.
+      if (b.members.length || t.members.length) {
+        const bMembers = new Map(b.members.filter((m) => m && m.name).map((m) => [String(m.name), m]));
+        const tMembers = new Map(t.members.filter((m) => m && m.name).map((m) => [String(m.name), m]));
+        for (const [mName, bm] of bMembers.entries()) {
+          const tm = tMembers.get(mName);
+          if (!tm) {
+            emittedSpecific = true;
+            changes.push(makeFinding(
+              "PS009",
+              "modified",
+              t.kind,
+              sym,
+              b,
+              t,
+              `member ${mName}=${String(bm.value)}`,
+              `member ${mName} removed`,
+              false
+            ));
+          } else if (String(bm.value) !== String(tm.value)) {
+            emittedSpecific = true;
+            changes.push(makeFinding(
+              "PS009",
+              "modified",
+              t.kind,
+              sym,
+              b,
+              t,
+              `member ${mName}=${String(bm.value)}`,
+              `member ${mName}=${String(tm.value)}`,
+              false
+            ));
+          }
+        }
+        for (const [mName, tm] of tMembers.entries()) {
+          if (!bMembers.has(mName)) {
+            emittedSpecific = true;
+            changes.push(makeFinding(
+              null,
+              "modified",
+              t.kind,
+              sym,
+              b,
+              t,
+              "(absent)",
+              `member ${mName}=${String(tm.value)}`,
+              true
+            ));
+          }
+        }
+      }
+
+      // Fallback when signature string changed without structured parameter/field/member detail.
+      if (!emittedSpecific && b.signature !== t.signature) {
+        changes.push(makeFinding(
+          null,
+          "modified",
+          t.kind,
+          sym,
+          b,
+          t,
+          b.signature,
+          t.signature,
+          false
+        ));
+      }
+    }
+
+    const cliScripts = targetEntries.filter((e) => isCliKind(e.kind)).length;
+    const potentiallyIncompatible = changes.filter((c) => c.is_potentially_incompatible).length;
+    const additive = changes.filter((c) => c.is_additive).length;
+    const structuralChanges = changes.filter((c) => !c.is_additive).length;
+
+    return {
+      rules_version: version,
+      versioning_policy: versioningPolicy,
+      changes,
+      summary: {
+        exported_symbols: targetEntries.length,
+        potentially_incompatible: potentiallyIncompatible,
+        structural_changes: structuralChanges,
+        additive,
+        cli_scripts: cliScripts,
+      },
+    };
+  }
+
+  function renderSurfacePane() {
+    const versionBadge = document.getElementById("surface-rules-version-badge");
+    const policyBanner = document.getElementById("surface-policy-banner");
+    const baseSel = document.getElementById("surface-base-select");
+    const targetSel = document.getElementById("surface-target-select");
+    const pillsEl = document.getElementById("surface-summary-pills");
+    const changesTbody = document.getElementById("surface-changes-tbody");
+    const invTbody = document.getElementById("surface-inventory-tbody");
+    if (!baseSel || !targetSel || !changesTbody || !invTbody) return;
+
+    const repoRoot = (payload && payload.repo_root) ? String(payload.repo_root) : "";
+    const activeCommit = getActiveCommit();
+    const activeIdx = activeCommit ? activeCommit.index : (commits.length ? commits.length - 1 : 0);
+
+    // Default target to active commit and base to parent[0] (or prior commit index).
+    if (state.surfaceTargetIndex === null || !commits[state.surfaceTargetIndex]) {
+      state.surfaceTargetIndex = activeIdx;
+    }
+    if (state.surfaceBaseIndex === null || !commits[state.surfaceBaseIndex]) {
+      const targetC = commits[state.surfaceTargetIndex] || activeCommit;
+      const parentSha = targetC && Array.isArray(targetC.parents) && targetC.parents.length
+        ? targetC.parents[0]
+        : null;
+      const parentCommit = parentSha ? commits.find((c) => c.sha === parentSha) : null;
+      if (parentCommit) state.surfaceBaseIndex = parentCommit.index;
+      else if (state.surfaceTargetIndex > 0) state.surfaceBaseIndex = state.surfaceTargetIndex - 1;
+      else state.surfaceBaseIndex = state.surfaceTargetIndex;
+    }
+
+    // Populate base and target commit selectors.
+    const populateSelect = (sel, selectedIdx) => {
+      clear(sel);
+      for (const c of commits) {
+        const shortSha = String(c.sha || "").slice(0, 7);
+        const subj = String(c.subject || "").slice(0, 48);
+        sel.appendChild(el("option", {
+          value: String(c.index),
+          text: `#${c.index} ${shortSha} ${subj}`,
+          selected: c.index === selectedIdx,
+        }));
+      }
+      sel.value = String(selectedIdx);
+    };
+    populateSelect(baseSel, state.surfaceBaseIndex);
+    populateSelect(targetSel, state.surfaceTargetIndex);
+
+    const baseCommit = commits[state.surfaceBaseIndex] || null;
+    const targetCommit = commits[state.surfaceTargetIndex] || null;
+    const baseSurface = baseCommit && baseCommit.public_surface ? baseCommit.public_surface : null;
+    const targetSurface = targetCommit && targetCommit.public_surface ? targetCommit.public_surface : null;
+    const diff = diffPublicSurfacesJs(baseSurface, targetSurface);
+
+    if (versionBadge) {
+      versionBadge.textContent = `Rules v${diff.rules_version}`;
+    }
+    if (policyBanner) {
+      if (diff.versioning_policy === "declared") {
+        policyBanner.textContent = "Versioning policy declared: potentially incompatible structural changes are labeled with their compatibility rule ID.";
+      } else {
+        policyBanner.textContent = "Versioning policy undeclared: structural changes are reported neutrally with rule references and zero contract-break verdict.";
+      }
+    }
+
+    if (pillsEl) {
+      clear(pillsEl);
+      const s = diff.summary;
+      pillsEl.appendChild(el("span", { className: "pill pill-indigo", text: `Exported Symbols: ${s.exported_symbols}` }));
+      pillsEl.appendChild(el("span", {
+        className: s.potentially_incompatible > 0 ? "surface-badge-incompat" : "pill pill-slate",
+        text: `Potentially Incompatible: ${s.potentially_incompatible}`,
+      }));
+      pillsEl.appendChild(el("span", {
+        className: s.structural_changes > 0 ? "surface-badge-structural" : "pill pill-slate",
+        text: `Structural Changes: ${s.structural_changes}`,
+      }));
+      pillsEl.appendChild(el("span", {
+        className: s.additive > 0 ? "surface-badge-additive" : "pill pill-slate",
+        text: `Additive: ${s.additive}`,
+      }));
+      pillsEl.appendChild(el("span", { className: "pill pill-blue", text: `CLI / Scripts: ${s.cli_scripts}` }));
+    }
+
+    const filterKey = state.surfaceFilter || "all";
+    const q = String(state.surfaceSearchQuery || "").trim().toLowerCase();
+    const isCliEntry = (kind, exportSource) =>
+      kind === "cli_command" ||
+      kind === "cli_script" ||
+      kind === "project_script" ||
+      exportSource === "cli_command" ||
+      exportSource === "project.scripts";
+    const isDtoEnumEntry = (kind) => kind === "dto" || kind === "enum";
+
+    function buildLocNode(loc, file, line) {
+      if (!loc) return el("span", { className: "insp-meta", text: "—" });
+      const href = repoRoot && file && line > 0 ? buildSafeEditorHref(repoRoot, file, line) : "";
+      if (href) {
+        return el("a", { className: "mono", href, text: loc, title: "Open in editor" });
+      }
+      return el("span", { className: "mono", text: loc });
+    }
+
+    // Filter and render Structural Changes Table.
+    const filteredChanges = diff.changes.filter((c) => {
+      if (filterKey === "potentially_incompatible" && !c.is_potentially_incompatible) return false;
+      if (filterKey === "additive" && !c.is_additive) return false;
+      if (filterKey === "cli" && !isCliEntry(c.kind)) return false;
+      if (filterKey === "dto_enum" && !isDtoEnumEntry(c.kind)) return false;
+      if (q) {
+        const hay = [
+          c.rule_id || "",
+          c.symbol || "",
+          c.kind || "",
+          c.classification || "",
+          c.before_loc || "",
+          c.after_loc || "",
+          c.before_detail || "",
+          c.after_detail || "",
+        ].join(" ").toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    clear(changesTbody);
+    if (!filteredChanges.length) {
+      const msg = (baseSurface || targetSurface)
+        ? "No public surface changes match the current filters."
+        : "No public surface metadata collected for this snapshot pair.";
+      changesTbody.appendChild(el("tr", {},
+        el("td", { colspan: "5", className: "empty-copy", text: msg })
+      ));
+    } else {
+      for (const c of filteredChanges) {
+        const badgeCls = c.is_potentially_incompatible
+          ? "surface-badge-incompat"
+          : (c.is_additive ? "surface-badge-additive" : "surface-badge-structural");
+        const locsNode = el("div", { className: "surface-loc-links" },
+          el("div", {}, el("span", { className: "insp-meta", text: "Before: " }), buildLocNode(c.before_loc, c.before_file, c.before_line)),
+          el("div", {}, el("span", { className: "insp-meta", text: "After: " }), buildLocNode(c.after_loc, c.after_file, c.after_line))
+        );
+        changesTbody.appendChild(el("tr", {},
+          el("td", {},
+            c.rule_id
+              ? el("span", { className: "surface-rule-pill", text: `${c.rule_id} · v${c.rules_version}` })
+              : el("span", { className: "pill pill-slate mono", text: `v${c.rules_version}` })
+          ),
+          el("td", { className: "mono", text: c.symbol }),
+          el("td", {}, el("span", { className: badgeCls, text: c.classification })),
+          el("td", { className: "mono", text: `${c.before_detail || "—"} → ${c.after_detail || "—"}` }),
+          el("td", {}, locsNode)
+        ));
+      }
+    }
+
+    // Filter, sort, and render Declared Public Surface Inventory Table.
+    const rawEntries = targetSurface && Array.isArray(targetSurface.symbols)
+      ? targetSurface.symbols
+      : (targetSurface && Array.isArray(targetSurface.entries) ? targetSurface.entries : []);
+    const filteredEntries = rawEntries.filter((item) => {
+      if (!item || typeof item !== "object") return false;
+      const kind = String(item.kind || "export");
+      if (filterKey === "cli" && !isCliEntry(kind, item.export_source)) return false;
+      if (filterKey === "dto_enum" && !isDtoEnumEntry(kind)) return false;
+      if (filterKey === "potentially_incompatible" || filterKey === "additive") return false;
+      if (q) {
+        const hay = [
+          item.symbol || item.name || "",
+          kind,
+          item.export_source || "",
+          item.signature || "",
+          item.file || item.path || "",
+        ].join(" ").toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const sortKey = state.surfaceSortKey || "symbol";
+    const dirMul = state.surfaceSortDir === "desc" ? -1 : 1;
+    filteredEntries.sort((a, b) => {
+      let cmp = 0;
+      if (sortKey === "symbol") cmp = String(a.symbol || a.name || "").localeCompare(String(b.symbol || b.name || ""));
+      else if (sortKey === "kind") cmp = String(a.kind || "").localeCompare(String(b.kind || ""));
+      else if (sortKey === "export_source") cmp = String(a.export_source || "").localeCompare(String(b.export_source || ""));
+      else if (sortKey === "location") cmp = `${a.file || a.path || ""}:${a.line || a.lineno || 0}`.localeCompare(`${b.file || b.path || ""}:${b.line || b.lineno || 0}`);
+      return cmp * dirMul;
+    });
+
+    clear(invTbody);
+    if (!filteredEntries.length) {
+      const msg = targetSurface
+        ? "No declared public surface symbols match the current filters."
+        : "No public surface metadata collected for this snapshot.";
+      invTbody.appendChild(el("tr", {},
+        el("td", { colspan: "5", className: "empty-copy", text: msg })
+      ));
+    } else {
+      for (const item of filteredEntries) {
+        const file = String(item.file || item.path || "");
+        const line = Number(item.line || item.lineno || 0);
+        const loc = file ? (line > 0 ? `${file}:${line}` : file) : "";
+        const enumList = Array.isArray(item.enum_members)
+          ? item.enum_members
+          : (Array.isArray(item.members) ? item.members : []);
+        const fieldsSummary = Array.isArray(item.fields) && item.fields.length
+          ? item.fields.map((f) => `${f.name}: ${f.annotation || "Any"}`).join(", ")
+          : (enumList.length
+            ? enumList.map((m) => `${m.name}=${String(m.value)}`).join(", ")
+            : "");
+        const sigText = String(item.signature || fieldsSummary || "—");
+        invTbody.appendChild(el("tr", {},
+          el("td", { className: "mono", text: String(item.symbol || item.name || "") }),
+          el("td", {}, el("span", { className: "pill pill-slate mono", text: String(item.kind || "export") })),
+          el("td", { className: "mono", text: String(item.export_source || "public_convention") }),
+          el("td", { className: "mono", text: sigText }),
+          el("td", {}, buildLocNode(loc, file, line))
+        ));
+      }
+    }
+  }
+
+  function diffExternalDepsJs(baseDeps, targetDeps) {
+    const baseList = baseDeps && Array.isArray(baseDeps.packages) ? baseDeps.packages : [];
+    const targetList = targetDeps && Array.isArray(targetDeps.packages) ? targetDeps.packages : [];
+
+    // Normalize package identity by ecosystem and lowercased distribution name.
+    const pkgKey = (p) => `${String(p.ecosystem || "pypi").toLowerCase()}:${String(p.name || "").toLowerCase()}`;
+    const pkgVer = (p) => String(p.resolved_version || p.version || "");
+    const pkgScope = (p) => String(p.scope || ((p.direct === true || p.is_direct === true || p.relation === "direct") ? "production" : "transitive"));
+
+    const baseMap = new Map();
+    for (const p of baseList) {
+      if (p && p.name) baseMap.set(pkgKey(p), p);
+    }
+    const targetMap = new Map();
+    for (const p of targetList) {
+      if (p && p.name) targetMap.set(pkgKey(p), p);
+    }
+
+    const keys = Array.from(new Set([...baseMap.keys(), ...targetMap.keys()])).sort();
+    const changes = [];
+    for (const key of keys) {
+      const b = baseMap.get(key) || null;
+      const t = targetMap.get(key) || null;
+      if (b && !t) {
+        changes.push({
+          name: String(b.name),
+          ecosystem: String(b.ecosystem || "pypi"),
+          change_type: "removed",
+          before_version: pkgVer(b),
+          after_version: "",
+          scope_before: pkgScope(b),
+          scope_after: "",
+          license_before: String(b.license || b.license_value || ""),
+          license_after: "",
+        });
+      } else if (!b && t) {
+        changes.push({
+          name: String(t.name),
+          ecosystem: String(t.ecosystem || "pypi"),
+          change_type: "added",
+          before_version: "",
+          after_version: pkgVer(t),
+          scope_before: "",
+          scope_after: pkgScope(t),
+          license_before: "",
+          license_after: String(t.license || t.license_value || ""),
+        });
+      } else if (b && t) {
+        const bv = pkgVer(b);
+        const tv = pkgVer(t);
+        if (bv !== tv) {
+          changes.push({
+            name: String(t.name || b.name),
+            ecosystem: String(t.ecosystem || b.ecosystem || "pypi"),
+            change_type: "changed",
+            before_version: bv,
+            after_version: tv,
+            scope_before: pkgScope(b),
+            scope_after: pkgScope(t),
+            license_before: String(b.license || b.license_value || ""),
+            license_after: String(t.license || t.license_value || ""),
+          });
+        }
+      }
+    }
+    return changes;
+  }
+
+  function renderDepsPane() {
+    const vulnBadge = document.getElementById("deps-vulnerability-badge");
+    const vulnBanner = document.getElementById("deps-vulnerability-banner");
+    const baseSel = document.getElementById("deps-base-select");
+    const pillsEl = document.getElementById("deps-summary-pills");
+    const tbody = document.getElementById("deps-tbody");
+    const diffTbody = document.getElementById("deps-diff-tbody");
+    const unresTbody = document.getElementById("deps-unresolved-tbody");
+    if (!baseSel || !tbody || !diffTbody || !unresTbody) return;
+
+    const activeCommit = getActiveCommit();
+    const activeIdx = activeCommit ? activeCommit.index : (commits.length ? commits.length - 1 : 0);
+
+    // Default base snapshot to parent[0] or prior commit index.
+    if (state.depsBaseIndex === null || !commits[state.depsBaseIndex]) {
+      const parentSha = activeCommit && Array.isArray(activeCommit.parents) && activeCommit.parents.length
+        ? activeCommit.parents[0]
+        : null;
+      const parentCommit = parentSha ? commits.find((c) => c.sha === parentSha) : null;
+      if (parentCommit) state.depsBaseIndex = parentCommit.index;
+      else if (activeIdx > 0) state.depsBaseIndex = activeIdx - 1;
+      else state.depsBaseIndex = activeIdx;
+    }
+
+    // Populate base snapshot selector.
+    clear(baseSel);
+    for (const c of commits) {
+      const shortSha = String(c.sha || "").slice(0, 7);
+      const subj = String(c.subject || "").slice(0, 48);
+      baseSel.appendChild(el("option", {
+        value: String(c.index),
+        text: `#${c.index} ${shortSha} ${subj}`,
+        selected: c.index === state.depsBaseIndex,
+      }));
+    }
+    baseSel.value = String(state.depsBaseIndex);
+
+    const baseCommit = commits[state.depsBaseIndex] || null;
+    const baseDeps = baseCommit && baseCommit.external_deps ? baseCommit.external_deps : null;
+    const targetDeps = activeCommit && activeCommit.external_deps ? activeCommit.external_deps : null;
+    const rawPackages = targetDeps && Array.isArray(targetDeps.packages) ? targetDeps.packages : [];
+    const unresolved = targetDeps && Array.isArray(targetDeps.unresolved_imports) ? targetDeps.unresolved_imports : [];
+
+    // Compute live version diff against selected base snapshot.
+    const versionDiff = diffExternalDepsJs(baseDeps, targetDeps);
+    const changedNameSet = new Set(versionDiff.map((d) => String(d.name || "").toLowerCase()));
+
+    // Render explicit fail-closed vulnerability banner.
+    const vuln = targetDeps && targetDeps.vulnerability_status ? targetDeps.vulnerability_status : null;
+    const isAssessed = Boolean(vuln && vuln.assessed === true && (vuln.source || vuln.updated_at));
+    if (vulnBadge) {
+      vulnBadge.className = isAssessed ? "pill pill-blue" : "pill pill-amber";
+      vulnBadge.textContent = isAssessed
+        ? `Assessed: ${vuln.source || "artifact"}`
+        : "No vulnerability assessment";
+    }
+    if (vulnBanner) {
+      vulnBanner.className = isAssessed ? "deps-vuln-banner deps-vuln-banner-assessed" : "deps-vuln-banner";
+      if (isAssessed) {
+        const count = Array.isArray(vuln.findings) ? vuln.findings.length : Number(vuln.finding_count || 0);
+        vulnBanner.textContent = `Vulnerability report supplied (${vuln.source || "unknown source"}, updated ${vuln.updated_at || "unknown date"}): ${count} reported finding(s).`;
+      } else {
+        const reason = (vuln && vuln.reason)
+          ? String(vuln.reason)
+          : "No structured vulnerability artifact supplied; absence of warnings does not prove safety.";
+        vulnBanner.textContent = `No vulnerability assessment: ${reason}`;
+      }
+    }
+
+    // Compute summary metrics across target packages.
+    const isDirectPkg = (p) => p.direct === true || p.is_direct === true || p.relation === "direct";
+    const isLicenseMissing = (p) => {
+      if (p.license_missing === true || p.license_status === "License missing") return true;
+      const val = String(p.license || p.license_value || "").trim();
+      return !val || val === "License missing";
+    };
+    const directCount = rawPackages.filter(isDirectPkg).length;
+    const transitiveCount = rawPackages.length - directCount;
+    const missingLicCount = rawPackages.filter(isLicenseMissing).length;
+
+    if (pillsEl) {
+      clear(pillsEl);
+      pillsEl.appendChild(el("span", { className: "pill pill-indigo", text: `Total Packages: ${rawPackages.length}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-blue", text: `Direct: ${directCount}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-slate", text: `Transitive: ${transitiveCount}` }));
+      pillsEl.appendChild(el("span", {
+        className: missingLicCount > 0 ? "deps-license-missing" : "pill pill-slate",
+        text: `Missing License: ${missingLicCount}`,
+      }));
+      pillsEl.appendChild(el("span", {
+        className: unresolved.length > 0 ? "deps-diff-changed" : "pill pill-slate",
+        text: `Unresolved Imports: ${unresolved.length}`,
+      }));
+      pillsEl.appendChild(el("span", {
+        className: versionDiff.length > 0 ? "pill pill-blue" : "pill pill-slate",
+        text: `Version Changes: ${versionDiff.length}`,
+      }));
+    }
+
+    // Build lookup for clickable consumer module links.
+    const modById = new Map(((activeCommit && activeCommit.modules) || []).map((m) => [m.id, m]));
+    const modByPath = new Map(((activeCommit && activeCommit.modules) || []).map((m) => [m.path, m]));
+
+    const filterKey = state.depsFilter || "all";
+    const q = String(state.depsSearchQuery || "").trim().toLowerCase();
+    const filtered = rawPackages.filter((p) => {
+      if (!p || !p.name) return false;
+      const direct = isDirectPkg(p);
+      const scope = String(p.scope || (direct ? "production" : "transitive")).toLowerCase();
+      const missingLic = isLicenseMissing(p);
+      if (filterKey === "direct" && !direct) return false;
+      if (filterKey === "transitive" && direct) return false;
+      if (filterKey === "production" && scope !== "production") return false;
+      if (filterKey === "dev" && scope !== "dev") return false;
+      if (filterKey === "vendored" && scope !== "vendored") return false;
+      if (filterKey === "missing_license" && !missingLic) return false;
+      if (filterKey === "changed" && !changedNameSet.has(String(p.name).toLowerCase())) return false;
+      if (q) {
+        const consumerStr = Array.isArray(p.consumers)
+          ? p.consumers.map((c) => (typeof c === "string" ? c : `${c.module || ""} ${c.path || ""}`)).join(" ")
+          : "";
+        const hay = [
+          p.name || "",
+          p.ecosystem || "",
+          p.declared_spec || p.spec || "",
+          p.resolved_version || p.version || "",
+          scope,
+          missingLic ? "license missing" : String(p.license || p.license_value || ""),
+          p.manifest_source || p.source || "",
+          consumerStr,
+        ].join(" ").toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const sortKey = state.depsSortKey || "name";
+    const dirMul = state.depsSortDir === "desc" ? -1 : 1;
+    filtered.sort((a, b) => {
+      let cmp = 0;
+      if (sortKey === "name") cmp = String(a.name || "").localeCompare(String(b.name || ""));
+      else if (sortKey === "spec") cmp = String(a.declared_spec || a.spec || "").localeCompare(String(b.declared_spec || b.spec || ""));
+      else if (sortKey === "version") cmp = String(a.resolved_version || a.version || "").localeCompare(String(b.resolved_version || b.version || ""));
+      else if (sortKey === "relation") cmp = Number(isDirectPkg(b)) - Number(isDirectPkg(a));
+      else if (sortKey === "scope") cmp = String(a.scope || "").localeCompare(String(b.scope || ""));
+      else if (sortKey === "license") cmp = String(isLicenseMissing(a) ? "License missing" : (a.license || a.license_value || "")).localeCompare(String(isLicenseMissing(b) ? "License missing" : (b.license || b.license_value || "")));
+      else if (sortKey === "consumers") cmp = (Array.isArray(a.consumers) ? a.consumers.length : 0) - (Array.isArray(b.consumers) ? b.consumers.length : 0);
+      else if (sortKey === "source") cmp = String(a.manifest_source || a.source || "").localeCompare(String(b.manifest_source || b.source || ""));
+      return cmp * dirMul;
+    });
+
+    clear(tbody);
+    if (!filtered.length) {
+      const msg = targetDeps
+        ? "No external dependencies match the current filters."
+        : "No external dependency metadata collected for this snapshot.";
+      tbody.appendChild(el("tr", {}, el("td", { colspan: "8", className: "empty-copy", text: msg })));
+    } else {
+      for (const p of filtered) {
+        const direct = isDirectPkg(p);
+        const scope = String(p.scope || (direct ? "production" : "transitive"));
+        const missingLic = isLicenseMissing(p);
+        const licText = missingLic ? "License missing" : String(p.license || p.license_value || "");
+        const paths = Array.isArray(p.dependency_paths)
+          ? p.dependency_paths
+          : (Array.isArray(p.transitive_paths)
+            ? p.transitive_paths
+            : (Array.isArray(p.shortest_path) && p.shortest_path.length ? [p.shortest_path] : (Array.isArray(p.dependency_path) && p.dependency_path.length ? [p.dependency_path] : [])));
+
+        const relCell = el("td", {},
+          el("span", { className: direct ? "pill pill-blue" : "pill pill-slate", text: direct ? "Direct" : "Transitive" })
+        );
+        if (!direct && paths.length) {
+          const pathWrap = el("div", { className: "deps-path-badges" });
+          for (const chain of paths.slice(0, 2)) {
+            const chainText = Array.isArray(chain) ? chain.join(" → ") : String(chain);
+            pathWrap.appendChild(el("span", { className: "deps-path-badge", text: chainText }));
+          }
+          relCell.appendChild(pathWrap);
+        }
+
+        const consumersWrap = el("div", { className: "deps-consumer-links" });
+        const consumers = Array.isArray(p.consumers) ? p.consumers : [];
+        if (!consumers.length) {
+          consumersWrap.appendChild(el("span", { className: "insp-meta", text: "—" }));
+        } else {
+          for (const c of consumers.slice(0, 6)) {
+            const modId = typeof c === "string" ? c : String(c.module || "");
+            const modPath = typeof c === "string" ? "" : String(c.path || "");
+            const rec = modById.get(modId) || (modPath ? modByPath.get(modPath) : null);
+            const label = (rec && (rec.short_name || rec.module_name)) || modId || modPath;
+            if (rec) {
+              consumersWrap.appendChild(el("button", {
+                type: "button",
+                className: "deps-consumer-link",
+                text: label,
+                onClick: () => selectEntity({
+                  kind: "module",
+                  id: rec.id,
+                  name: rec.short_name || rec.module_name || rec.id,
+                  context: rec.context,
+                  module: rec.id,
+                  data: rec,
+                }),
+              }));
+            } else {
+              consumersWrap.appendChild(el("span", { className: "mono", text: label }));
+            }
+          }
+          if (consumers.length > 6) {
+            consumersWrap.appendChild(el("span", { className: "insp-meta", text: `+${consumers.length - 6}` }));
+          }
+        }
+
+        tbody.appendChild(el("tr", {},
+          el("td", { className: "mono", text: String(p.name) }),
+          el("td", { className: "mono", text: String(p.declared_spec || p.spec || "—") }),
+          el("td", { className: "mono", text: String(p.resolved_version || p.version || "—") }),
+          relCell,
+          el("td", {}, el("span", { className: "pill pill-slate mono", text: scope })),
+          el("td", {}, el("span", { className: missingLic ? "deps-license-missing" : "deps-license-ok", text: licText })),
+          el("td", {}, consumersWrap),
+          el("td", { className: "mono", text: String(p.manifest_source || p.source || "—") })
+        ));
+      }
+    }
+
+    // Render version diff table (before -> after).
+    clear(diffTbody);
+    if (!versionDiff.length) {
+      diffTbody.appendChild(el("tr", {},
+        el("td", { colspan: "5", className: "empty-copy", text: "No external dependency version changes between selected snapshots." })
+      ));
+    } else {
+      for (const d of versionDiff) {
+        const badgeCls = d.change_type === "added"
+          ? "deps-diff-added"
+          : (d.change_type === "removed" ? "deps-diff-removed" : "deps-diff-changed");
+        diffTbody.appendChild(el("tr", {},
+          el("td", { className: "mono", text: d.name }),
+          el("td", { className: "mono", text: d.ecosystem }),
+          el("td", {}, el("span", { className: badgeCls, text: d.change_type })),
+          el("td", { className: "mono", text: `${d.before_version || "—"} → ${d.after_version || "—"}` }),
+          el("td", { className: "mono", text: d.scope_after || d.scope_before || "—" })
+        ));
+      }
+    }
+
+    // Render explicit unresolved external imports table.
+    clear(unresTbody);
+    if (!unresolved.length) {
+      unresTbody.appendChild(el("tr", {},
+        el("td", { colspan: "2", className: "empty-copy", text: "No unresolved external imports detected." })
+      ));
+    } else {
+      for (const item of unresolved) {
+        const impName = String(item.import_name || item.name || "");
+        const modsText = Array.isArray(item.modules)
+          ? item.modules.join(", ")
+          : (item.file ? (item.line ? `${item.file}:${item.line}` : item.file) : String(item.module || ""));
+        unresTbody.appendChild(el("tr", {},
+          el("td", { className: "mono", text: impName }),
+          el("td", { className: "mono", text: modsText || "—" })
+        ));
+      }
+    }
+  }
+
   function setInvestigateMode(mode) {
-    const valid = ["query", "compare", "paths", "simulate", "notebook", "effects", "config"];
+    const valid = ["query", "compare", "paths", "simulate", "notebook", "effects", "config", "surface", "deps"];
     const next = valid.includes(mode) ? mode : "query";
     state.investigateMode = next;
     document.querySelectorAll(".inv-mode-btn").forEach((btn) => {
@@ -12130,6 +13258,8 @@
       else if (next === "notebook") renderNotebookPane();
       else if (next === "effects") renderEffectsPane();
       else if (next === "config") renderConfigPane();
+      else if (next === "surface") renderSurfacePane();
+      else if (next === "deps") renderDepsPane();
     }
   }
 
@@ -13728,6 +14858,81 @@
           state.configSortDir = nextKey === "required" || nextKey === "doc" || nextKey === "secret" || nextKey === "consumers" ? "desc" : "asc";
         }
         renderConfigPane();
+      });
+    });
+
+    const surfBaseSel = document.getElementById("surface-base-select");
+    if (surfBaseSel) {
+      surfBaseSel.addEventListener("change", () => {
+        state.surfaceBaseIndex = Number(surfBaseSel.value);
+        renderSurfacePane();
+      });
+    }
+    const surfTargetSel = document.getElementById("surface-target-select");
+    if (surfTargetSel) {
+      surfTargetSel.addEventListener("change", () => {
+        state.surfaceTargetIndex = Number(surfTargetSel.value);
+        renderSurfacePane();
+      });
+    }
+    const surfFilterSel = document.getElementById("surface-filter-select");
+    if (surfFilterSel) {
+      surfFilterSel.addEventListener("change", () => {
+        state.surfaceFilter = surfFilterSel.value || "all";
+        renderSurfacePane();
+      });
+    }
+    const surfSearch = document.getElementById("surface-search-input");
+    if (surfSearch) {
+      surfSearch.addEventListener("input", () => {
+        state.surfaceSearchQuery = surfSearch.value || "";
+        renderSurfacePane();
+      });
+    }
+    document.querySelectorAll(".surface-sort-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextKey = btn.dataset.sort || "symbol";
+        if (state.surfaceSortKey === nextKey) {
+          state.surfaceSortDir = state.surfaceSortDir === "asc" ? "desc" : "asc";
+        } else {
+          state.surfaceSortKey = nextKey;
+          state.surfaceSortDir = "asc";
+        }
+        renderSurfacePane();
+      });
+    });
+
+    const depsBaseSel = document.getElementById("deps-base-select");
+    if (depsBaseSel) {
+      depsBaseSel.addEventListener("change", () => {
+        state.depsBaseIndex = Number(depsBaseSel.value);
+        renderDepsPane();
+      });
+    }
+    const depsFilterSel = document.getElementById("deps-filter-select");
+    if (depsFilterSel) {
+      depsFilterSel.addEventListener("change", () => {
+        state.depsFilter = depsFilterSel.value || "all";
+        renderDepsPane();
+      });
+    }
+    const depsSearch = document.getElementById("deps-search-input");
+    if (depsSearch) {
+      depsSearch.addEventListener("input", () => {
+        state.depsSearchQuery = depsSearch.value || "";
+        renderDepsPane();
+      });
+    }
+    document.querySelectorAll(".deps-sort-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextKey = btn.dataset.sort || "name";
+        if (state.depsSortKey === nextKey) {
+          state.depsSortDir = state.depsSortDir === "asc" ? "desc" : "asc";
+        } else {
+          state.depsSortKey = nextKey;
+          state.depsSortDir = nextKey === "consumers" ? "desc" : "asc";
+        }
+        renderDepsPane();
       });
     });
   }
