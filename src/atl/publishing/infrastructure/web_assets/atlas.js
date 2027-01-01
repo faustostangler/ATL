@@ -454,36 +454,86 @@
     }
   }
 
+  const VALID_INGESTION_STATES = new Set(["ready", "queued", "partial", "failed"]);
+
+  function getCommitIngestionState(commit) {
+    const raw = commit && typeof commit.ingestion_state === "string"
+      ? commit.ingestion_state.trim().toLowerCase()
+      : "ready";
+    return VALID_INGESTION_STATES.has(raw) ? raw : "ready";
+  }
+
+  function formatDiffOptionLabel(commit, branchObj, posNumber) {
+    const sha = (commit && (commit.short_sha || String(commit.sha || "").slice(0, 7))) || "unknown";
+    const posPart = typeof posNumber === "number" && posNumber > 0 ? `#${posNumber}` : "";
+    const branchCode = branchObj && branchObj.branch_code ? branchObj.branch_code : "";
+    const branchName = branchObj && branchObj.name ? branchObj.name : "";
+    const branchPart = branchCode ? `${branchCode} ${branchName}`.trim() : branchName;
+    const subj = trunc((commit && commit.subject) || "", 30);
+    return [sha, posPart, branchPart, subj].filter(Boolean).join(" · ");
+  }
+
   function normalizeBranchesForPayload(rawPayload, commitList) {
-    if (Array.isArray(rawPayload.branches) && rawPayload.branches.length > 0) {
-      return rawPayload.branches.map((b) => {
-        const validIndices = Array.isArray(b.commit_indices)
-          ? b.commit_indices.filter((i) => typeof i === "number" && i >= 0 && i < commitList.length)
-          : [];
-        return {
-          name: String(b.name || "HEAD"),
-          tip_sha: String(b.tip_sha || ""),
-          full_tip_sha: String(b.full_tip_sha || ""),
-          is_default: Boolean(b.is_default),
-          is_current: Boolean(b.is_current),
-          commit_indices: validIndices,
-          commit_count: typeof b.commit_count === "number" ? b.commit_count : validIndices.length,
-          unique_commit_count: typeof b.unique_commit_count === "number" ? b.unique_commit_count : 0,
-        };
+    const rawList = Array.isArray(rawPayload && rawPayload.branches) && rawPayload.branches.length > 0
+      ? rawPayload.branches
+      : [
+        {
+          name: String((rawPayload && (rawPayload.default_branch || rawPayload.head_sha)) || "HEAD"),
+          tip_sha: String((rawPayload && rawPayload.head_sha) || ""),
+          full_tip_sha: "",
+          is_default: true,
+          is_current: true,
+          commit_indices: commitList.map((_, i) => i),
+          commit_count: commitList.length,
+          unique_commit_count: 0,
+        },
+      ];
+
+    const normalized = rawList.map((b) => {
+      const validIndices = Array.isArray(b.commit_indices)
+        ? b.commit_indices.filter((i) => typeof i === "number" && i >= 0 && i < commitList.length)
+        : [];
+      const tipCommit = validIndices.length > 0 ? commitList[validIndices[validIndices.length - 1]] : null;
+      const fallbackTipTs = tipCommit && Number.isFinite(Number(tipCommit.file_ts))
+        ? Number(tipCommit.file_ts)
+        : 0;
+      const tipTs = Number.isFinite(Number(b.tip_ts)) ? Number(b.tip_ts) : fallbackTipTs;
+      return {
+        name: String(b.name || "HEAD"),
+        tip_sha: String(b.tip_sha || ""),
+        full_tip_sha: String(b.full_tip_sha || ""),
+        is_default: Boolean(b.is_default),
+        is_current: Boolean(b.is_current),
+        commit_indices: validIndices,
+        commit_count: typeof b.commit_count === "number" ? b.commit_count : validIndices.length,
+        unique_commit_count: typeof b.unique_commit_count === "number" ? b.unique_commit_count : 0,
+        tip_ts: tipTs,
+        branch_number: typeof b.branch_number === "number" && b.branch_number >= 1 ? b.branch_number : 0,
+        branch_code: typeof b.branch_code === "string" && /^#b[1-9]\d*$/.test(b.branch_code) ? b.branch_code : "",
+      };
+    });
+
+    const hasServerNumbers =
+      normalized.every((b) => b.branch_number >= 1 && b.branch_code === `#b${b.branch_number}`) &&
+      new Set(normalized.map((b) => b.branch_number)).size === normalized.length;
+
+    if (!hasServerNumbers) {
+      normalized.sort((a, b) => {
+        if (b.tip_ts !== a.tip_ts) return b.tip_ts - a.tip_ts;
+        const aDef = a.is_default ? 0 : 1;
+        const bDef = b.is_default ? 0 : 1;
+        if (aDef !== bDef) return aDef - bDef;
+        return a.name.localeCompare(b.name);
       });
+      normalized.forEach((b, idx) => {
+        b.branch_number = idx + 1;
+        b.branch_code = `#b${idx + 1}`;
+      });
+    } else {
+      normalized.sort((a, b) => a.branch_number - b.branch_number);
     }
-    return [
-      {
-        name: String(rawPayload.default_branch || rawPayload.head_sha || "HEAD"),
-        tip_sha: String(rawPayload.head_sha || ""),
-        full_tip_sha: "",
-        is_default: true,
-        is_current: true,
-        commit_indices: commitList.map((_, i) => i),
-        commit_count: commitList.length,
-        unique_commit_count: 0,
-      },
-    ];
+
+    return normalized;
   }
 
   function applyPayloadBindings(nextPayload) {
@@ -866,6 +916,8 @@
     playing: false,
     playTimer: null,
     playSpeed: 1,
+    timelineZoom: 1,
+    timelineWaitMessage: "",
 
     activeTab: "panel-graph",
 
@@ -2764,11 +2816,12 @@
 
   // ── Initialization & Controls ───────────────────────────────────────────────
   function formatBranchOptionLabel(b) {
+    const codePrefix = b.branch_code ? `${b.branch_code} ` : "";
     if (b.is_default || b.name === defaultBranchName) {
-      return `${b.name} (${b.commit_count}) ★`;
+      return `${codePrefix}${b.name} (${b.commit_count}) ★`;
     }
     const deltaPart = b.unique_commit_count > 0 ? `, +${b.unique_commit_count} vs ${defaultBranchName}` : "";
-    return `${b.name} (${b.commit_count}${deltaPart})`;
+    return `${codePrefix}${b.name} (${b.commit_count}${deltaPart})`;
   }
 
   function renderBranchBadge() {
@@ -2795,21 +2848,19 @@
     renderBranchBadge();
   }
 
-  function syncSliderBounds() {
-    const slider = document.getElementById("time-slider");
+  function syncTimelineBounds() {
     const indices = getActiveBranchIndices();
-    slider.min = "0";
-    slider.max = String(Math.max(0, indices.length - 1));
     state.branchPos = clamp(state.branchPos, 0, Math.max(0, indices.length - 1));
     state.commitIndex = indices.length ? indices[state.branchPos] : 0;
-    slider.value = String(state.branchPos);
-    syncSliderProgress(slider);
-    renderTimelineMarkers();
+    renderGitGraphTimeline();
   }
 
   function populateCommitSelectWithGroups(sel, activeBranchName, activeSet) {
     clear(sel);
     if (!commits.length) return;
+
+    const branchByName = new Map(branches.map((b) => [b.name, b]));
+    const activeBranchObj = branchByName.get(activeBranchName) || getActiveBranch();
 
     // Group 1: Branch tips for one-click cross-branch comparison.
     const tipsGroup = el("optgroup", { label: "Branch Tips" });
@@ -2819,20 +2870,23 @@
       if (!c) continue;
       tipsGroup.appendChild(el("option", {
         value: String(tipIdx),
-        text: `${b.name} (tip ${c.short_sha})`,
+        text: formatDiffOptionLabel(c, b, b.commit_indices.length || tipIdx + 1),
       }));
     }
     sel.appendChild(tipsGroup);
 
     // Group 2: Commits belonging to the active branch.
     const activeIndices = getActiveBranchIndices();
-    const activeGroup = el("optgroup", { label: `Active Branch (${activeBranchName})` });
+    const activeLabel = activeBranchObj && activeBranchObj.branch_code
+      ? `${activeBranchObj.branch_code} ${activeBranchName}`
+      : activeBranchName;
+    const activeGroup = el("optgroup", { label: `Active Branch (${activeLabel})` });
     activeIndices.forEach((globalIdx, pos) => {
       const c = commits[globalIdx];
       if (!c) return;
       activeGroup.appendChild(el("option", {
         value: String(globalIdx),
-        text: `#${pos + 1} ${c.short_sha} — ${trunc(c.subject, 36)}`,
+        text: formatDiffOptionLabel(c, activeBranchObj, pos + 1),
       }));
     });
     sel.appendChild(activeGroup);
@@ -2843,9 +2897,10 @@
       const otherGroup = el("optgroup", { label: "Other Branches" });
       for (const c of otherCommits) {
         const tag = Array.isArray(c.branches) && c.branches.length > 0 ? c.branches[0] : "other";
+        const otherBranch = branchByName.get(tag) || { name: tag, branch_code: "" };
         otherGroup.appendChild(el("option", {
           value: String(c.index),
-          text: `[${tag}] ${c.short_sha} — ${trunc(c.subject, 36)}`,
+          text: formatDiffOptionLabel(c, otherBranch, c.index + 1),
         }));
       }
       sel.appendChild(otherGroup);
@@ -2903,7 +2958,7 @@
     }
 
     renderBranchBadge();
-    syncSliderBounds();
+    syncTimelineBounds();
     populateDiffPickers();
     renderAll();
     announce(`Switched to branch ${nextBranch.name} (${indices.length} commits)`);
@@ -3030,12 +3085,12 @@
     document.title = `${repoLabel}${selfView ? " (Self-view)" : ""} | Code Atlas`;
 
     // Sync controls to reset state without duplicating listeners.
-    const modeSnapBtn = document.getElementById("mode-snapshot");
-    const modeDiffBtn = document.getElementById("mode-diff");
+    const diffToggleBtn = document.getElementById("btn-diff-toggle");
     const diffPickers = document.getElementById("diff-pickers");
-    if (modeSnapBtn) modeSnapBtn.setAttribute("aria-pressed", "true");
-    if (modeDiffBtn) modeDiffBtn.setAttribute("aria-pressed", "false");
+    if (diffToggleBtn) diffToggleBtn.setAttribute("aria-pressed", "false");
     if (diffPickers) diffPickers.hidden = true;
+    state.timelineWaitMessage = "";
+    state.timelineZoom = 1;
 
     const lensSel = document.getElementById("lens-select");
     const adrSel = document.getElementById("adr-select");
@@ -3071,7 +3126,7 @@
     if (zoomPct) zoomPct.textContent = "100%";
 
     populateBranchSelect();
-    syncSliderBounds();
+    syncTimelineBounds();
     populateDiffPickers();
     renderSnapshotAgeBadge(workspaceState.lastLoadMeta, payload);
     renderAll();
@@ -3082,7 +3137,6 @@
     uiBound = true;
 
     const branchSel = document.getElementById("branch-select");
-    const slider = document.getElementById("time-slider");
     const baseSel = document.getElementById("diff-base-select");
     const targetSel = document.getElementById("diff-target-select");
     const swapBtn = document.getElementById("btn-diff-swap");
@@ -3091,18 +3145,24 @@
       branchSel.addEventListener("change", () => switchBranch(branchSel.value));
     }
 
-    slider.addEventListener("input", () => {
-      const indices = getActiveBranchIndices();
-      state.branchPos = clamp(Number(slider.value), 0, Math.max(0, indices.length - 1));
-      state.commitIndex = indices.length ? indices[state.branchPos] : 0;
-      if (state.mode === "diff") {
-        state.targetIndex = state.commitIndex;
-        targetSel.value = String(state.targetIndex);
-      }
-      syncSliderProgress(slider);
-      state.diffCache = null;
-      renderAll();
-    });
+    const firstBtn = document.getElementById("btn-timeline-first");
+    const lastBtn = document.getElementById("btn-timeline-last");
+    if (firstBtn) {
+      firstBtn.addEventListener("click", () => jumpToBranchEndpoint("first"));
+    }
+    if (lastBtn) {
+      lastBtn.addEventListener("click", () => jumpToBranchEndpoint("last"));
+    }
+
+    const zoomOutBtn = document.getElementById("btn-timeline-zoom-out");
+    const zoomInBtn = document.getElementById("btn-timeline-zoom-in");
+    const zoomResetBtn = document.getElementById("btn-timeline-zoom-reset");
+    if (zoomOutBtn) zoomOutBtn.addEventListener("click", () => setTimelineZoom(state.timelineZoom / 1.25));
+    if (zoomInBtn) zoomInBtn.addEventListener("click", () => setTimelineZoom(state.timelineZoom * 1.25));
+    if (zoomResetBtn) zoomResetBtn.addEventListener("click", () => setTimelineZoom(1));
+
+    initTimelineViewportInteractions();
+    initCommitHashPopover();
 
     document.getElementById("btn-prev-commit").addEventListener("click", () => stepCommit(-1));
     document.getElementById("btn-next-commit").addEventListener("click", () => stepCommit(1));
@@ -3120,17 +3180,6 @@
         }
       });
     }
-    const returnLatestBtn = document.getElementById("btn-return-latest");
-    if (returnLatestBtn) {
-      returnLatestBtn.addEventListener("click", () => {
-        const indices = getActiveBranchIndices();
-        if (!indices.length) return;
-        stopPlayIfRunning();
-        const latestPos = indices.length - 1;
-        if (state.branchPos === latestPos) return;
-        stepCommit(latestPos - state.branchPos);
-      });
-    }
     const sizeMetricSel = document.getElementById("graph-size-metric");
     if (sizeMetricSel) {
       sizeMetricSel.value = state.graphSizeMetric;
@@ -3141,8 +3190,12 @@
         renderInspector();
       });
     }
-    document.getElementById("mode-snapshot").addEventListener("click", () => setMode("snapshot"));
-    document.getElementById("mode-diff").addEventListener("click", () => setMode("diff"));
+    const diffToggleBtn = document.getElementById("btn-diff-toggle");
+    if (diffToggleBtn) {
+      diffToggleBtn.addEventListener("click", () => {
+        setMode(state.mode === "diff" ? "snapshot" : "diff");
+      });
+    }
 
     baseSel.addEventListener("change", () => {
       state.baseIndex = Number(baseSel.value);
@@ -3155,8 +3208,6 @@
       if (posInBranch >= 0) {
         state.branchPos = posInBranch;
         state.commitIndex = state.targetIndex;
-        slider.value = String(state.branchPos);
-        syncSliderProgress(slider);
       }
       state.diffCache = null;
       renderAll();
@@ -3597,6 +3648,12 @@
       } else if (!inInput && e.key === "ArrowRight" && !e.altKey && !e.metaKey) {
         if (document.activeElement && document.activeElement.getAttribute("role") === "tab") return;
         stepCommit(1);
+      } else if (!inInput && e.key === "Home" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        jumpToBranchEndpoint("first");
+      } else if (!inInput && e.key === "End" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        jumpToBranchEndpoint("last");
       } else if (!inInput && e.key === " " && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (tag === "BUTTON" || tag === "A") return;
         e.preventDefault();
@@ -3633,20 +3690,569 @@
     initWorkspaceServerMode();
   }
 
-  function syncSliderProgress(slider) {
-    slider.style.setProperty("--attr-min", slider.min || "0");
-    slider.style.setProperty("--attr-max", slider.max || "1");
-    slider.style.setProperty("--control-value", slider.value || "0");
-    const indices = getActiveBranchIndices();
-    const c = getActiveCommit();
-    if (c) {
-      slider.setAttribute(
-        "aria-valuetext",
-        `Branch ${state.activeBranch} · Commit ${state.branchPos + 1} of ${indices.length}: ${c.short_sha} ${c.subject}`
-      );
-    } else {
-      slider.setAttribute("aria-valuetext", "No commits loaded");
+  const TIMELINE_LANE_COLORS = [
+    "#1d4ed8", // lane 0 (#b1)
+    "#0f766e", // lane 1 (#b2)
+    "#7c3aed", // lane 2 (#b3)
+    "#b45309", // lane 3 (#b4)
+    "#be123c", // lane 4 (#b5)
+    "#0369a1", // lane 5 (#b6)
+  ];
+
+  function computeGitGraphLayout(commitList, branchList, zoomScale) {
+    const safeCommits = Array.isArray(commitList) ? commitList : [];
+    const safeBranches = Array.isArray(branchList) ? branchList : [];
+    const zoom = clamp(Number.isFinite(Number(zoomScale)) ? Number(zoomScale) : 1, 0.5, 4);
+    const stepX = clamp(Math.round(92 * zoom), 42, 260);
+    const laneHeight = 30;
+    const leftPad = 44;
+    const topPad = 28;
+    const bottomPad = 36;
+    const rightPad = 152;
+
+    const branchLaneMap = new Map();
+    const sortedBranches = safeBranches.slice().sort((a, b) => (a.branch_number || 9999) - (b.branch_number || 9999));
+    sortedBranches.forEach((b, laneIdx) => {
+      branchLaneMap.set(b.name, laneIdx);
+    });
+
+    const commitLaneMap = new Map();
+    for (const b of sortedBranches) {
+      const laneIdx = branchLaneMap.get(b.name) || 0;
+      const bIndices = Array.isArray(b.commit_indices) ? b.commit_indices : [];
+      for (const idx of bIndices) {
+        if (!commitLaneMap.has(idx)) commitLaneMap.set(idx, laneIdx);
+      }
     }
+
+    const shaToNode = new Map();
+    const nodes = safeCommits.map((c, arrPos) => {
+      const cIdx = typeof c.index === "number" ? c.index : arrPos;
+      let lane = commitLaneMap.has(cIdx) ? commitLaneMap.get(cIdx) : 0;
+      if (!commitLaneMap.has(cIdx) && Array.isArray(c.branches) && c.branches.length > 0) {
+        const matchLane = branchLaneMap.get(c.branches[0]);
+        if (typeof matchLane === "number") lane = matchLane;
+      }
+      const x = leftPad + arrPos * stepX;
+      const y = topPad + lane * laneHeight;
+      const node = {
+        commit: c,
+        commitIndex: cIdx,
+        arrPos,
+        lane,
+        color: TIMELINE_LANE_COLORS[lane % TIMELINE_LANE_COLORS.length],
+        x,
+        y,
+        ingestionState: getCommitIngestionState(c),
+        parents: Array.isArray(c.parents) ? c.parents.map((p) => String(p || "")) : [],
+      };
+      const fullSha = String(c.sha || "");
+      const shortSha = String(c.short_sha || fullSha.slice(0, 7));
+      if (fullSha) shaToNode.set(fullSha, node);
+      if (shortSha && !shaToNode.has(shortSha)) shaToNode.set(shortSha, node);
+      return node;
+    });
+
+    const edges = [];
+    const byIndex = new Map(nodes.map((n) => [n.commitIndex, n]));
+    for (let i = 0; i < nodes.length; i++) {
+      const child = nodes[i];
+      if (child.parents.length > 0) {
+        const isMerge = child.parents.length >= 2;
+        child.parents.forEach((pSha, pOrder) => {
+          const parentNode = shaToNode.get(pSha) || shaToNode.get(pSha.slice(0, 7));
+          if (parentNode && parentNode.commitIndex !== child.commitIndex) {
+            edges.push({
+              from: parentNode,
+              to: child,
+              isMerge: isMerge || pOrder > 0 || parentNode.lane !== child.lane,
+              color: parentNode.lane === child.lane ? child.color : parentNode.color,
+            });
+          }
+        });
+      }
+    }
+
+    // Fallback linear connectors for legacy payloads without explicit parents arrays.
+    if (edges.length === 0 && nodes.length > 1) {
+      for (const b of sortedBranches) {
+        const bIndices = Array.isArray(b.commit_indices) ? b.commit_indices : [];
+        for (let k = 1; k < bIndices.length; k++) {
+          const fromNode = byIndex.get(bIndices[k - 1]);
+          const toNode = byIndex.get(bIndices[k]);
+          if (fromNode && toNode) {
+            edges.push({
+              from: fromNode,
+              to: toNode,
+              isMerge: fromNode.lane !== toNode.lane,
+              color: TIMELINE_LANE_COLORS[(branchLaneMap.get(b.name) || 0) % TIMELINE_LANE_COLORS.length],
+            });
+          }
+        }
+      }
+    }
+
+    const maxLane = nodes.reduce((acc, n) => Math.max(acc, n.lane), Math.max(0, sortedBranches.length - 1));
+    const width = Math.max(360, leftPad + Math.max(0, nodes.length - 1) * stepX + rightPad);
+    const height = Math.max(82, topPad + maxLane * laneHeight + bottomPad);
+
+    const tipFlags = sortedBranches
+      .map((b) => {
+        const tipIdx = Array.isArray(b.commit_indices) && b.commit_indices.length > 0
+          ? b.commit_indices[b.commit_indices.length - 1]
+          : -1;
+        const tipNode = byIndex.get(tipIdx);
+        if (!tipNode) return null;
+        return {
+          branch: b,
+          node: tipNode,
+          lane: branchLaneMap.get(b.name) || 0,
+          label: `${b.branch_code || ""} ${b.name}`.trim(),
+          color: TIMELINE_LANE_COLORS[(branchLaneMap.get(b.name) || 0) % TIMELINE_LANE_COLORS.length],
+        };
+      })
+      .filter(Boolean);
+
+    return { nodes, edges, tipFlags, laneCount: maxLane + 1, stepX, laneHeight, leftPad, topPad, width, height, zoom };
+  }
+
+  function positionTimelinePopover(anchorRect, popoverEl) {
+    if (!anchorRect || !popoverEl) return;
+    const pad = 8;
+    const popW = popoverEl.offsetWidth || 280;
+    const popH = popoverEl.offsetHeight || 110;
+    const winW = window.innerWidth || 1280;
+    const winH = window.innerHeight || 720;
+    const left = clamp(Math.round(anchorRect.left + anchorRect.width / 2 - popW / 2), pad, Math.max(pad, winW - popW - pad));
+    let top = Math.round(anchorRect.bottom + 8);
+    if (top + popH > winH - pad) {
+      top = Math.max(pad, Math.round(anchorRect.top - popH - 8));
+    }
+    popoverEl.style.left = `${left}px`;
+    popoverEl.style.top = `${top}px`;
+  }
+
+  function showTimelineNodeTooltip(anchorEl, nodeData) {
+    const tip = document.getElementById("timeline-node-tooltip");
+    if (!tip || !nodeData || !nodeData.commit) return;
+    const c = nodeData.commit;
+    clear(tip);
+
+    tip.appendChild(el("div", {
+      className: "timeline-tooltip-subject",
+      text: c.subject || "(no commit message)",
+    }));
+
+    const meta = el("div", { className: "timeline-tooltip-meta" });
+    const sha = c.short_sha || String(c.sha || "").slice(0, 7);
+    const dateStr = formatHumanDate(c.iso_date, c.file_ts) || String(c.iso_date || "");
+    const branchCodes = (Array.isArray(c.branches) ? c.branches : [])
+      .map((name) => {
+        const b = branches.find((br) => br.name === name);
+        return b ? `${b.branch_code} ${b.name}` : name;
+      });
+    meta.appendChild(el("span", { text: `SHA: ${sha} · ${dateStr}` }));
+    if (c.author) meta.appendChild(el("span", { text: `Author: ${c.author}` }));
+    if (branchCodes.length > 0) meta.appendChild(el("span", { text: `Branches: ${branchCodes.slice(0, 3).join(", ")}` }));
+    const refs = Array.isArray(c.refs) ? c.refs : [];
+    const waveTag = detectCommitWave(c);
+    if (waveTag || refs.length > 0) {
+      meta.appendChild(el("span", { text: `Refs: ${[waveTag, ...refs.slice(0, 3)].filter(Boolean).join(" · ")}` }));
+    }
+    if (nodeData.parents.length > 0) {
+      meta.appendChild(el("span", { text: `Parents: ${nodeData.parents.map((p) => p.slice(0, 7)).join(", ")}` }));
+    }
+    const m = c.metrics || {};
+    meta.appendChild(el("span", { text: `Snapshot: ${m.total_symbols || 0} symbols · ${m.total_tests || 0} tests` }));
+    if (nodeData.ingestionState !== "ready") {
+      const etaText = c.eta ? ` (${c.eta})` : "";
+      meta.appendChild(el("span", { text: `Ingestion: ${nodeData.ingestionState.toUpperCase()}${etaText}` }));
+    } else {
+      meta.appendChild(el("span", { text: "Ingestion: ready" }));
+    }
+    tip.appendChild(meta);
+    tip.hidden = false;
+
+    const rect = anchorEl && anchorEl.getBoundingClientRect ? anchorEl.getBoundingClientRect() : null;
+    positionTimelinePopover(rect, tip);
+  }
+
+  function hideTimelineNodeTooltip() {
+    const tip = document.getElementById("timeline-node-tooltip");
+    if (tip) tip.hidden = true;
+  }
+
+  function showCommitHashPopover() {
+    const shaEl = document.getElementById("commit-sha");
+    const pop = document.getElementById("commit-hash-popover");
+    const c = getActiveCommit();
+    if (!shaEl || !pop || !c) return;
+    clear(pop);
+    const m = c.metrics || {};
+    const parents = Array.isArray(c.parents) && c.parents.length > 0
+      ? c.parents.map((p) => String(p).slice(0, 7)).join(", ")
+      : "none (root)";
+    pop.appendChild(el("div", { text: `Parent: ${parents}` }));
+    pop.appendChild(el("div", { text: `Snapshot: ${m.total_symbols || 0} symbols · ${m.total_tests || 0} tests` }));
+    pop.appendChild(el("div", { text: `Symbols vs parent: +${m.added || 0} / ~${m.modified || 0} / -${m.removed || 0}` }));
+    pop.hidden = false;
+    positionTimelinePopover(shaEl.getBoundingClientRect(), pop);
+  }
+
+  function hideCommitHashPopover() {
+    const pop = document.getElementById("commit-hash-popover");
+    if (pop) pop.hidden = true;
+  }
+
+  function initCommitHashPopover() {
+    const shaEl = document.getElementById("commit-sha");
+    if (!shaEl) return;
+    shaEl.addEventListener("mouseenter", showCommitHashPopover);
+    shaEl.addEventListener("mouseleave", hideCommitHashPopover);
+    shaEl.addEventListener("focus", showCommitHashPopover);
+    shaEl.addEventListener("blur", hideCommitHashPopover);
+  }
+
+  function setTimelineZoom(nextZoom) {
+    state.timelineZoom = clamp(Number.isFinite(Number(nextZoom)) ? Number(nextZoom) : 1, 0.5, 4);
+    renderGitGraphTimeline();
+    const resetBtn = document.getElementById("btn-timeline-zoom-reset");
+    if (resetBtn) {
+      resetBtn.textContent = Math.abs(state.timelineZoom - 1) < 0.05 ? "1:1" : `${state.timelineZoom.toFixed(1)}x`;
+    }
+  }
+
+  function initTimelineViewportInteractions() {
+    const viewport = document.getElementById("timeline-graph-viewport");
+    if (!viewport) return;
+
+    let dragging = false;
+    let startX = 0;
+    let startScroll = 0;
+
+    viewport.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
+      if (e.target && e.target.closest && e.target.closest("[data-commit-index]")) return;
+      dragging = true;
+      startX = e.clientX;
+      startScroll = viewport.scrollLeft;
+      viewport.classList.add("is-panning");
+    });
+
+    window.addEventListener("mousemove", (e) => {
+      if (!dragging) return;
+      viewport.scrollLeft = startScroll - (e.clientX - startX);
+    });
+
+    window.addEventListener("mouseup", () => {
+      if (!dragging) return;
+      dragging = false;
+      viewport.classList.remove("is-panning");
+    });
+
+    viewport.addEventListener("wheel", (e) => {
+      if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+        setTimelineZoom(state.timelineZoom * factor);
+      }
+    }, { passive: false });
+  }
+
+  function scrollActiveCommitIntoView(activeNode) {
+    const viewport = document.getElementById("timeline-graph-viewport");
+    if (!viewport || !activeNode) return;
+    const viewLeft = viewport.scrollLeft;
+    const viewWidth = viewport.clientWidth || 600;
+    const margin = 72;
+    if (activeNode.x < viewLeft + margin || activeNode.x > viewLeft + viewWidth - margin) {
+      viewport.scrollLeft = Math.max(0, Math.round(activeNode.x - viewWidth / 2));
+    }
+  }
+
+  function jumpToCommitByIndex(commitIdx) {
+    if (typeof commitIdx !== "number" || commitIdx < 0 || commitIdx >= commits.length) return;
+    stopPlayIfRunning();
+    state.timelineWaitMessage = "";
+    const activeIndices = getActiveBranchIndices();
+    const pos = activeIndices.indexOf(commitIdx);
+    if (pos >= 0) {
+      state.branchPos = pos;
+      state.commitIndex = commitIdx;
+    } else {
+      const targetBranch = branches.find((b) => b.commit_indices.includes(commitIdx));
+      if (targetBranch) {
+        state.activeBranch = targetBranch.name;
+        const bSel = document.getElementById("branch-select");
+        if (bSel) bSel.value = targetBranch.name;
+        renderBranchBadge();
+        const nextPos = targetBranch.commit_indices.indexOf(commitIdx);
+        state.branchPos = nextPos >= 0 ? nextPos : 0;
+        state.commitIndex = commitIdx;
+        populateDiffPickers();
+      } else {
+        state.commitIndex = commitIdx;
+      }
+    }
+    if (state.mode === "diff") {
+      state.targetIndex = state.commitIndex;
+      const targetSel = document.getElementById("diff-target-select");
+      if (targetSel) targetSel.value = String(state.targetIndex);
+    }
+    state.diffCache = null;
+    renderAll();
+  }
+
+  function renderGitGraphTimeline() {
+    const svg = document.getElementById("timeline-graph-svg");
+    if (!svg) return;
+    clear(svg);
+    hideTimelineNodeTooltip();
+
+    const layout = computeGitGraphLayout(commits, branches, state.timelineZoom);
+    svg.setAttribute("viewBox", `0 0 ${layout.width} ${layout.height}`);
+    svg.setAttribute("width", String(layout.width));
+    svg.setAttribute("height", String(layout.height));
+
+    if (!layout.nodes.length) {
+      svg.appendChild(svgEl("text", {
+        x: "20",
+        y: String(Math.round(layout.height / 2)),
+        class: "timeline-commit-label",
+      }, "No commits available."));
+      return;
+    }
+
+    // Subtle horizontal lane guides.
+    for (let lane = 0; lane < layout.laneCount; lane++) {
+      const ly = layout.topPad + lane * layout.laneHeight;
+      svg.appendChild(svgEl("line", {
+        x1: "0",
+        y1: String(ly),
+        x2: String(layout.width),
+        y2: String(ly),
+        class: "timeline-lane-guide",
+      }));
+    }
+
+    // Parent-to-child and merge Bezier edges.
+    for (const edge of layout.edges) {
+      const midX = (edge.from.x + edge.to.x) / 2;
+      const d = edge.from.y === edge.to.y
+        ? `M ${edge.from.x} ${edge.from.y} L ${edge.to.x} ${edge.to.y}`
+        : `M ${edge.from.x} ${edge.from.y} C ${midX} ${edge.from.y}, ${midX} ${edge.to.y}, ${edge.to.x} ${edge.to.y}`;
+      svg.appendChild(svgEl("path", {
+        d,
+        stroke: edge.color,
+        class: `timeline-edge${edge.isMerge ? " timeline-edge-merge" : ""}`,
+      }));
+    }
+
+    const activeIndices = getActiveBranchIndices();
+    const activeIndexPosMap = new Map(activeIndices.map((idx, pos) => [idx, pos + 1]));
+    const minLabelGap = 76;
+    let lastLabelRight = -Infinity;
+    let activeNode = null;
+
+    for (let i = 0; i < layout.nodes.length; i++) {
+      const node = layout.nodes[i];
+      const c = node.commit;
+      const isCurrent = node.commitIndex === state.commitIndex;
+      const isBaseA = state.mode === "diff" && node.commitIndex === state.baseIndex;
+      const isTargetB = state.mode === "diff" && node.commitIndex === state.targetIndex;
+      if (isCurrent) activeNode = node;
+
+      const sha = c.short_sha || String(c.sha || "").slice(0, 7);
+      const dateStr = formatHumanDate(c.iso_date, c.file_ts) || String(c.iso_date || "");
+      const waveTag = detectCommitWave(c);
+      const branchLabel = (Array.isArray(c.branches) ? c.branches : [])
+        .map((name) => {
+          const b = branches.find((br) => br.name === name);
+          return b ? `${b.branch_code} ${b.name}` : name;
+        })
+        .join(", ");
+      const ariaParts = [
+        `Commit ${sha}`,
+        dateStr,
+        branchLabel,
+        waveTag,
+        c.subject || "",
+        node.ingestionState !== "ready" ? `ingestion ${node.ingestionState}` : "",
+      ].filter(Boolean);
+
+      const g = svgEl("g", {
+        class: `timeline-node timeline-node-${node.ingestionState}${isCurrent ? " is-active" : ""}`,
+        role: "button",
+        tabindex: "0",
+        "data-commit-index": String(node.commitIndex),
+        "data-ingestion-state": node.ingestionState,
+        "aria-label": ariaParts.join(" · "),
+      });
+
+      // Invisible generous hit target for easy clicking.
+      g.appendChild(svgEl("circle", {
+        cx: String(node.x),
+        cy: String(node.y),
+        r: "14",
+        class: "timeline-node-hit",
+      }));
+
+      if (isCurrent) {
+        g.appendChild(svgEl("circle", {
+          cx: String(node.x),
+          cy: String(node.y),
+          r: "11.5",
+          class: "timeline-node-active-ring",
+        }));
+      }
+
+      const radius = isCurrent ? 7.5 : 6;
+      g.appendChild(svgEl("circle", {
+        cx: String(node.x),
+        cy: String(node.y),
+        r: String(radius),
+        fill: node.color,
+        stroke: isCurrent ? "#0f172a" : node.color,
+        class: "timeline-node-core",
+      }));
+
+      if (node.ingestionState === "failed") {
+        g.appendChild(svgEl("text", {
+          x: String(node.x),
+          y: String(node.y),
+          class: "timeline-node-failed-glyph",
+        }, "×"));
+      }
+
+      // Unambiguous NOW / A / B pin markers above node.
+      if (isCurrent && !isBaseA && !isTargetB) {
+        g.appendChild(svgEl("rect", {
+          x: String(node.x - 15),
+          y: String(node.y - 24),
+          width: "30",
+          height: "12",
+          rx: "6",
+          class: "timeline-marker-now-bg",
+        }));
+        g.appendChild(svgEl("text", {
+          x: String(node.x),
+          y: String(node.y - 18),
+          class: "timeline-marker-now-text",
+        }, "NOW"));
+      }
+      if (isBaseA) {
+        const ax = isTargetB ? node.x - 10 : node.x;
+        g.appendChild(svgEl("rect", {
+          x: String(ax - 8),
+          y: String(node.y - 24),
+          width: "16",
+          height: "12",
+          rx: "4",
+          class: "timeline-marker-a-bg",
+        }));
+        g.appendChild(svgEl("text", {
+          x: String(ax),
+          y: String(node.y - 18),
+          class: "timeline-marker-ab-text",
+        }, "A"));
+      }
+      if (isTargetB) {
+        const bx = isBaseA ? node.x + 10 : node.x;
+        g.appendChild(svgEl("rect", {
+          x: String(bx - 8),
+          y: String(node.y - 24),
+          width: "16",
+          height: "12",
+          rx: "4",
+          class: "timeline-marker-b-bg",
+        }));
+        g.appendChild(svgEl("text", {
+          x: String(bx),
+          y: String(node.y - 18),
+          class: "timeline-marker-ab-text",
+        }, "B"));
+      }
+
+      // Non-overlapping commit labels below the graph lanes.
+      const isEdgeNode = i === 0 || i === layout.nodes.length - 1;
+      const forceShow = isCurrent || isBaseA || isTargetB || isEdgeNode;
+      const canFit = node.x - lastLabelRight >= minLabelGap;
+      if (forceShow || canFit) {
+        const labelY = layout.topPad + (layout.laneCount - 1) * layout.laneHeight + 19;
+        const posNum = activeIndexPosMap.get(node.commitIndex);
+        const posSuffix = posNum ? ` #${posNum}` : "";
+        const shortDate = dateStr.slice(5, 10);
+        g.appendChild(svgEl("text", {
+          x: String(node.x),
+          y: String(labelY),
+          "text-anchor": "middle",
+          class: "timeline-commit-label timeline-commit-label-sha",
+        }, `${sha}${posSuffix}`));
+        if (shortDate || waveTag) {
+          g.appendChild(svgEl("text", {
+            x: String(node.x),
+            y: String(labelY + 11),
+            "text-anchor": "middle",
+            class: "timeline-commit-label timeline-commit-label-meta",
+          }, [shortDate, waveTag].filter(Boolean).join(" ")));
+        }
+        lastLabelRight = node.x;
+      }
+
+      g.addEventListener("click", (e) => {
+        e.stopPropagation();
+        jumpToCommitByIndex(node.commitIndex);
+      });
+      g.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          jumpToCommitByIndex(node.commitIndex);
+        }
+      });
+      g.addEventListener("pointerenter", () => showTimelineNodeTooltip(g, node));
+      g.addEventListener("pointerleave", hideTimelineNodeTooltip);
+      g.addEventListener("focus", () => showTimelineNodeTooltip(g, node));
+      g.addEventListener("blur", hideTimelineNodeTooltip);
+
+      svg.appendChild(g);
+    }
+
+    // Numbered branch tip flags (#b1 main, #b2 ...).
+    for (const flag of layout.tipFlags) {
+      const fx = flag.node.x + 14;
+      const fy = flag.node.y - 8;
+      const textWidth = Math.max(44, Math.min(130, flag.label.length * 6.2 + 12));
+      svg.appendChild(svgEl("rect", {
+        x: String(fx),
+        y: String(fy),
+        width: String(Math.round(textWidth)),
+        height: "16",
+        rx: "4",
+        fill: "#ffffff",
+        stroke: flag.color,
+        class: "timeline-branch-flag-bg",
+      }));
+      svg.appendChild(svgEl("text", {
+        x: String(fx + 6),
+        y: String(flag.node.y),
+        fill: flag.color,
+        class: "timeline-branch-flag-text",
+      }, trunc(flag.label, 19)));
+    }
+
+    if (activeNode) {
+      scrollActiveCommitIntoView(activeNode);
+    }
+  }
+
+  function jumpToBranchEndpoint(which) {
+    const indices = getActiveBranchIndices();
+    if (!indices.length) return;
+    stopPlayIfRunning();
+    state.timelineWaitMessage = "";
+    const targetPos = which === "first" ? 0 : indices.length - 1;
+    if (targetPos === state.branchPos) return;
+    stepCommit(targetPos - state.branchPos);
   }
 
   function stepCommit(delta) {
@@ -3654,17 +4260,40 @@
     if (!indices.length) return;
     const nextPos = clamp(state.branchPos + delta, 0, indices.length - 1);
     if (nextPos === state.branchPos) return;
+    state.timelineWaitMessage = "";
     state.branchPos = nextPos;
     state.commitIndex = indices[nextPos];
-    const slider = document.getElementById("time-slider");
-    slider.value = String(nextPos);
-    syncSliderProgress(slider);
     if (state.mode === "diff") {
       state.targetIndex = state.commitIndex;
-      document.getElementById("diff-target-select").value = String(state.targetIndex);
+      const targetSel = document.getElementById("diff-target-select");
+      if (targetSel) targetSel.value = String(state.targetIndex);
     }
     state.diffCache = null;
     renderAll();
+  }
+
+  function evaluateNextPlaybackStep(curIndices, currentPos, commitList) {
+    if (!Array.isArray(curIndices) || curIndices.length === 0) return { action: "stop" };
+    let candidatePos = currentPos + 1;
+    while (candidatePos < curIndices.length) {
+      const candidateCommit = commitList[curIndices[candidatePos]];
+      const st = getCommitIngestionState(candidateCommit);
+      if (st === "ready") {
+        return { action: "advance", targetPos: candidatePos, commit: candidateCommit };
+      }
+      if (st === "queued" || st === "partial") {
+        const sha = (candidateCommit && (candidateCommit.short_sha || String(candidateCommit.sha || "").slice(0, 7))) || "unknown";
+        const eta = (candidateCommit && candidateCommit.eta) ? String(candidateCommit.eta) : "ETA unknown";
+        return {
+          action: "wait",
+          message: `Waiting for commit ${sha} ingestion (${eta})`,
+          commit: candidateCommit,
+        };
+      }
+      // Failed commits are skipped so playback never stalls silently or displays broken state.
+      candidatePos += 1;
+    }
+    return { action: "stop" };
   }
 
   function togglePlay() {
@@ -3680,6 +4309,7 @@
     }
     const indices = getActiveBranchIndices();
     if (indices.length < 2) return;
+    state.timelineWaitMessage = "";
     state.playing = true;
     btn.textContent = "❚❚";
     btn.setAttribute("aria-pressed", "true");
@@ -3689,19 +4319,29 @@
     const intervalMs = Math.max(200, Math.round(1200 / speed));
     state.playTimer = setInterval(() => {
       const curIndices = getActiveBranchIndices();
-      if (state.branchPos >= curIndices.length - 1) {
+      const decision = evaluateNextPlaybackStep(curIndices, state.branchPos, commits);
+      if (decision.action === "stop") {
         togglePlay();
+        renderTimeBar();
         return;
       }
-      stepCommit(1);
+      if (decision.action === "wait") {
+        togglePlay();
+        state.timelineWaitMessage = decision.message;
+        renderTimeBar();
+        announce(decision.message);
+        return;
+      }
+      stepCommit(decision.targetPos - state.branchPos);
     }, intervalMs);
   }
 
   function setMode(mode) {
     state.mode = mode;
-    document.getElementById("mode-snapshot").setAttribute("aria-pressed", String(mode === "snapshot"));
-    document.getElementById("mode-diff").setAttribute("aria-pressed", String(mode === "diff"));
-    document.getElementById("diff-pickers").hidden = mode !== "diff";
+    const diffToggleBtn = document.getElementById("btn-diff-toggle");
+    if (diffToggleBtn) diffToggleBtn.setAttribute("aria-pressed", String(mode === "diff"));
+    const diffPickers = document.getElementById("diff-pickers");
+    if (diffPickers) diffPickers.hidden = mode !== "diff";
     if (mode === "diff") {
       const indices = getActiveBranchIndices();
       if (branches.length > 1 && state.activeBranch !== defaultBranchName) {
@@ -4256,7 +4896,7 @@
         state.activeBranch = targetBranch.name;
         const bSel = document.getElementById("branch-select");
         if (bSel) bSel.value = targetBranch.name;
-        syncSliderBounds();
+        syncTimelineBounds();
       } else {
         missing.push(`branch "${parsed.branch}"`);
       }
@@ -4275,11 +4915,6 @@
         if (pos >= 0) {
           state.branchPos = pos;
           state.commitIndex = matchCommit.index;
-          const slider = document.getElementById("time-slider");
-          if (slider) {
-            slider.value = String(pos);
-            syncSliderProgress(slider);
-          }
         } else {
           state.commitIndex = matchCommit.index;
         }
@@ -5360,18 +5995,36 @@
     const c = getActiveCommit();
     const indices = getActiveBranchIndices();
     const diff = computeDiff(getBaseCommit(), c);
-    document.getElementById("btn-prev-commit").disabled = state.branchPos <= 0;
+    const atFirst = state.branchPos <= 0;
     const atLatest = state.branchPos >= Math.max(0, indices.length - 1);
+    document.getElementById("btn-prev-commit").disabled = atFirst;
     document.getElementById("btn-next-commit").disabled = atLatest;
-    const latestBtn = document.getElementById("btn-return-latest");
-    if (latestBtn) latestBtn.disabled = atLatest;
+    const firstBtn = document.getElementById("btn-timeline-first");
+    const lastBtn = document.getElementById("btn-timeline-last");
+    if (firstBtn) firstBtn.disabled = atFirst;
+    if (lastBtn) lastBtn.disabled = atLatest;
+
+    const statusPill = document.getElementById("timeline-playback-status");
+    if (statusPill) {
+      if (state.timelineWaitMessage) {
+        statusPill.textContent = state.timelineWaitMessage;
+        statusPill.hidden = false;
+      } else {
+        statusPill.textContent = "";
+        statusPill.hidden = true;
+      }
+    }
+
     if (!c) {
       document.getElementById("commit-index-badge").textContent = "Commit 0 of 0";
       document.getElementById("commit-ts").textContent = "";
       document.getElementById("commit-sha").textContent = "";
-      document.getElementById("commit-subject").textContent = "No commits loaded.";
+      const subjEl = document.getElementById("commit-subject");
+      subjEl.textContent = "No commits loaded.";
+      subjEl.title = "";
       clear(document.getElementById("commit-refs"));
       document.getElementById("commit-delta").textContent = "";
+      renderGitGraphTimeline();
       return;
     }
     document.getElementById("commit-index-badge").textContent = `Commit ${state.branchPos + 1} of ${indices.length}`;
@@ -5386,12 +6039,15 @@
         waveBadge.hidden = true;
       }
     }
-    renderTimelineMarkers();
     const tsEl = document.getElementById("commit-ts");
     tsEl.textContent = formatHumanDate(c.iso_date, c.file_ts);
     tsEl.title = c.iso_date || "";
-    document.getElementById("commit-sha").textContent = c.short_sha || (c.sha || "").slice(0, 7);
-    document.getElementById("commit-subject").textContent = c.subject || "";
+    const shaEl = document.getElementById("commit-sha");
+    shaEl.textContent = c.short_sha || (c.sha || "").slice(0, 7);
+    shaEl.title = c.sha || c.short_sha || "";
+    const subjEl = document.getElementById("commit-subject");
+    subjEl.textContent = c.subject || "";
+    subjEl.title = c.subject || "";
 
     const refsBox = document.getElementById("commit-refs");
     clear(refsBox);
@@ -5412,15 +6068,18 @@
       "Changes relative to commit parent[0] · Active classes, methods, functions, and type aliases in this commit snapshot";
     if (state.mode === "diff") {
       const diffBadge = document.getElementById("diff-summary-badge");
-      if (diff.sameCommit || diff.identicalTree) {
-        diffBadge.className = "pill pill-slate";
-        diffBadge.textContent = "Identical snapshots";
-      } else {
-        diffBadge.className = "pill pill-amber";
-        diffBadge.textContent =
-          `+${diff.counts.added} / ~${diff.counts.modified} / -${diff.counts.removed} mod · +${diff.symbolCounts.added} / ~${diff.symbolCounts.modified} / -${diff.symbolCounts.removed} sym`;
+      if (diffBadge) {
+        if (diff.sameCommit || diff.identicalTree) {
+          diffBadge.className = "pill pill-slate diff-summary-badge";
+          diffBadge.textContent = "Delta A → B: +0 added · ~0 modified · -0 removed (identical)";
+        } else {
+          diffBadge.className = "pill pill-amber diff-summary-badge";
+          diffBadge.textContent =
+            `Delta A → B: +${diff.symbolCounts.added} added · ~${diff.symbolCounts.modified} modified · -${diff.symbolCounts.removed} removed`;
+        }
       }
     }
+    renderGitGraphTimeline();
   }
 
   function selectEntity(entity, options) {
@@ -8589,11 +9248,6 @@
       const jumpToSnapshot = (targetModPath) => {
         state.branchPos = entry.pos;
         state.commitIndex = entry.globalIdx;
-        const slider = document.getElementById("time-slider");
-        if (slider) {
-          slider.value = String(entry.pos);
-          syncSliderProgress(slider);
-        }
         state.diffCache = null;
         if (targetModPath) {
           const mods = (c && c.modules) || [];
@@ -8694,9 +9348,6 @@
       if (pos >= 0) {
         state.branchPos = pos;
         state.commitIndex = c.index;
-        const slider = document.getElementById("time-slider");
-        slider.value = String(pos);
-        syncSliderProgress(slider);
         state.diffCache = null;
         renderAll();
       }
@@ -9062,9 +9713,6 @@
     if (pos >= 0) {
       state.branchPos = pos;
       state.commitIndex = idx;
-      const slider = document.getElementById("time-slider");
-      slider.value = String(pos);
-      syncSliderProgress(slider);
       state.diffCache = null;
       renderTimeBar();
     } else if (typeof idx === "number" && idx >= 0 && idx < commits.length) {
@@ -9220,11 +9868,6 @@
             if (pos >= 0) {
               state.branchPos = pos;
               state.commitIndex = c.index;
-              const slider = document.getElementById("time-slider");
-              if (slider) {
-                slider.value = String(pos);
-                syncSliderProgress(slider);
-              }
               state.diffCache = null;
               renderAll();
             }
@@ -10502,9 +11145,6 @@
               if (pos >= 0) {
                 state.branchPos = pos;
                 state.commitIndex = h.index;
-                const slider = document.getElementById("time-slider");
-                slider.value = String(pos);
-                syncSliderProgress(slider);
                 state.diffCache = null;
                 renderAll();
                 return;

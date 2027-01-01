@@ -370,7 +370,7 @@ def test_wave16a_template_identity_exports_timeline_and_progress_hooks() -> None
         'id="exports-popover"',
         'id="exports-context-summary"',
         'id="timeline-strip"',
-        'id="timeline-markers"',
+        'id="timeline-graph-svg"',
         'id="atlas-loading-stages"',
         'id="atlas-stage-progress"',
         'id="atlas-loading-counter"',
@@ -1605,8 +1605,8 @@ def test_wave18b_template_size_metric_lenses_repertoire_disclosure_and_play() ->
         'value="0.5"',
         'value="1"',
         'value="2"',
-        'id="btn-return-latest"',
-        "Latest",
+        'id="btn-timeline-first"',
+        'id="btn-timeline-last"',
     )
     for token in c17_tokens:
         assert token in html, f"Missing Wave 18b ATLAS-C17 template hook: {token}"
@@ -1641,7 +1641,7 @@ def test_wave18b_js_contracts_and_zero_innerhtml() -> None:
         "Hotspots & Dormancy",
         "Self-view",
         "Size =",
-        "btn-return-latest",
+        "btn-timeline-last",
         "play-speed-select",
     )
     for token in required_tokens:
@@ -1851,7 +1851,6 @@ def test_wave19a_template_rules_dsm_and_commits_hooks() -> None:
         'id="dsm-rules-status-pill"',
         'id="chk-dsm-violations-only"',
         "Violations only",
-        'id="btn-commits-list"',
         'id="commits-panel"',
         'id="commits-filter"',
         'id="commits-author-filter"',
@@ -5190,6 +5189,229 @@ assert.deepStrictEqual(
 );
 """
     )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave25_template_git_graph_timeline_and_single_diff_toggle() -> None:
+    """Confirm Wave 25 template uses Git-graph timeline and single Diff toggle."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    # Removed legacy controls from timeline strip & transport.
+    assert 'id="time-slider"' not in html
+    assert 'id="mode-snapshot"' not in html
+    assert 'id="mode-diff"' not in html
+    assert 'id="btn-return-latest"' not in html
+    assert 'id="btn-commits-list"' not in html
+    assert 'id="timeline-markers"' not in html
+
+    required_tokens = (
+        'id="timeline-graph-shell"',
+        'id="btn-timeline-first"',
+        'id="timeline-graph-viewport"',
+        'id="timeline-graph-svg"',
+        'id="btn-timeline-last"',
+        'id="timeline-zoom-controls"',
+        'id="btn-timeline-zoom-out"',
+        'id="btn-timeline-zoom-in"',
+        'id="btn-timeline-zoom-reset"',
+        'id="timeline-node-tooltip"',
+        'id="timeline-controls-row"',
+        'id="timeline-transport"',
+        'id="btn-prev-commit"',
+        'id="btn-next-commit"',
+        'id="btn-play-toggle"',
+        'id="play-speed-select"',
+        'id="timeline-playback-status"',
+        'id="commit-sha"',
+        'id="commit-hash-popover"',
+        'id="btn-diff-toggle"',
+        'aria-pressed="false"',
+        'id="diff-pickers"',
+        'id="diff-card-a"',
+        'id="diff-card-b"',
+        'id="btn-diff-swap"',
+        'id="diff-summary-badge"',
+        'id="commits-panel"',
+    )
+    for token in required_tokens:
+        assert token in html, f"Missing required Wave 25 template hook: {token}"
+
+    # Verify #btn-prev-commit and #btn-next-commit are adjacent inside #timeline-transport.
+    transport_match = re.search(
+        r'<div[^>]*id="timeline-transport"[^>]*>(.*?)</div>',
+        html,
+        re.DOTALL,
+    )
+    assert transport_match is not None
+    transport_html = transport_match.group(1)
+    assert 'id="btn-return-latest"' not in transport_html
+    assert 'id="btn-commits-list"' not in transport_html
+    prev_idx = transport_html.index('id="btn-prev-commit"')
+    next_idx = transport_html.index('id="btn-next-commit"')
+    play_idx = transport_html.index('id="btn-play-toggle"')
+    speed_idx = transport_html.index('id="play-speed-select"')
+    assert prev_idx < next_idx < play_idx < speed_idx
+
+
+def test_wave25_js_contracts_and_zero_unsafe_patterns() -> None:
+    """Verify Wave 25 JS functions, Home/End keys, and zero unsafe DOM/code execution patterns."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "function getCommitIngestionState(",
+        "function formatDiffOptionLabel(",
+        "function normalizeBranchesForPayload(",
+        "function computeGitGraphLayout(",
+        "function renderGitGraphTimeline(",
+        "function showTimelineNodeTooltip(",
+        "function showCommitHashPopover(",
+        "function evaluateNextPlaybackStep(",
+        "function jumpToBranchEndpoint(",
+        "function setTimelineZoom(",
+        'e.key === "Home"',
+        'e.key === "End"',
+        "Delta A → B:",
+        "Waiting for commit ",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 25 JS token: {token}"
+
+    assert "time-slider" not in js
+    assert "mode-snapshot" not in js
+    assert "mode-diff" not in js
+    assert "innerHTML" not in js
+    assert "eval(" not in js
+    assert "new Function(" not in js
+
+
+def test_wave25_js_branch_numbering_ingestion_and_graph_layout_unit() -> None:
+    """Execute Wave 25 pure JS helpers via Node.js."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+
+    def _extract_fn(signature_prefix: str) -> str:
+        match = re.search(
+            rf"{re.escape(signature_prefix)}[^\n]*\{{.*?\n  \}}",
+            js,
+            re.DOTALL,
+        )
+        assert match is not None, f"Function not found: {signature_prefix}"
+        return match.group(0)
+
+    clamp_fn = _extract_fn("function clamp(")
+    trunc_fn = _extract_fn("function trunc(")
+    ing_fn = _extract_fn("function getCommitIngestionState(")
+    diff_lbl_fn = _extract_fn("function formatDiffOptionLabel(")
+    norm_fn = _extract_fn("function normalizeBranchesForPayload(")
+    layout_fn = _extract_fn("function computeGitGraphLayout(")
+    play_fn = _extract_fn("function evaluateNextPlaybackStep(")
+
+    script = "\n".join([
+        'const VALID_INGESTION_STATES = new Set(["ready", "queued", "partial", "failed"]);',
+        'const TIMELINE_LANE_COLORS = ["#1d4ed8", "#0f766e", "#7c3aed", "#b45309"];',
+        clamp_fn,
+        trunc_fn,
+        ing_fn,
+        diff_lbl_fn,
+        norm_fn,
+        layout_fn,
+        play_fn,
+        """
+const assert = require("assert");
+
+// T25-1: Deterministic branch numbering fallback with timestamp tie-break.
+const sampleCommits = [
+  {
+    index: 0,
+    sha: "aaaaaaa1",
+    short_sha: "aaaaaaa",
+    subject: "init",
+    file_ts: 100,
+    branches: ["main", "feat/alpha"],
+    ingestion_state: "ready",
+    parents: [],
+  },
+  {
+    index: 1,
+    sha: "bbbbbbb2",
+    short_sha: "bbbbbbb",
+    subject: "queued work",
+    file_ts: 150,
+    branches: ["feat/new"],
+    ingestion_state: "queued",
+    parents: ["aaaaaaa1"],
+  },
+  {
+    index: 2,
+    sha: "ccccccc3",
+    short_sha: "ccccccc",
+    subject: "done",
+    file_ts: 200,
+    branches: ["feat/new"],
+    ingestion_state: "ready",
+    parents: ["bbbbbbb2"],
+  },
+];
+const normBranches = normalizeBranchesForPayload({
+  branches: [
+    { name: "feat/alpha", is_default: false, commit_indices: [0] },
+    { name: "main", is_default: true, commit_indices: [0] },
+    { name: "feat/new", is_default: false, commit_indices: [0, 1, 2] },
+  ],
+}, sampleCommits);
+
+assert.strictEqual(normBranches[0].name, "feat/new");
+assert.strictEqual(normBranches[0].branch_number, 1);
+assert.strictEqual(normBranches[0].branch_code, "#b1");
+assert.strictEqual(normBranches[1].name, "main");
+assert.strictEqual(normBranches[1].branch_number, 2);
+assert.strictEqual(normBranches[1].branch_code, "#b2");
+assert.strictEqual(normBranches[2].name, "feat/alpha");
+assert.strictEqual(normBranches[2].branch_number, 3);
+assert.strictEqual(normBranches[2].branch_code, "#b3");
+
+// T25-2: Ingestion state defaults to ready when absent or invalid.
+assert.strictEqual(getCommitIngestionState({}), "ready");
+assert.strictEqual(getCommitIngestionState({ ingestion_state: "invalid" }), "ready");
+assert.strictEqual(getCommitIngestionState({ ingestion_state: "partial" }), "partial");
+assert.strictEqual(getCommitIngestionState({ ingestion_state: "failed" }), "failed");
+
+// T25-4: Commit-first, numbered-branch-second diff option label.
+const label = formatDiffOptionLabel(sampleCommits[2], normBranches[0], 3);
+assert.strictEqual(label, "ccccccc · #3 · #b1 feat/new · done");
+
+// T25-6/T25-7: Deterministic Git-graph layout.
+const layout = computeGitGraphLayout(sampleCommits, normBranches, 1);
+assert.strictEqual(layout.nodes.length, 3);
+assert.strictEqual(layout.edges.length, 2);
+assert.strictEqual(layout.tipFlags.length, 3);
+assert.strictEqual(layout.tipFlags[0].label, "#b1 feat/new");
+
+// T25-9: Playback gating pauses on queued/partial and skips failed.
+const waitDecision = evaluateNextPlaybackStep([0, 1, 2], 0, sampleCommits);
+assert.strictEqual(waitDecision.action, "wait");
+assert.ok(waitDecision.message.includes("bbbbbbb"));
+assert.ok(waitDecision.message.includes("ETA unknown"));
+
+const mixedCommits = [
+  { index: 0, short_sha: "c0", ingestion_state: "ready" },
+  { index: 1, short_sha: "c1", ingestion_state: "failed" },
+  { index: 2, short_sha: "c2", ingestion_state: "ready" },
+];
+const skipDecision = evaluateNextPlaybackStep([0, 1, 2], 0, mixedCommits);
+assert.strictEqual(skipDecision.action, "advance");
+assert.strictEqual(skipDecision.targetPos, 2);
+""",
+    ])
     result = subprocess.run(
         [node_bin, "-e", script],
         capture_output=True,
