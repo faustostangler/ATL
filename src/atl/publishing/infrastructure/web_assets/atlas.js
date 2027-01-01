@@ -12246,18 +12246,22 @@
   const COMPAT_RULES_VERSION = "1.0.0";
 
   function diffPublicSurfacesJs(baseSurface, targetSurface) {
-    const version = (targetSurface && targetSurface.rules_version)
-      || (baseSurface && baseSurface.rules_version)
+    const version = (targetSurface && (targetSurface.compat_rules_version || targetSurface.rules_version))
+      || (baseSurface && (baseSurface.compat_rules_version || baseSurface.rules_version))
       || COMPAT_RULES_VERSION;
     const rawPolicy = (targetSurface && targetSurface.versioning_policy)
       || (baseSurface && baseSurface.versioning_policy)
-      || "undeclared";
-    const versioningPolicy = String(rawPolicy).toLowerCase() === "declared"
-      ? "declared"
-      : "undeclared";
+      || "";
+    const policyDeclared =
+      (targetSurface && targetSurface.versioning_policy_declared === true) ||
+      (baseSurface && baseSurface.versioning_policy_declared === true) ||
+      String(rawPolicy).toLowerCase() === "declared";
+    const versioningPolicy = policyDeclared ? "declared" : "undeclared";
 
     function normEntries(surf) {
-      const list = surf && Array.isArray(surf.entries) ? surf.entries : [];
+      const list = surf && Array.isArray(surf.symbols)
+        ? surf.symbols
+        : (surf && Array.isArray(surf.entries) ? surf.entries : []);
       const out = [];
       for (const item of list) {
         if (!item || typeof item !== "object") continue;
@@ -12276,11 +12280,15 @@
           loc: file ? (line > 0 ? `${file}:${line}` : file) : "",
           signature: String(item.signature || ""),
           params: Array.isArray(item.params) ? item.params : [],
-          return_annotation: item.return_annotation != null
-            ? String(item.return_annotation)
-            : (item.return_type != null ? String(item.return_type) : ""),
+          return_annotation: item.returns != null
+            ? String(item.returns)
+            : (item.return_annotation != null
+              ? String(item.return_annotation)
+              : (item.return_type != null ? String(item.return_type) : "")),
           fields: Array.isArray(item.fields) ? item.fields : [],
-          members: Array.isArray(item.members) ? item.members : [],
+          members: Array.isArray(item.enum_members)
+            ? item.enum_members
+            : (Array.isArray(item.members) ? item.members : []),
         });
       }
       out.sort((a, b) => a.symbol.localeCompare(b.symbol) || a.kind.localeCompare(b.kind));
@@ -12758,7 +12766,12 @@
 
     const filterKey = state.surfaceFilter || "all";
     const q = String(state.surfaceSearchQuery || "").trim().toLowerCase();
-    const isCliEntry = (kind) => kind === "cli_command" || kind === "project_script";
+    const isCliEntry = (kind, exportSource) =>
+      kind === "cli_command" ||
+      kind === "cli_script" ||
+      kind === "project_script" ||
+      exportSource === "cli_command" ||
+      exportSource === "project.scripts";
     const isDtoEnumEntry = (kind) => kind === "dto" || kind === "enum";
 
     function buildLocNode(loc, file, line) {
