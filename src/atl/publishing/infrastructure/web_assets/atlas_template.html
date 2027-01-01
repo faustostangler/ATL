@@ -135,6 +135,7 @@
           <option value="quality">Quality (Tests &amp; Docs)</option>
           <option value="adr">ADR / SPEC</option>
           <option value="effects">Effects &amp; Purity</option>
+          <option value="config">Configuration</option>
         </select>
 
         <label for="adr-select" class="inline-label" id="adr-select-label" hidden>Ref</label>
@@ -834,14 +835,76 @@
               </div>
             </div>
 
-            <!-- Sub-mode 7: N2 Configuration & Secret References Placeholder (Checkpoint 21b) -->
+            <!-- Sub-mode 7: N2 Configuration & Secret References Explorer -->
             <div id="inv-pane-config" class="inv-pane" role="region" aria-label="Configuration and secret references explorer" hidden>
-              <div class="card inv-card config-placeholder-card">
+              <div class="card inv-card">
                 <div class="card-header inv-card-header">
                   <h2 class="card-title">Configuration &amp; Secret References</h2>
-                  <span class="pill pill-slate">Checkpoint 21b</span>
+                  <span class="pill pill-indigo">Logical names only</span>
                 </div>
-                <p class="empty-copy">Configuration and secret reference explorer (Settings classes, literal env reads, unresolved dynamic lookups, versioned config files, and consumer attribution) lands in Checkpoint 21b.</p>
+                <div id="config-security-banner" class="config-security-banner" role="note">
+                  Secret References show logical names and code locations only. No secret values or local .env files are ever collected.
+                </div>
+                <div id="config-summary-pills" class="config-summary-pills pill-list" aria-live="polite"></div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="config-filters">
+                  <label for="config-filter-select" class="inline-label">Filter</label>
+                  <select id="config-filter-select" class="select-input" aria-label="Filter configuration entries">
+                    <option value="all">All</option>
+                    <option value="required">Required</option>
+                    <option value="doc_gaps">Doc Gaps</option>
+                    <option value="secret_only">Secret Refs only</option>
+                  </select>
+                  <label for="config-search-input" class="visually-hidden">Search configuration entries</label>
+                  <input type="search" id="config-search-input" class="text-input" placeholder="Filter config name, env var, type, file...">
+                </div>
+                <div class="table-wrap config-table-wrap">
+                  <table id="config-table" class="data-table">
+                    <caption class="visually-hidden">Configuration settings, environment reads, doc status, secret flags, and consumers</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col"><button type="button" class="lineage-sort-btn config-sort-btn" data-sort="name">Config / Env Name</button></th>
+                        <th scope="col"><button type="button" class="lineage-sort-btn config-sort-btn" data-sort="type">Type</button></th>
+                        <th scope="col"><button type="button" class="lineage-sort-btn config-sort-btn" data-sort="default">Default</button></th>
+                        <th scope="col"><button type="button" class="lineage-sort-btn config-sort-btn" data-sort="required">Required</button></th>
+                        <th scope="col"><button type="button" class="lineage-sort-btn config-sort-btn" data-sort="doc">Doc Status</button></th>
+                        <th scope="col"><button type="button" class="lineage-sort-btn config-sort-btn" data-sort="secret">Secret Ref</button></th>
+                        <th scope="col"><button type="button" class="lineage-sort-btn config-sort-btn" data-sort="definition">Definition</button></th>
+                        <th scope="col"><button type="button" class="lineage-sort-btn config-sort-btn" data-sort="consumers">Consumers</button></th>
+                      </tr>
+                    </thead>
+                    <tbody id="config-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card inv-card" id="config-dynamic-section">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Unresolved Dynamic Lookups</h3>
+                </div>
+                <div class="table-wrap config-dynamic-wrap">
+                  <table id="config-dynamic-table" class="data-table">
+                    <caption class="visually-hidden">Dynamic environment lookups that cannot be resolved statically</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Location</th>
+                        <th scope="col">API</th>
+                        <th scope="col">AST Expression</th>
+                        <th scope="col">Reason</th>
+                      </tr>
+                    </thead>
+                    <tbody id="config-dynamic-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Versioned Configuration Files</h3>
+                </div>
+                <div id="config-versioned-files-list" class="config-versioned-list"></div>
               </div>
             </div>
           </div>

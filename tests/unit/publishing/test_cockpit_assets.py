@@ -3477,3 +3477,178 @@ def test_wave21a_css_selectors() -> None:
     )
     for sel in required_selectors:
         assert sel in css, f"Missing required Wave 21a CSS selector: {sel}"
+
+
+def test_wave21b_template_config_lens_and_inv_pane_config() -> None:
+    """Confirm Wave 21b template hooks for Configuration lens and #inv-pane-config."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    assert '<option value="config">Configuration</option>' in html
+    assert "Checkpoint 21b" not in html
+    assert (
+        "Secret References show logical names and code locations only. "
+        "No secret values or local .env files are ever collected."
+    ) in html
+
+    required_ids = (
+        'id="config-security-banner"',
+        'id="config-summary-pills"',
+        'id="config-filter-select"',
+        'id="config-search-input"',
+        'id="config-table"',
+        'id="config-tbody"',
+        'id="config-dynamic-section"',
+        'id="config-dynamic-tbody"',
+        'id="config-versioned-files-list"',
+    )
+    for token in required_ids:
+        assert token in html, f"Missing required Wave 21b template hook: {token}"
+
+    filter_values = (
+        'value="all"',
+        'value="required"',
+        'value="doc_gaps"',
+        'value="secret_only"',
+    )
+    for fv in filter_values:
+        assert fv in html, f"Missing required Wave 21b filter option: {fv}"
+
+
+def test_wave21b_js_contracts_and_zero_innerhtml() -> None:
+    """Verify Wave 21b JS tokens, security notices, non-color labels, and zero innerHTML."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "const CONFIG_ROLE_META =",
+        "function classifyEntityConfigVisual(",
+        "function collectConfigMapSummary(",
+        "function renderConfigInspectorSection(",
+        "function renderConfigPane(",
+        "Which modules define or read configuration and secret references?",
+        "No default declared",
+        "Doc gap",
+        "Secret Ref",
+        "0 dynamic configuration lookups detected",
+        "Config Definition",
+        "Secret Reference",
+        "Config Reader",
+        "Value Receiver",
+        "No direct config read",
+        'new Set(["architecture", "diff", "hotspots", "quality", "adr", "effects", "config"])',
+        'else if (next === "config") renderConfigPane();',
+        "[REDACTED_SECRET_DEFAULT]",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 21b JS token: {token}"
+
+    assert "innerHTML" not in js
+
+
+def test_wave21b_js_classify_entity_config_visual_unit() -> None:
+    """Execute `classifyEntityConfigVisual` via Node.js verifying roles and labels."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    role_meta = re.search(
+        r"const CONFIG_ROLE_META = \{.*?\n  \};",
+        js,
+        re.DOTALL,
+    )
+    cls_fn = re.search(
+        r"function classifyEntityConfigVisual\(entity, kind, commit\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert role_meta is not None, "CONFIG_ROLE_META not found in atlas.js"
+    assert cls_fn is not None, "classifyEntityConfigVisual not found in atlas.js"
+
+    script = (
+        role_meta.group(0)
+        + "\n"
+        + cls_fn.group(0)
+        + """
+const assert = require("assert");
+
+const defVis = classifyEntityConfigVisual(
+  { config_role: "definition", config_refs: ["API_URL"] },
+  "module",
+  null
+);
+assert.strictEqual(defVis.role, "definition");
+assert.strictEqual(defVis.icon, "⚙");
+assert.strictEqual(defVis.label, "Config Definition");
+assert.strictEqual(defVis.refCount, 1);
+
+const secVis = classifyEntityConfigVisual(
+  { config_role: "secret_reader", config_refs: ["API_TOKEN"] },
+  "module",
+  null
+);
+assert.strictEqual(secVis.role, "secret_reader");
+assert.strictEqual(secVis.icon, "🔑");
+assert.strictEqual(secVis.label, "Secret Reference");
+assert.ok(secVis.borderWidth >= 2.2);
+
+const readVis = classifyEntityConfigVisual({ config_role: "reader" }, "module", null);
+assert.strictEqual(readVis.role, "reader");
+assert.strictEqual(readVis.icon, "📥");
+assert.strictEqual(readVis.label, "Config Reader");
+
+const recvVis = classifyEntityConfigVisual({ config_role: "receiver" }, "module", null);
+assert.strictEqual(recvVis.role, "receiver");
+assert.strictEqual(recvVis.icon, "↗");
+assert.strictEqual(recvVis.label, "Value Receiver");
+
+const noneVis = classifyEntityConfigVisual({}, "module", null);
+assert.strictEqual(noneVis.role, "none");
+assert.strictEqual(noneVis.icon, "·");
+assert.strictEqual(noneVis.label, "No direct config read");
+
+const ctxVis = classifyEntityConfigVisual(
+  { id: "auth" },
+  "context",
+  {
+    modules: [
+      { id: "auth.a", context: "auth", config_role: "reader", config_refs: ["TIMEOUT"] },
+      { id: "auth.b", context: "auth", config_role: "secret_reader", config_refs: ["API_KEY"] },
+    ],
+  }
+);
+assert.strictEqual(ctxVis.role, "secret_reader");
+assert.strictEqual(ctxVis.icon, "🔑");
+assert.strictEqual(ctxVis.refCount, 2);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave21b_css_selectors() -> None:
+    """Verify Wave 21b CSS selectors for Configuration lens, badges, and explorer."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".config-security-banner",
+        ".config-summary-pills",
+        ".config-filters",
+        ".config-table-wrap",
+        ".config-role-badge",
+        ".config-role-definition",
+        ".config-role-secret-reader",
+        ".config-role-reader",
+        ".config-role-receiver",
+        ".config-role-none",
+        ".config-secret-pill",
+        ".config-doc-gap-pill",
+        ".config-versioned-list",
+        ".config-dynamic-wrap",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 21b CSS selector: {sel}"
