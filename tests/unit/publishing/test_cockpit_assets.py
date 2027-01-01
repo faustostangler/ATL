@@ -3249,3 +3249,231 @@ def test_wave20b_css_selectors() -> None:
     )
     for sel in required_selectors:
         assert sel in css, f"Missing required Wave 20b CSS selector: {sel}"
+
+
+def test_wave21a_template_effects_lens_and_investigate_modes() -> None:
+    """Confirm Wave 21a template hooks for Effects lens, #inv-pane-effects, and #inv-pane-config."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    assert '<option value="effects">Effects &amp; Purity</option>' in html
+    assert 'data-mode="effects"' in html
+    assert 'data-mode="config"' in html
+
+    required_ids = (
+        'id="inv-pane-effects"',
+        'id="inv-pane-config"',
+        'id="effects-table-version-badge"',
+        'id="effects-repo-summary"',
+        'id="effects-context-summary"',
+        'id="effects-kind-filter"',
+        'id="effects-category-filter"',
+        'id="effects-purity-filter"',
+        'id="effects-search-input"',
+        'id="effects-table"',
+        'id="effects-tbody"',
+    )
+    for token in required_ids:
+        assert token in html, f"Missing required Wave 21a template hook: {token}"
+
+
+def test_wave21a_js_contracts_and_zero_innerhtml() -> None:
+    """Verify Wave 21a JS tokens, honest purity labels, table version, and zero innerHTML."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "const EFFECT_CATEGORY_META =",
+        "const PURITY_STATE_META =",
+        "function getEffectsTableVersion(",
+        "function classifyEntityEffectsVisual(",
+        "function renderEffectsInspectorSection(",
+        "function collectEffectsExplorerRows(",
+        "function renderEffectsPane(",
+        "Effects Table v",
+        "No known effect collected",
+        "Declared Pure",
+        "Unknown dynamic effect",
+        "Purity conflict",
+        "Boundary Call Paths",
+        "📖",
+        "✎",
+        "🌐",
+        "⚙",
+        "⏱",
+        "🎲",
+        "🔧",
+        "🖥",
+        "🗄",
+        "📨",
+        "inv-pane-effects",
+        "inv-pane-config",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 21a JS token: {token}"
+
+    assert "innerHTML" not in js
+
+
+def test_wave21a_js_classify_entity_effects_visual_unit() -> None:
+    """Execute `classifyEntityEffectsVisual` via Node.js verifying non-color & honest purity."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    cat_meta = re.search(
+        r"const EFFECT_CATEGORY_META = \{.*?\n  \};",
+        js,
+        re.DOTALL,
+    )
+    pur_meta = re.search(
+        r"const PURITY_STATE_META = \{.*?\n  \};",
+        js,
+        re.DOTALL,
+    )
+    ver_fn = re.search(
+        r"function getEffectsTableVersion\(commit\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    cls_fn = re.search(
+        r"function classifyEntityEffectsVisual\(entity, kind\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert cat_meta is not None, "EFFECT_CATEGORY_META not found in atlas.js"
+    assert pur_meta is not None, "PURITY_STATE_META not found in atlas.js"
+    assert ver_fn is not None, "getEffectsTableVersion not found in atlas.js"
+    assert cls_fn is not None, "classifyEntityEffectsVisual not found in atlas.js"
+
+    script = (
+        cat_meta.group(0)
+        + "\n"
+        + pur_meta.group(0)
+        + "\n"
+        + ver_fn.group(0)
+        + "\n"
+        + cls_fn.group(0)
+        + """
+const assert = require("assert");
+
+// Declared pure -> solid emerald, checkmark icon.
+const dp = classifyEntityEffectsVisual({ purity_state: "declared_pure", effects: [] }, "function");
+assert.strictEqual(dp.state, "declared_pure");
+assert.strictEqual(dp.icon, "✓");
+assert.strictEqual(dp.label, "Declared Pure");
+assert.strictEqual(dp.borderStyle, "solid");
+
+// No known effect collected -> neutral slate, NEVER labeled bare "Pure".
+const nk = classifyEntityEffectsVisual(
+  { purity_state: "no_known_effect_collected", effects: [] },
+  "function"
+);
+assert.strictEqual(nk.state, "no_known_effect_collected");
+assert.strictEqual(nk.icon, "○");
+assert.strictEqual(nk.label, "No known effect collected");
+assert.notStrictEqual(nk.label, "Pure");
+assert.notStrictEqual(nk.shortLabel, "Pure");
+
+// Missing effects metadata defaults honestly to no_known_effect_collected.
+const missing = classifyEntityEffectsVisual({}, "function");
+assert.strictEqual(missing.state, "no_known_effect_collected");
+assert.notStrictEqual(missing.label, "Pure");
+
+// Unknown dynamic effect -> dashed violet.
+const ud = classifyEntityEffectsVisual({
+  purity_state: "unknown_dynamic_effect",
+  unknown_calls: [{ api: "eval", line: 10 }],
+}, "function");
+assert.strictEqual(ud.state, "unknown_dynamic_effect");
+assert.strictEqual(ud.icon, "?");
+assert.strictEqual(ud.borderStyle, "dashed");
+assert.strictEqual(ud.hasUnknown, true);
+
+// Purity conflict -> crimson thick border.
+const cf = classifyEntityEffectsVisual({
+  purity_state: "declared_pure_conflict",
+  effects: [{ api: "requests.get", category: "network", line: 42 }],
+}, "function");
+assert.strictEqual(cf.state, "declared_pure_conflict");
+assert.strictEqual(cf.icon, "⚠");
+assert.strictEqual(cf.label, "Purity conflict");
+assert.ok(cf.borderWidth >= 3);
+assert.ok(cf.categories.includes("network"));
+assert.ok(cf.categoryIconsText.includes("🌐"));
+
+// Module rollup picks up categories and conflict priority.
+const modVis = classifyEntityEffectsVisual({
+  effects: {
+    table_version: "1.0.0",
+    category_counts: { read: 2, db: 1 },
+    purity_summary: {
+      declared_pure: 1,
+      no_known_effect_collected: 3,
+      has_known_effects: 1,
+      unknown_dynamic_effect: 0,
+      declared_pure_conflict: 1,
+    },
+  },
+}, "module");
+assert.strictEqual(modVis.state, "declared_pure_conflict");
+assert.strictEqual(modVis.tableVersion, "1.0.0");
+assert.ok(modVis.categories.includes("read"));
+assert.ok(modVis.categories.includes("db"));
+assert.ok(modVis.categoryIconsText.includes("📖"));
+assert.ok(modVis.categoryIconsText.includes("🗄"));
+
+// Context rollup picks up has_known_effects and categories.
+const ctxVis = classifyEntityEffectsVisual({
+  effects: {
+    table_version: "1.0.0",
+    analyzed_modules: 2,
+    total_modules: 2,
+    analyzed_functions: 5,
+    total_functions: 5,
+    category_counts: { queue: 1, env: 2 },
+    purity_counts: { has_known_effects: 2, no_known_effect_collected: 3 },
+  },
+}, "context");
+assert.strictEqual(ctxVis.state, "has_known_effects");
+assert.ok(ctxVis.categoryIconsText.includes("📨"));
+assert.ok(ctxVis.categoryIconsText.includes("🔧"));
+
+// Table version fallback.
+assert.strictEqual(getEffectsTableVersion({}), "1.0.0");
+assert.strictEqual(
+  getEffectsTableVersion({ effects_summary: { table_version: "1.2.3" } }),
+  "1.2.3"
+);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave21a_css_selectors() -> None:
+    """Verify Wave 21a CSS selectors for Effects lens, purity badges, and explorer."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".effects-version-badge",
+        ".effects-summary-strip",
+        ".effects-context-grid",
+        ".effects-filters",
+        ".effects-ev-row",
+        ".effects-boundary-path",
+        ".purity-badge",
+        ".purity-declared-pure",
+        ".purity-no-known-effect",
+        ".purity-has-known-effects",
+        ".purity-unknown-dynamic",
+        ".purity-conflict",
+        ".effects-cat-chip",
+        ".config-placeholder-card",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 21a CSS selector: {sel}"
