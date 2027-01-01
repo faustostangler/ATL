@@ -192,6 +192,11 @@ class _WorkspaceRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        # Return live staged progress for the active synthesis, if any.
+        if parsed_path == "/api/progress":
+            self._send_json(200, self.workspace_service.get_active_progress())
+            return
+
         # Return background refresh status metadata for a cached or active project slug.
         if parsed_path.startswith("/api/projects/") and parsed_path.endswith("/status"):
             slug = parsed_path.removeprefix("/api/projects/").removesuffix("/status")
@@ -248,7 +253,21 @@ class _WorkspaceRequestHandler(BaseHTTPRequestHandler):
                     force_rebuild=force_rebuild,
                     background_refresh=background_refresh,
                 )
+            except InterruptedError as exc:
+                self._send_json(409, {"cancelled": True, "error": str(exc)})
+                return
             except (ValueError, InvalidSlugError, ProjectStoreError, OSError) as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+            self._send_json(200, result)
+            return
+
+        # Signal cooperative cancellation for an active synthesis or refresh.
+        if parsed_path.startswith("/api/projects/") and parsed_path.endswith("/cancel"):
+            slug = parsed_path.removeprefix("/api/projects/").removesuffix("/cancel")
+            try:
+                result = self.workspace_service.cancel_project_refresh(slug)
+            except InvalidSlugError as exc:
                 self._send_json(400, {"error": str(exc)})
                 return
             self._send_json(200, result)

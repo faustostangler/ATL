@@ -11,11 +11,13 @@ import threading
 import time
 import tomllib
 import webbrowser
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from atl.atlas_synthesis.application.use_cases import SynthesizeAtlasUseCase
+from atl.atlas_synthesis.domain.errors import SynthesisCancelledError
 from atl.atlas_synthesis.domain.metrics import derive_brand_mark
 from atl.atlas_synthesis.infrastructure.json_writer import JsonAtlasWriter
 from atl.code_analysis.application.use_cases import BuildRepoSnapshotUseCase
@@ -38,6 +40,8 @@ from atl.publishing.infrastructure.http_server import (
     create_workspace_server,
     serve_atlas_directory,
 )
+
+ProgressCallback = Callable[[str, str, int, int, int], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -363,6 +367,8 @@ class AtlasOrchestrator:
         git_repo_override: GitRepositoryPort | None = None,
         layout_override: RepoLayout | None = None,
         max_commits: int | None = None,
+        progress_callback: ProgressCallback | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> tuple[
         dict[str, Any],
         RepoLayout,
@@ -372,12 +378,26 @@ class AtlasOrchestrator:
         list[list[SymbolDelta]],
     ]:
         """Collect git history, extract snapshots, and synthesize Atlas JSON payload."""
+
+        def _check_cancel() -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise SynthesisCancelledError("Synthesis cancelled by user")
+
+        def _emit(stage: str, label: str, current: int, total: int, percent: int) -> None:
+            if progress_callback is not None:
+                progress_callback(stage, label, current, total, percent)
+
+        # Stage 1: discover repository layout and resolve active git target.
+        _check_cancel()
+        _emit("discover", "Discovering repository layout", 0, 1, 5)
         layout = layout_override or detect_repo_layout(self._repo_root)
         git_repo: GitRepositoryPort = git_repo_override or SubprocessGitAdapter(layout.repo_root)
         resolved_target = self._resolve_target(git_repo, target)
         zone_policy = ZonePolicy.default_hexagonal(layout.root_pkg)
 
-        # Collect deduplicated multi-branch commit DAG and branch lineage metadata.
+        # Stage 2: collect deduplicated multi-branch commit DAG and branch lineage metadata.
+        _check_cancel()
+        _emit("git_history", "Reading Git branches & commits", 0, 1, 12)
         commits_tuple, branches_tuple = CollectBranchGraphUseCase(git_repo).execute(
             default_target=resolved_target,
             all_branches=all_branches,
@@ -385,8 +405,10 @@ class AtlasOrchestrator:
             max_commits=max_commits,
         )
         commits: list[CommitRecord] = list(commits_tuple)
+        total_commits = max(1, len(commits))
+        _emit("git_history", f"Loaded {len(commits)} commits", len(commits), total_commits, 20)
 
-        # Build AST snapshots and parent-relative symbol deltas for each commit.
+        # Stage 3: build AST snapshots and parent-relative symbol deltas for each commit.
         snapshot_builder = BuildRepoSnapshotUseCase(
             file_source=git_repo,
             extractors=default_language_extractors(),
@@ -397,7 +419,16 @@ class AtlasOrchestrator:
         deltas_list: list[list[SymbolDelta]] = []
         lineage: dict[tuple[str, str, str], dict[str, str]] = {}
 
-        for commit in commits:
+        for idx, commit in enumerate(commits, start=1):
+            _check_cancel()
+            pct = 20 + int((idx / total_commits) * 62)
+            _emit(
+                "extract_ast",
+                f"Parsing AST snapshot {idx}/{len(commits)} ({commit.short_sha})",
+                idx,
+                len(commits),
+                pct,
+            )
             snap = snapshot_builder.execute(
                 rev=commit.sha,
                 src_root=layout.src_root,
@@ -413,6 +444,7 @@ class AtlasOrchestrator:
 
         # Attach optional live working-tree snapshot to active branch tip.
         if include_worktree and commits:
+            _check_cancel()
             wt_commit = CommitRecord(
                 sha=WORKTREE_REV,
                 short_sha=WORKTREE_REV,
@@ -437,7 +469,15 @@ class AtlasOrchestrator:
             snapshots.append(wt_snap)
             deltas_list.append(wt_deltas)
 
-        # Synthesize schema v1.1 JSON payload (writing to disk only when out_path is given).
+        # Stage 4: synthesize schema v1.1 JSON payload (write to disk only when out_path is set).
+        _check_cancel()
+        _emit(
+            "synthesize",
+            "Synthesizing graph, metrics & documents",
+            len(commits),
+            max(1, len(commits)),
+            88,
+        )
         payload = SynthesizeAtlasUseCase(
             source_reader=git_repo,
             store=JsonAtlasWriter(),
@@ -454,6 +494,9 @@ class AtlasOrchestrator:
             zone_policy=zone_policy,
             out_path=out_path,
         )
+
+        # Stage 5: emit terminal completion progress event.
+        _emit("done", "Atlas ready", len(commits), max(1, len(commits)), 100)
         return payload, layout, zone_policy, commits, snapshots, deltas_list
 
     def run_sync(
@@ -639,6 +682,7 @@ class AtlasOrchestrator:
 
 __all__: list[str] = [
     "AtlasOrchestrator",
+    "ProgressCallback",
     "RepoLayout",
     "detect_repo_layout",
     "detect_repo_layout_from_git",
