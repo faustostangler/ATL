@@ -12,12 +12,17 @@
   <div id="live-status" class="visually-hidden" aria-live="polite"></div>
 
   <div class="app-shell">
-    <!-- Axis T: Global Time Bar -->
-    <header class="topbar" aria-label="Atlas timeline and controls">
+    <!-- Row 1: Identity, Target, Branch & Actions + Collapsible Temporal Strip -->
+    <header class="topbar" aria-label="Atlas identity, timeline, and controls">
       <div class="topbar-row topbar-primary">
-        <div class="brand">
-          <span class="brand-mark" id="brand-mark">__ATLAS_BRAND__</span>
-          <h1 class="brand-title" id="atlas-title">Code Atlas</h1>
+        <div class="identity-strip" id="identity-strip" aria-label="Tool and target repository identity">
+          <span class="identity-tool-badge" title="Code Atlas interactive architecture viewer">
+            <span class="brand-mark" id="brand-mark">__ATLAS_BRAND__</span>
+            <span class="identity-tool-name">Code Atlas</span>
+          </span>
+          <h1 class="brand-title" id="atlas-title">Viewing: atl</h1>
+          <span class="pill pill-purple identity-self-pill" id="identity-self-badge" hidden title="Self-view: Code Atlas is currently analyzing its own repository">Self-view</span>
+          <span class="pill pill-teal identity-lang-pill" id="identity-languages-pill" title="Languages detected in the analyzed repository">Python</span>
         </div>
 
         <div class="project-controls" id="project-controls" hidden aria-label="Workspace project selector">
@@ -26,7 +31,6 @@
           <select id="project-select" class="select-input project-select" aria-label="Active workspace repository"></select>
           <button type="button" class="btn btn-sm" id="btn-add-repo" title="Load repository from local path or Git URL">+ Repo</button>
           <button type="button" class="btn btn-sm" id="btn-rebuild-project" title="Force rebuild active project">Rebuild</button>
-          <button type="button" class="btn btn-sm" id="btn-export-offline-html" title="Export self-contained offline atlas.html">Export HTML</button>
           <span class="pill pill-slate project-status-pill" id="project-status-pill" hidden></span>
           <span class="pill pill-slate snapshot-age-pill" id="snapshot-age-pill" hidden></span>
         </div>
@@ -37,34 +41,55 @@
           <span class="pill pill-purple branch-badge" id="branch-delta-badge" hidden></span>
         </div>
 
-        <div class="time-controls" aria-label="Commit timeline navigation">
-          <button type="button" class="btn btn-icon" id="btn-prev-commit" aria-label="Previous commit">←</button>
-          <button type="button" class="btn btn-icon" id="btn-play-toggle" aria-pressed="false" aria-label="Play commit evolution">▶</button>
-          <button type="button" class="btn btn-icon" id="btn-next-commit" aria-label="Next commit">→</button>
-
-          <label for="time-slider" class="visually-hidden">Commit snapshot</label>
-          <input type="range" id="time-slider" class="time-slider" min="0" max="0" step="1" value="0">
-        </div>
-
-        <div class="topbar-actions">
-          <div class="segmented" role="group" aria-label="Comparison mode">
-            <button type="button" class="seg-btn" id="mode-snapshot" aria-pressed="true">Snapshot</button>
-            <button type="button" class="seg-btn" id="mode-diff" aria-pressed="false">Diff A ↔ B</button>
+        <div class="topbar-actions topbar-primary-actions">
+          <div class="exports-menu-wrap">
+            <button type="button" class="btn btn-sm" id="btn-exports-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="exports-popover">
+              Exports ▾
+            </button>
+            <div id="exports-popover" class="exports-popover" popover="auto" role="menu" aria-labelledby="btn-exports-menu">
+              <div class="exports-popover-context" id="exports-context-summary">Active view metadata</div>
+              <button type="button" class="exports-menu-item" role="menuitem" id="btn-export-offline-html" hidden>
+                <span>Export Offline HTML</span>
+                <span class="exports-item-hint">Full standalone atlas.html</span>
+              </button>
+              <button type="button" class="exports-menu-item" role="menuitem" id="btn-export-svg">
+                <span>Export SVG</span>
+                <span class="exports-item-hint">Vector active projection</span>
+              </button>
+              <button type="button" class="exports-menu-item" role="menuitem" id="btn-export-png">
+                <span>Export PNG (2x)</span>
+                <span class="exports-item-hint">High-DPI raster image</span>
+              </button>
+            </div>
           </div>
 
-          <button type="button" class="btn btn-search" id="btn-open-search" aria-label="Search atlas symbols">
-            <span>Search</span>
-            <kbd class="kbd">Ctrl+K</kbd>
+          <button type="button" class="btn btn-sm" id="btn-toggle-timeline" aria-expanded="true" aria-controls="timeline-strip">
+            Timeline
           </button>
-
-          <button type="button" class="btn" id="btn-export-svg">Export SVG</button>
-          <button type="button" class="btn" id="btn-export-png">Export PNG (2x)</button>
         </div>
       </div>
 
-      <div class="topbar-row topbar-secondary">
+      <div class="topbar-row timeline-strip" id="timeline-strip" aria-label="Commit timeline strip">
+        <div class="time-controls" aria-label="Commit timeline navigation">
+          <button type="button" class="btn btn-icon btn-sm" id="btn-prev-commit" aria-label="Previous commit">←</button>
+          <button type="button" class="btn btn-icon btn-sm" id="btn-play-toggle" aria-pressed="false" aria-label="Play commit evolution">▶</button>
+          <button type="button" class="btn btn-icon btn-sm" id="btn-next-commit" aria-label="Next commit">→</button>
+
+          <div class="slider-track-wrap">
+            <label for="time-slider" class="visually-hidden">Commit snapshot</label>
+            <input type="range" id="time-slider" class="time-slider" min="0" max="0" step="1" value="0">
+            <div id="timeline-markers" class="timeline-markers" aria-hidden="true"></div>
+          </div>
+        </div>
+
+        <div class="segmented" role="group" aria-label="Comparison mode">
+          <button type="button" class="seg-btn" id="mode-snapshot" aria-pressed="true">Snapshot</button>
+          <button type="button" class="seg-btn" id="mode-diff" aria-pressed="false">Diff A ↔ B</button>
+        </div>
+
         <div class="commit-summary" id="commit-summary" aria-label="Active commit summary">
           <span class="pill pill-dark" id="commit-index-badge">0 / 0</span>
+          <span class="pill pill-blue" id="commit-wave-badge" hidden></span>
           <span class="commit-ts" id="commit-ts"></span>
           <code class="pill pill-slate" id="commit-sha"></code>
           <span class="commit-subject" id="commit-subject"></span>
@@ -112,6 +137,11 @@
           <span id="include-generated-label">Include assets/generated</span>
         </label>
 
+        <button type="button" class="btn btn-sm btn-search" id="btn-open-search" aria-label="Search atlas symbols">
+          <span>Search</span>
+          <kbd class="kbd">Ctrl+K</kbd>
+        </button>
+
         <button type="button" class="btn btn-sm" id="btn-toggle-inspector" aria-expanded="true" aria-controls="inspector">
           Inspector
         </button>
@@ -120,17 +150,30 @@
 
     <!-- Center Stage + Right-Hand Zoom-4 Leaf Inspector -->
     <div class="workspace">
-      <!-- Dominant Workspace Loading Overlay (Server Mode Initial Load / Switch / Rebuild) -->
+      <!-- Dominant Workspace Loading Overlay (Server Mode Cold Start) -->
       <div id="atlas-loading-overlay" class="atlas-loading-overlay" role="status" aria-live="polite" aria-busy="true" hidden>
         <div class="atlas-loading-card">
           <progress class="loading-spinner" aria-label="Analyzing repository"></progress>
           <p class="atlas-loading-title" id="atlas-loading-title">Analyzing repository...</p>
           <p class="atlas-loading-subtitle" id="atlas-loading-subtitle">Walking Git branches, parsing AST snapshots, and building the 5-axis Code Atlas. First load caches automatically.</p>
-          <span class="pill pill-slate atlas-loading-elapsed" id="atlas-loading-elapsed">0.0s</span>
+          <ol id="atlas-loading-stages" class="loading-stages" aria-label="Analysis stages"></ol>
+          <progress id="atlas-stage-progress" class="stage-progress-bar" max="100" value="0" aria-label="Analysis progress"></progress>
+          <div class="loading-meta-row">
+            <span class="pill pill-blue" id="atlas-loading-counter">Preparing...</span>
+            <span class="pill pill-slate atlas-loading-elapsed" id="atlas-loading-elapsed">0.0s</span>
+            <button type="button" class="btn btn-sm" id="btn-cancel-loading" hidden>Cancel</button>
+          </div>
         </div>
       </div>
 
       <main class="stage" id="stage">
+        <div id="staged-progress-banner" class="staged-progress-banner" role="status" aria-live="polite" hidden>
+          <span class="staged-banner-label" id="staged-banner-label">Rebuilding...</span>
+          <span class="pill pill-blue staged-banner-counter" id="staged-banner-counter">Preparing...</span>
+          <progress id="staged-banner-progress" class="stage-progress-bar" max="100" value="0" aria-label="Rebuild progress"></progress>
+          <span class="pill pill-slate staged-banner-elapsed" id="staged-banner-elapsed">0.0s</span>
+          <button type="button" class="btn btn-sm" id="btn-cancel-banner">Cancel</button>
+        </div>
         <div id="lens-notice-banner" class="lens-notice-banner" role="status" hidden></div>
         <aside id="diff-changes-drawer" class="diff-changes-drawer" hidden aria-label="Diff changes list">
           <div class="diff-drawer-header">

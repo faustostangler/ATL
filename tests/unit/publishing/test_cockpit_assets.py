@@ -355,3 +355,142 @@ def test_wave15c_css_context_notice_toggle_and_lineage_summary_styles() -> None:
     assert ".insp-context-notice" in css
     assert ".include-generated-wrap" in css
     assert ".lineage-scope-summary" in css
+
+
+def test_wave16a_template_identity_exports_timeline_and_progress_hooks() -> None:
+    """Confirm Wave 16a HTML hooks for identity strip, unified exports, timeline, and progress."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    required_ids = (
+        'id="identity-strip"',
+        'id="identity-self-badge"',
+        'id="identity-languages-pill"',
+        'id="btn-exports-menu"',
+        'id="exports-popover"',
+        'id="exports-context-summary"',
+        'id="btn-toggle-timeline"',
+        'id="timeline-strip"',
+        'id="timeline-markers"',
+        'id="atlas-loading-stages"',
+        'id="atlas-stage-progress"',
+        'id="atlas-loading-counter"',
+        'id="btn-cancel-loading"',
+        'id="staged-progress-banner"',
+        'id="staged-banner-label"',
+        'id="staged-banner-counter"',
+        'id="staged-banner-progress"',
+        'id="staged-banner-elapsed"',
+        'id="btn-cancel-banner"',
+    )
+    for token in required_ids:
+        assert token in html, f"Missing required Wave 16a template hook: {token}"
+
+    assert 'popover="auto"' in html
+    assert 'aria-controls="exports-popover"' in html
+    assert 'aria-controls="timeline-strip"' in html
+    assert "Code Atlas" in html
+
+
+def test_wave16a_js_identity_markers_exports_and_staged_progress_contract() -> None:
+    """Verify Wave 16a JS helpers, API contracts, safe DOM rules, and zero innerHTML."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "function detectPayloadLanguages(",
+        "function isSelfViewPayload(",
+        "function renderTimelineMarkers(",
+        "function startProgressPolling(",
+        "function cancelActiveAnalysis(",
+        "atl (root pkg)",
+        "Viewing: ",
+        "Self-view",
+        "/cancel",
+        "/api/progress",
+        "Analysis cancelled",
+        "activeAbortController",
+        "progressPollTimer",
+        "activeBuildSlug",
+        "showPopover",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 16a JS token: {token}"
+
+    assert "innerHTML" not in js
+
+
+def test_wave16a_js_pure_identity_helpers_execute_cleanly() -> None:
+    """Execute pure `detectPayloadLanguages` and `isSelfViewPayload` checks via Node.js."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    lang_match = re.search(
+        r"function detectPayloadLanguages\(rawPayload\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    self_match = re.search(
+        r"function isSelfViewPayload\(rawPayload\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert lang_match is not None, "detectPayloadLanguages not found in atlas.js"
+    assert self_match is not None, "isSelfViewPayload not found in atlas.js"
+
+    script = (
+        lang_match.group(0)
+        + "\n"
+        + self_match.group(0)
+        + """
+const assert = require("assert");
+assert.deepStrictEqual(
+  detectPayloadLanguages({ languages: ["Python", "TypeScript"] }),
+  ["Python", "TypeScript"]
+);
+assert.deepStrictEqual(
+  detectPayloadLanguages({
+    commits: [{
+      modules: [
+        { repo_path: "src/a.py" },
+        { repo_path: "src/b.py" },
+        { repo_path: "src/c.py" },
+        { repo_path: "web/app.ts" },
+        { repo_path: "web/ui.tsx" },
+        { repo_path: "web/view.js" },
+      ]
+    }]
+  }),
+  ["Python", "TypeScript", "JavaScript"]
+);
+assert.strictEqual(isSelfViewPayload({ root_pkg: "atl", repo_name: "other" }), true);
+assert.strictEqual(isSelfViewPayload({ root_pkg: "foo", repo_name: "ATL" }), true);
+assert.strictEqual(isSelfViewPayload({ root_pkg: "demo", repo_name: "demo" }), false);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave16a_css_identity_exports_timeline_and_progress_styles() -> None:
+    """Verify Wave 16a CSS rules for identity strip, exports popover, timeline, and banner."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".identity-strip",
+        ".identity-tool-badge",
+        ".exports-popover",
+        ".timeline-strip",
+        ".timeline-markers",
+        ".timeline-marker-btn",
+        ".loading-stages",
+        ".stage-progress-bar",
+        ".staged-progress-banner",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 16a CSS selector: {sel}"
