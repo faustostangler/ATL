@@ -4435,3 +4435,231 @@ mark.tree-match,
   color: #92400e;
   white-space: nowrap;
 }
+
+.persistence-security-banner {
+  border: 1.5px solid #0d9488;
+  border-left: 4px solid #0f766e;
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: #f0fdfa;
+  color: #134e4a;
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.persistence-summary-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.persistence-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.persistence-table-wrap {
+  max-height: 480px;
+  overflow: auto;
+}
+
+.persistence-dynamic-wrap {
+  max-height: 260px;
+  overflow: auto;
+}
+
+.persistence-role-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.persistence-role-read-write {
+  background: #e0e7ff;
+  border: 2px solid #4338ca;
+  color: #312e81;
+}
+
+.persistence-role-writer {
+  background: #fef3c7;
+  border: 1.8px solid #d97706;
+  color: #78350f;
+}
+
+.persistence-role-reader {
+  background: #ccfbf1;
+  border: 1.8px solid #0d9488;
+  color: #134e4a;
+}
+
+.persistence-role-none {
+  background: #f8fafc;
+  border: 1.2px solid #cbd5e1;
+  color: #475569;
+}
+
+.persistence-asymmetry-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.persistence-asymmetry-balanced {
+  background: #dcfce7;
+  border: 1.5px solid #16a34a;
+  color: #166534;
+}
+
+.persistence-asymmetry-warn {
+  background: #fef3c7;
+  border: 1.5px solid #d97706;
+  color: #92400e;
+}
+
+.persistence-asymmetry-mismatch {
+  background: #ffe4e6;
+  border: 1.5px solid #be123c;
+  color: #881337;
+}
+
+.persistence-cache-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.persistence-cache-declared {
+  background: #dcfce7;
+  border: 1.5px solid #16a34a;
+  color: #166534;
+}
+
+.persistence-cache-missing {
+  background: #fef3c7;
+  border: 1.5px solid #d97706;
+  color: #92400e;
+}
+
+.persistence-loc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.events-delivery-banner {
+  border: 1.5px solid #4338ca;
+  border-left: 4px solid #3730a3;
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: #eef2ff;
+  color: #312e81;
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.events-summary-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.events-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.events-table-wrap {
+  max-height: 520px;
+  overflow: auto;
+}
+
+.events-dynamic-wrap {
+  max-height: 260px;
+  overflow: auto;
+}
+
+.events-flow-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.events-channel-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #f8fafc;
+}
+
+.events-orphan-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.events-orphan-paired {
+  background: #dcfce7;
+  border: 1.5px solid #16a34a;
+  color: #166534;
+}
+
+.events-orphan-single {
+  background: #fef3c7;
+  border: 1.5px solid #d97706;
+  color: #92400e;
+}
+
+.events-delivery-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: #f1f5f9;
+  border: 1px solid #94a3b8;
+  color: #334155;
+  white-space: nowrap;
+}
+
+.events-caveat-note {
+  font-size: 11px;
+  color: #475569;
+  line-height: 1.35;
+}
+
+.inv-placeholder-card {
+  border-left: 3px solid #64748b;
+}

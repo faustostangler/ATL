@@ -925,6 +925,10 @@
     commitsFilter: "",
     commitsAuthorFilter: "all",
     investigateMode: "query",
+    persistenceFilter: "all",
+    persistenceSearchQuery: "",
+    eventsFilter: "all",
+    eventsSearchQuery: "",
     querySpec: {
       entityKind: "module",
       combinator: "AND",
@@ -1664,6 +1668,166 @@
     };
   }
 
+  const PERSISTENCE_ROLE_META = {
+    read_write: {
+      icon: "⇄",
+      label: "Read+Write",
+      shortLabel: "Read+Write",
+      cssClass: "persistence-role-read-write",
+      fill: "#e0e7ff",
+      stroke: "#4338ca",
+      text: "#312e81",
+      borderStyle: "solid",
+      borderWidth: 2.4,
+      priority: 3,
+    },
+    writer: {
+      icon: "✎",
+      label: "Writer",
+      shortLabel: "Writer",
+      cssClass: "persistence-role-writer",
+      fill: "#fef3c7",
+      stroke: "#d97706",
+      text: "#78350f",
+      borderStyle: "solid",
+      borderWidth: 2.0,
+      priority: 2,
+    },
+    reader: {
+      icon: "📖",
+      label: "Reader",
+      shortLabel: "Reader",
+      cssClass: "persistence-role-reader",
+      fill: "#ccfbf1",
+      stroke: "#0d9488",
+      text: "#134e4a",
+      borderStyle: "solid",
+      borderWidth: 2.0,
+      priority: 1,
+    },
+    none: {
+      icon: "·",
+      label: "None",
+      shortLabel: "None",
+      cssClass: "persistence-role-none",
+      fill: "#f8fafc",
+      stroke: "#cbd5e1",
+      text: "#475569",
+      borderStyle: "solid",
+      borderWidth: 1.2,
+      priority: 0,
+    },
+  };
+
+  function classifyEntityPersistenceVisual(entity, kind, commit) {
+    const obj = entity && typeof entity === "object" ? entity : {};
+    let role = "none";
+
+    // Roll up module persistence roles inside contexts: reader + writer becomes read_write.
+    if (kind === "context" && commit && Array.isArray(commit.modules)) {
+      const ctxId = String(obj.id || obj.context || "").trim();
+      let hasReader = false;
+      let hasWriter = false;
+      for (const m of commit.modules) {
+        if (!m || String(m.context || "").trim() !== ctxId) continue;
+        const mRole = String(m.persistence_role || "none").trim();
+        if (mRole === "read_write") {
+          hasReader = true;
+          hasWriter = true;
+        } else if (mRole === "reader") {
+          hasReader = true;
+        } else if (mRole === "writer") {
+          hasWriter = true;
+        }
+      }
+      if (hasReader && hasWriter) role = "read_write";
+      else if (hasWriter) role = "writer";
+      else if (hasReader) role = "reader";
+    } else {
+      const rawRole = String(obj.persistence_role || "").trim();
+      if (Object.prototype.hasOwnProperty.call(PERSISTENCE_ROLE_META, rawRole)) {
+        role = rawRole;
+      }
+    }
+
+    const meta = PERSISTENCE_ROLE_META[role] || PERSISTENCE_ROLE_META.none;
+    return {
+      role,
+      icon: meta.icon,
+      label: meta.label,
+      shortLabel: meta.shortLabel,
+      cssClass: meta.cssClass,
+      fill: meta.fill,
+      stroke: meta.stroke,
+      text: meta.text,
+      style: meta.borderStyle,
+      borderStyle: meta.borderStyle,
+      borderWidth: meta.borderWidth,
+    };
+  }
+
+  function collectPersistenceMapSummary(commit) {
+    const pm = commit && commit.persistence_map && typeof commit.persistence_map === "object"
+      ? commit.persistence_map
+      : null;
+    const stores = pm && Array.isArray(pm.stores) ? pm.stores : [];
+    const unresolvedDynamic = pm && Array.isArray(pm.unresolved_dynamic) ? pm.unresolved_dynamic : [];
+    const schemaDiffs = pm && Array.isArray(pm.schema_diffs) ? pm.schema_diffs : [];
+    const rawSum = pm && pm.summary && typeof pm.summary === "object" ? pm.summary : {};
+
+    return {
+      available: Boolean(pm),
+      stores,
+      unresolvedDynamic,
+      schemaDiffs,
+      securityNotice: pm && pm.security_notice
+        ? String(pm.security_notice)
+        : "Static AST and schema metadata only. Zero persisted user data or live database records are read.",
+      summary: {
+        total_stores: Number(rawSum.total_stores ?? stores.length),
+        balanced_count: Number(rawSum.balanced_count ?? stores.filter((s) => s && s.asymmetry === "balanced").length),
+        write_only_count: Number(rawSum.write_only_count ?? stores.filter((s) => s && s.asymmetry === "write_only").length),
+        read_only_count: Number(rawSum.read_only_count ?? stores.filter((s) => s && s.asymmetry === "read_only").length),
+        schema_mismatch_count: Number(rawSum.schema_mismatch_count ?? stores.filter((s) => s && s.asymmetry === "schema_mismatch").length),
+        caches_without_invalidation: Number(
+          rawSum.caches_without_invalidation
+          ?? stores.filter((s) => s && s.kind === "cache" && !s.cache_invalidation_declared).length
+        ),
+        unresolved_dynamic_count: Number(rawSum.unresolved_dynamic_count ?? unresolvedDynamic.length),
+        schema_diff_count: Number(rawSum.schema_diff_count ?? schemaDiffs.length),
+      },
+    };
+  }
+
+  function collectEventsMapSummary(commit) {
+    const em = commit && commit.events_map && typeof commit.events_map === "object"
+      ? commit.events_map
+      : null;
+    const events = em && Array.isArray(em.events) ? em.events : [];
+    const unresolvedDynamic = em && Array.isArray(em.unresolved_dynamic) ? em.unresolved_dynamic : [];
+    const rawSum = em && em.summary && typeof em.summary === "object" ? em.summary : {};
+
+    return {
+      available: Boolean(em),
+      events,
+      unresolvedDynamic,
+      deliveryNotice: em && em.delivery_notice
+        ? String(em.delivery_notice)
+        : "Delivery guarantees are reported as \"undeclared\" unless explicitly declared in repository code or configuration. Producer-only or handler-only events may connect to external repositories.",
+      summary: {
+        total_events: Number(rawSum.total_events ?? events.length),
+        paired_count: Number(rawSum.paired_count ?? events.filter((e) => e && e.orphan_state === "paired").length),
+        producer_only_count: Number(rawSum.producer_only_count ?? events.filter((e) => e && e.orphan_state === "producer_only").length),
+        handler_only_count: Number(rawSum.handler_only_count ?? events.filter((e) => e && e.orphan_state === "handler_only").length),
+        undeclared_delivery_count: Number(
+          rawSum.undeclared_delivery_count
+          ?? events.filter((e) => !e || !e.delivery_guarantee || e.delivery_guarantee === "undeclared").length
+        ),
+        unresolved_dynamic_count: Number(rawSum.unresolved_dynamic_count ?? unresolvedDynamic.length),
+      },
+    };
+  }
+
   function lensStyle(entity, kind, commit, diff) {
     const lens = state.lens;
     if (lens === "effects") {
@@ -1671,6 +1835,9 @@
     }
     if (lens === "config") {
       return classifyEntityConfigVisual(entity, kind, commit);
+    }
+    if (lens === "persistence") {
+      return classifyEntityPersistenceVisual(entity, kind, commit);
     }
     if (lens === "diff") {
       let st = "unchanged";
@@ -3664,6 +3831,13 @@
         add(meta.fill, `${meta.icon} ${meta.label}`, false);
       }
       subtitle = `Configs: ${cfgInfo.summary.total_entries} · Required: ${cfgInfo.summary.required_count} · Doc gaps: ${cfgInfo.summary.doc_gap_count} · Secret refs: ${cfgInfo.summary.secret_ref_count} · Dynamic: ${cfgInfo.summary.unresolved_dynamic_count}`;
+    } else if (lens === "persistence") {
+      title = "Which modules write, read, or both read and write persistence stores?";
+      const persInfo = collectPersistenceMapSummary(commit);
+      for (const meta of Object.values(PERSISTENCE_ROLE_META)) {
+        add(meta.fill, `${meta.icon} ${meta.label}`, false);
+      }
+      subtitle = `Stores: ${persInfo.summary.total_stores} · Balanced: ${persInfo.summary.balanced_count} · Write-only: ${persInfo.summary.write_only_count} · Read-only: ${persInfo.summary.read_only_count} · Schema diffs: ${persInfo.summary.schema_diff_count} · Dynamic: ${persInfo.summary.unresolved_dynamic_count}`;
     } else {
       title = "Architecture Lens · How are responsibilities grouped by architectural layer?";
       add("#fef3c7", "Core / Kernel", false);
@@ -3690,6 +3864,7 @@
         adr: `ADR link (${state.adrRef || "ref"})`,
         effects: `Effects & Purity (Table v${getEffectsTableVersion(commit)})`,
         config: "Configuration & Secret References",
+        persistence: "Persistence Role (Writer / Reader / Read+Write)",
       };
       title = `Treemap · Area = ${metricNames[state.treemapMetric] || state.treemapMetric} · Color = ${lensNames[lens] || lens}`;
     } else if (viewKind === "panel-graph") {
@@ -4611,7 +4786,7 @@
       let nodeBorderStyle = style.style || style.borderStyle || "solid";
       let nodeBorderWidth = style.borderWidth || 1.6;
       let nodeStroke = style.stroke;
-      if ((state.lens === "effects" || state.lens === "config") && style && style.icon) {
+      if ((state.lens === "effects" || state.lens === "config" || state.lens === "persistence") && style && style.icon) {
         const catPart = state.lens === "effects" && style.categoryIconsText ? ` ${style.categoryIconsText}` : "";
         finalLabel = `${style.icon}${catPart} ${finalLabel}`;
       }
@@ -6212,7 +6387,7 @@
         .attr("font-weight", 700)
         .attr("fill", d.data.style.text)
         .text(trunc(
-          (state.lens === "effects" || state.lens === "config") && d.data.style && d.data.style.icon
+          (state.lens === "effects" || state.lens === "config" || state.lens === "persistence") && d.data.style && d.data.style.icon
             ? `${d.data.style.icon} ${d.data.label}`
             : d.data.label,
           maxChars
@@ -13239,8 +13414,303 @@
     }
   }
 
+  function renderPersistenceLocationList(items, repoRoot, modByPath) {
+    const wrap = el("div", { className: "persistence-loc-list" });
+    if (!Array.isArray(items) || !items.length) {
+      wrap.appendChild(el("span", { className: "empty-copy", text: "None" }));
+      return wrap;
+    }
+    for (const item of items) {
+      if (!item || typeof item !== "object") continue;
+      const filePath = String(item.file || "");
+      const lineNum = Number(item.line || 0);
+      const locText = filePath ? (lineNum > 0 ? `${filePath}:${lineNum}` : filePath) : (item.module || "—");
+      const label = item.function ? `${item.function} (${locText})` : locText;
+      const href = repoRoot && filePath && lineNum > 0 ? buildSafeEditorHref(repoRoot, filePath, lineNum) : "";
+      if (href) {
+        wrap.appendChild(el("a", { className: "mono link-btn", href, text: label }));
+      } else {
+        const mod = modByPath ? modByPath.get(filePath) : null;
+        const btn = el("button", { type: "button", className: "btn btn-sm mono", text: label });
+        if (mod) {
+          btn.addEventListener("click", () => selectEntity(mod.id, "module", { switchToInspector: true }));
+        } else {
+          btn.disabled = true;
+        }
+        wrap.appendChild(btn);
+      }
+    }
+    return wrap;
+  }
+
+  function renderPersistencePane() {
+    const commit = getActiveCommit();
+    const bannerEl = document.getElementById("persistence-security-banner");
+    const pillsEl = document.getElementById("persistence-summary-pills");
+    const tbody = document.getElementById("persistence-stores-tbody");
+    const diffsTbody = document.getElementById("persistence-schema-diffs-tbody");
+    const dynTbody = document.getElementById("persistence-dynamic-tbody");
+    if (!tbody || !diffsTbody || !dynTbody) return;
+
+    const info = collectPersistenceMapSummary(commit);
+    const repoRoot = (payload && payload.repo_root) ? String(payload.repo_root) : "";
+    const modByPath = new Map(((commit && commit.modules) || []).map((m) => [m.repo_path || m.path || "", m]));
+
+    if (bannerEl) {
+      bannerEl.textContent = info.securityNotice;
+    }
+
+    if (pillsEl) {
+      clear(pillsEl);
+      const s = info.summary;
+      pillsEl.appendChild(el("span", { className: "pill pill-teal", text: `Total Stores: ${s.total_stores}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-green", text: `Balanced: ${s.balanced_count}` }));
+      pillsEl.appendChild(el("span", { className: s.write_only_count > 0 ? "pill pill-amber" : "pill pill-slate", text: `Write-only: ${s.write_only_count}` }));
+      pillsEl.appendChild(el("span", { className: s.read_only_count > 0 ? "pill pill-amber" : "pill pill-slate", text: `Read-only: ${s.read_only_count}` }));
+      pillsEl.appendChild(el("span", { className: s.schema_mismatch_count > 0 ? "pill pill-rose" : "pill pill-slate", text: `Schema Mismatch: ${s.schema_mismatch_count}` }));
+      pillsEl.appendChild(el("span", { className: s.caches_without_invalidation > 0 ? "pill pill-amber" : "pill pill-slate", text: `Caches w/o Invalidation: ${s.caches_without_invalidation}` }));
+      pillsEl.appendChild(el("span", { className: s.schema_diff_count > 0 ? "pill pill-indigo" : "pill pill-slate", text: `Schema Diffs: ${s.schema_diff_count}` }));
+      pillsEl.appendChild(el("span", { className: s.unresolved_dynamic_count > 0 ? "pill pill-amber" : "pill pill-slate", text: `Unresolved Dynamic: ${s.unresolved_dynamic_count}` }));
+    }
+
+    // Filter persistence stores by selected category and text query.
+    const filterKey = state.persistenceFilter || "all";
+    const q = String(state.persistenceSearchQuery || "").trim().toLowerCase();
+    const filtered = info.stores.filter((st) => {
+      if (!st || typeof st !== "object") return false;
+      if (filterKey === "balanced" && st.asymmetry !== "balanced") return false;
+      if (filterKey === "write_only" && st.asymmetry !== "write_only") return false;
+      if (filterKey === "read_only" && st.asymmetry !== "read_only") return false;
+      if (filterKey === "schema_mismatch" && st.asymmetry !== "schema_mismatch") return false;
+      if (filterKey === "no_invalidation" && !(st.kind === "cache" && !st.cache_invalidation_declared)) return false;
+      if (q) {
+        const writersText = (st.writers || []).map((w) => `${w.module || ""} ${w.function || ""} ${w.file || ""}`).join(" ");
+        const readersText = (st.readers || []).map((r) => `${r.module || ""} ${r.function || ""} ${r.file || ""}`).join(" ");
+        const hay = [st.name || "", st.kind || "", st.format || "", st.schema_ref || "", st.asymmetry || "", writersText, readersText].join(" ").toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    clear(tbody);
+    if (!filtered.length) {
+      tbody.appendChild(el("tr", {},
+        el("td", {
+          colspan: "8",
+          className: "empty-copy",
+          text: info.available
+            ? "No persistence stores match the current filters."
+            : "Persistence map unavailable for this snapshot.",
+        })
+      ));
+    } else {
+      for (const st of filtered) {
+        const schemaFields = Array.isArray(st.schema_fields) ? st.schema_fields : [];
+        const schemaParts = [];
+        if (st.schema_ref) schemaParts.push(String(st.schema_ref));
+        if (st.schema_version) schemaParts.push(`v${st.schema_version}`);
+        if (schemaFields.length) schemaParts.push(`${schemaFields.length} fields`);
+        const schemaText = schemaParts.length ? schemaParts.join(" · ") : "—";
+
+        const asym = String(st.asymmetry || "balanced");
+        const asymClass = asym === "balanced"
+          ? "persistence-asymmetry-balanced"
+          : (asym === "schema_mismatch" ? "persistence-asymmetry-mismatch" : "persistence-asymmetry-warn");
+        const asymLabels = {
+          balanced: "✓ Balanced",
+          write_only: "✎ Write-only",
+          read_only: "📖 Read-only",
+          schema_mismatch: "⚠ Schema Mismatch",
+        };
+
+        const cacheCell = el("td", {});
+        if (st.kind === "cache") {
+          const declared = Boolean(st.cache_invalidation_declared);
+          cacheCell.appendChild(el("span", {
+            className: `persistence-cache-badge ${declared ? "persistence-cache-declared" : "persistence-cache-missing"}`,
+            text: declared ? "✓ Invalidation Declared" : "○ No Invalidation Declared",
+            title: st.cache_invalidation_note ? String(st.cache_invalidation_note) : "",
+          }));
+          if (!declared && st.cache_invalidation_note) {
+            cacheCell.appendChild(el("div", { className: "events-caveat-note", text: String(st.cache_invalidation_note) }));
+          }
+        } else {
+          cacheCell.appendChild(el("span", { className: "empty-copy", text: "N/A" }));
+        }
+
+        tbody.appendChild(el("tr", {},
+          el("td", { className: "mono", text: String(st.name || st.id || "") }),
+          el("td", { text: String(st.kind || "other") }),
+          el("td", { className: "mono", text: String(st.format || "—") }),
+          el("td", { className: "mono", text: schemaText }),
+          el("td", {}, renderPersistenceLocationList(st.writers, repoRoot, modByPath)),
+          el("td", {}, renderPersistenceLocationList(st.readers, repoRoot, modByPath)),
+          el("td", {}, el("span", { className: `persistence-asymmetry-badge ${asymClass}`, text: asymLabels[asym] || asym })),
+          cacheCell
+        ));
+      }
+    }
+
+    // Populate schema diffs table comparing fields across snapshots.
+    clear(diffsTbody);
+    if (!info.schemaDiffs.length) {
+      diffsTbody.appendChild(el("tr", {},
+        el("td", { colspan: "5", className: "empty-copy", text: "No schema diffs detected for this snapshot." })
+      ));
+    } else {
+      for (const sd of info.schemaDiffs) {
+        if (!sd || typeof sd !== "object") continue;
+        const added = Array.isArray(sd.added_fields) ? sd.added_fields.join(", ") : "";
+        const removed = Array.isArray(sd.removed_fields) ? sd.removed_fields.join(", ") : "";
+        const changed = Array.isArray(sd.changed_fields)
+          ? sd.changed_fields.map((c) => `${c.field}: ${c.before} -> ${c.after}`).join("; ")
+          : "";
+        const snapRange = [sd.base_commit ? String(sd.base_commit).slice(0, 7) : "?", sd.head_commit ? String(sd.head_commit).slice(0, 7) : "?"].join(" → ");
+        diffsTbody.appendChild(el("tr", {},
+          el("td", { className: "mono", text: String(sd.store_name || sd.store_id || "") }),
+          el("td", { className: "mono", text: snapRange }),
+          el("td", { className: "mono", text: added || "—" }),
+          el("td", { className: "mono", text: removed || "—" }),
+          el("td", { className: "mono", text: changed || "—" })
+        ));
+      }
+    }
+
+    // Populate unresolved dynamic persistence paths table.
+    clear(dynTbody);
+    if (!info.unresolvedDynamic.length) {
+      dynTbody.appendChild(el("tr", {},
+        el("td", { colspan: "3", className: "empty-copy", text: "No unresolved dynamic persistence paths." })
+      ));
+    } else {
+      for (const item of info.unresolvedDynamic) {
+        if (!item || typeof item !== "object") continue;
+        const loc = item.file ? (item.line ? `${item.file}:${item.line}` : String(item.file)) : "—";
+        const modFn = [item.module || "", item.function || ""].filter(Boolean).join(".");
+        dynTbody.appendChild(el("tr", {},
+          el("td", { className: "mono", text: loc }),
+          el("td", { className: "mono", text: modFn || "—" }),
+          el("td", { className: "mono", text: String(item.expression || "—") })
+        ));
+      }
+    }
+  }
+
+  function renderEventsPane() {
+    const commit = getActiveCommit();
+    const bannerEl = document.getElementById("events-delivery-banner");
+    const pillsEl = document.getElementById("events-summary-pills");
+    const tbody = document.getElementById("events-flows-tbody");
+    const dynTbody = document.getElementById("events-dynamic-tbody");
+    if (!tbody || !dynTbody) return;
+
+    const info = collectEventsMapSummary(commit);
+    const repoRoot = (payload && payload.repo_root) ? String(payload.repo_root) : "";
+    const modByPath = new Map(((commit && commit.modules) || []).map((m) => [m.repo_path || m.path || "", m]));
+
+    if (bannerEl) {
+      bannerEl.textContent = info.deliveryNotice;
+    }
+
+    if (pillsEl) {
+      clear(pillsEl);
+      const s = info.summary;
+      pillsEl.appendChild(el("span", { className: "pill pill-indigo", text: `Total Events: ${s.total_events}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-green", text: `Paired: ${s.paired_count}` }));
+      pillsEl.appendChild(el("span", { className: s.producer_only_count > 0 ? "pill pill-amber" : "pill pill-slate", text: `Producer-only: ${s.producer_only_count}` }));
+      pillsEl.appendChild(el("span", { className: s.handler_only_count > 0 ? "pill pill-amber" : "pill pill-slate", text: `Handler-only: ${s.handler_only_count}` }));
+      pillsEl.appendChild(el("span", { className: s.undeclared_delivery_count > 0 ? "pill pill-slate" : "pill pill-green", text: `Undeclared Delivery: ${s.undeclared_delivery_count}` }));
+      pillsEl.appendChild(el("span", { className: s.unresolved_dynamic_count > 0 ? "pill pill-amber" : "pill pill-slate", text: `Unresolved Dynamic: ${s.unresolved_dynamic_count}` }));
+    }
+
+    // Filter events by orphan state and free-text query.
+    const filterKey = state.eventsFilter || "all";
+    const q = String(state.eventsSearchQuery || "").trim().toLowerCase();
+    const filtered = info.events.filter((ev) => {
+      if (!ev || typeof ev !== "object") return false;
+      if (filterKey !== "all" && ev.orphan_state !== filterKey) return false;
+      if (q) {
+        const prodText = (ev.producers || []).map((p) => `${p.module || ""} ${p.function || ""} ${p.file || ""}`).join(" ");
+        const handText = (ev.handlers || []).map((h) => `${h.module || ""} ${h.function || ""} ${h.file || ""}`).join(" ");
+        const hay = [ev.channel || "", ev.dto_name || "", ev.orphan_state || "", ev.delivery_guarantee || "", prodText, handText].join(" ").toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    clear(tbody);
+    if (!filtered.length) {
+      tbody.appendChild(el("tr", {},
+        el("td", {
+          colspan: "3",
+          className: "empty-copy",
+          text: info.available
+            ? "No event flows match the current filters."
+            : "Events map unavailable for this snapshot.",
+        })
+      ));
+    } else {
+      for (const ev of filtered) {
+        const orphan = String(ev.orphan_state || "paired");
+        const isPaired = orphan === "paired";
+        const orphanLabels = {
+          paired: "✓ Paired",
+          producer_only: "⚠ Producer-only",
+          handler_only: "⚠ Handler-only",
+        };
+        const delivery = String(ev.delivery_guarantee || "undeclared");
+        const dtoText = ev.dto_name ? ` (${ev.dto_name})` : "";
+        const caveatText = ev.orphan_caveat
+          ? String(ev.orphan_caveat)
+          : (isPaired ? "" : "Counterpart may live in external repositories.");
+
+        const centerCard = el("div", { className: "events-channel-card" },
+          el("div", { className: "mono", text: `${String(ev.channel || "")}${dtoText}` }),
+          el("div", { className: "pill-list" },
+            el("span", {
+              className: `events-orphan-badge ${isPaired ? "events-orphan-paired" : "events-orphan-single"}`,
+              text: orphanLabels[orphan] || orphan,
+            }),
+            el("span", {
+              className: "events-delivery-badge",
+              text: `Delivery: ${delivery}`,
+            })
+          )
+        );
+        if (!isPaired && caveatText) {
+          centerCard.appendChild(el("div", { className: "events-caveat-note", text: caveatText }));
+        }
+
+        tbody.appendChild(el("tr", {},
+          el("td", {}, el("div", { className: "events-flow-cell" }, renderPersistenceLocationList(ev.producers, repoRoot, modByPath))),
+          el("td", {}, centerCard),
+          el("td", {}, el("div", { className: "events-flow-cell" }, renderPersistenceLocationList(ev.handlers, repoRoot, modByPath)))
+        ));
+      }
+    }
+
+    // Populate unresolved dynamic topics table.
+    clear(dynTbody);
+    if (!info.unresolvedDynamic.length) {
+      dynTbody.appendChild(el("tr", {},
+        el("td", { colspan: "3", className: "empty-copy", text: "No unresolved dynamic event topics." })
+      ));
+    } else {
+      for (const item of info.unresolvedDynamic) {
+        if (!item || typeof item !== "object") continue;
+        const loc = item.file ? (item.line ? `${item.file}:${item.line}` : String(item.file)) : "—";
+        const modFn = [item.module || "", item.function || ""].filter(Boolean).join(".");
+        dynTbody.appendChild(el("tr", {},
+          el("td", { className: "mono", text: loc }),
+          el("td", { className: "mono", text: modFn || "—" }),
+          el("td", { className: "mono", text: String(item.expression || "—") })
+        ));
+      }
+    }
+  }
+
   function setInvestigateMode(mode) {
-    const valid = ["query", "compare", "paths", "simulate", "notebook", "effects", "config", "surface", "deps"];
+    const valid = ["query", "compare", "paths", "simulate", "notebook", "effects", "config", "surface", "deps", "persistence", "events", "errors", "concurrency"];
     const next = valid.includes(mode) ? mode : "query";
     state.investigateMode = next;
     document.querySelectorAll(".inv-mode-btn").forEach((btn) => {
@@ -13260,6 +13730,8 @@
       else if (next === "config") renderConfigPane();
       else if (next === "surface") renderSurfacePane();
       else if (next === "deps") renderDepsPane();
+      else if (next === "persistence") renderPersistencePane();
+      else if (next === "events") renderEventsPane();
     }
   }
 
@@ -14935,6 +15407,36 @@
         renderDepsPane();
       });
     });
+
+    const persFilterSel = document.getElementById("persistence-filter-select");
+    if (persFilterSel) {
+      persFilterSel.addEventListener("change", () => {
+        state.persistenceFilter = persFilterSel.value || "all";
+        renderPersistencePane();
+      });
+    }
+    const persSearch = document.getElementById("persistence-search-input");
+    if (persSearch) {
+      persSearch.addEventListener("input", () => {
+        state.persistenceSearchQuery = persSearch.value || "";
+        renderPersistencePane();
+      });
+    }
+
+    const evFilterSel = document.getElementById("events-filter-select");
+    if (evFilterSel) {
+      evFilterSel.addEventListener("change", () => {
+        state.eventsFilter = evFilterSel.value || "all";
+        renderEventsPane();
+      });
+    }
+    const evSearch = document.getElementById("events-search-input");
+    if (evSearch) {
+      evSearch.addEventListener("input", () => {
+        state.eventsSearchQuery = evSearch.value || "";
+        renderEventsPane();
+      });
+    }
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initUI);
