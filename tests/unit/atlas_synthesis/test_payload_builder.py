@@ -1366,3 +1366,110 @@ def test_build_atlas_payload_wave22a_public_surface_and_diff() -> None:
     assert len(diff2["changes"]) == 1
     assert diff2["changes"][0]["rule_id"] == "PS002"
     assert diff2["changes"][0]["verdict_label"] == "potentially incompatible under rule PS002"
+
+
+def test_build_atlas_payload_wave22b_external_deps_and_version_diff() -> None:
+    """Attaches external_deps with lockfile resolution, licenses, and parent version diff."""
+    sha1 = "a" * 40
+    sha2 = "b" * 40
+    c1 = _commit(sha1, paths=("pyproject.toml", "uv.lock", "src/atl/cfg.py"))
+    c2 = _commit(
+        sha2,
+        parent=sha1,
+        parents=(sha1,),
+        paths=("uv.lock",),
+    )
+
+    mod_cfg = ModuleSnapshot(
+        module="atl.cfg",
+        path="src/atl/cfg.py",
+        context="cfg",
+        layer="domain",
+        loc=5,
+        external_imports=("pydantic_settings", "json", "unmapped_ext"),
+    )
+    snap1 = RepoSnapshot(rev=sha1, commit_sha=sha1, modules=(mod_cfg,))
+    snap2 = RepoSnapshot(rev=sha2, commit_sha=sha2, modules=(mod_cfg,))
+
+    pyproject = (
+        '[project]\nname = "atl"\nversion = "1.0.0"\n'
+        'dependencies = ["pydantic-settings>=2.7.0"]\n'
+    )
+    lock1 = (
+        "version = 1\n\n"
+        "[[package]]\n"
+        'name = "pydantic-settings"\n'
+        'version = "2.7.0"\n'
+        'dependencies = [{ name = "python-dotenv" }]\n\n'
+        "[[package]]\n"
+        'name = "python-dotenv"\n'
+        'version = "1.0.0"\n'
+    )
+    lock2 = (
+        "version = 1\n\n"
+        "[[package]]\n"
+        'name = "pydantic-settings"\n'
+        'version = "2.7.1"\n'
+        'dependencies = [{ name = "python-dotenv" }]\n\n'
+        "[[package]]\n"
+        'name = "python-dotenv"\n'
+        'version = "1.0.0"\n'
+    )
+    notices = (
+        "| Library | Version | License |\n"
+        "| :--- | :--- | :--- |\n"
+        "| `d3` | `7.9.2` | ISC |\n"
+    )
+    sources: dict[tuple[str, str], str] = {
+        (sha1, "pyproject.toml"): pyproject,
+        (sha1, "uv.lock"): lock1,
+        (sha1, "THIRD_PARTY_NOTICES.md"): notices,
+        (sha2, "pyproject.toml"): pyproject,
+        (sha2, "uv.lock"): lock2,
+        (sha2, "THIRD_PARTY_NOTICES.md"): notices,
+    }
+
+    payload = build_atlas_payload(
+        [c1, c2],
+        [snap1, snap2],
+        [[], []],
+        repo_name="ATL",
+        root_pkg="atl",
+        source_lookup=lambda rev, path: sources.get((rev, path)),
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    deps1 = payload["commits"][0]["external_deps"]
+    deps2 = payload["commits"][1]["external_deps"]
+
+    assert deps1["vulnerability_status"]["assessed"] is False
+    assert deps1["vulnerability_status"]["label"] == "No vulnerability assessment"
+    assert deps1["version_diff_vs_parent"] == []
+    assert deps1["summary"]["version_change_count"] == 0
+    assert deps1["unresolved_imports"] == [
+        {
+            "import_name": "unmapped_ext",
+            "modules": [{"module": "atl.cfg", "path": "src/atl/cfg.py"}],
+        }
+    ]
+    by_name1 = {pkg["name"]: pkg for pkg in deps1["packages"]}
+    assert by_name1["pydantic-settings"]["consumers"] == [
+        {"module": "atl.cfg", "path": "src/atl/cfg.py"}
+    ]
+    assert by_name1["python-dotenv"]["dependency_path"] == [
+        "pydantic-settings",
+        "python-dotenv",
+    ]
+    assert by_name1["python-dotenv"]["license"] == "License missing"
+    assert by_name1["d3"]["license"] == "ISC"
+
+    assert deps2["summary"]["version_change_count"] == 1
+    assert deps2["version_diff_vs_parent"] == [
+        {
+            "name": "pydantic-settings",
+            "ecosystem": "python",
+            "change": "changed",
+            "before_version": "2.7.0",
+            "after_version": "2.7.1",
+        }
+    ]
