@@ -4974,3 +4974,210 @@ assert.strictEqual(dupWithData.thresholds.min_lines, 8);
         check=False,
     )
     assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave24b_template_delivery_and_runtime_hooks() -> None:
+    """Confirm Wave 24b HTML hooks for Runtime Overlay lens, N14 Delivery, A8 Runtime, and Glossary."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    required_tokens = (
+        '<option value="runtime">Runtime Overlay</option>',
+        'data-mode="delivery"',
+        'data-mode="runtime"',
+        'id="inv-pane-delivery"',
+        'id="delivery-caveat-banner"',
+        'id="delivery-summary-pills"',
+        'id="delivery-execution-card"',
+        'id="delivery-execution-body"',
+        'id="delivery-workflows-container"',
+        'id="delivery-stages-container"',
+        'id="delivery-artifacts-table"',
+        'id="delivery-artifacts-tbody"',
+        'id="delivery-targets-table"',
+        'id="delivery-targets-tbody"',
+        'id="delivery-secrets-table"',
+        'id="delivery-secrets-tbody"',
+        'id="inv-pane-runtime"',
+        'id="runtime-caveat-banner"',
+        "Unobserved in a runtime artifact does not mean dead, unused, or safe to remove.",
+        'id="runtime-artifact-file-input"',
+        'id="btn-clear-runtime-artifact"',
+        'id="runtime-upload-status"',
+        'id="runtime-provenance-card"',
+        'id="runtime-provenance-body"',
+        'id="runtime-summary-pills"',
+        'id="runtime-status-filter"',
+        'value="static_and_observed"',
+        'value="static_only_unobserved"',
+        'value="observed_only_unmatched"',
+        'id="runtime-search-input"',
+        'id="runtime-edges-table"',
+        'id="runtime-edges-tbody"',
+        'id="runtime-modules-table"',
+        'id="runtime-modules-tbody"',
+        "Delivery Map (Static CI)",
+        "Runtime Artifact Overlay",
+    )
+    for token in required_tokens:
+        assert token in html, f"Missing required Wave 24b template hook: {token}"
+
+
+def test_wave24b_css_selectors() -> None:
+    """Verify Wave 24b CSS selectors for Delivery Map and Runtime Artifact Overlay."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".delivery-caveat-banner",
+        ".delivery-summary-pills",
+        ".delivery-execution-card",
+        ".delivery-workflows-container",
+        ".delivery-workflow-card",
+        ".delivery-job-row",
+        ".delivery-needs-badge",
+        ".delivery-stages-container",
+        ".delivery-stage-card",
+        ".delivery-step-item",
+        ".delivery-step-cmd",
+        ".delivery-table-wrap",
+        ".runtime-caveat-banner",
+        ".runtime-controls-row",
+        ".runtime-provenance-card",
+        ".runtime-summary-pills",
+        ".runtime-filters",
+        ".runtime-table-wrap",
+        ".runtime-status-badge",
+        ".runtime-status-observed",
+        ".runtime-status-unobserved",
+        ".runtime-status-unmatched",
+        ".runtime-match-badge",
+        ".runtime-match-exact",
+        ".runtime-match-mismatch",
+        ".runtime-match-undeclared",
+        ".runtime-match-none",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 24b CSS selector: {sel}"
+
+
+def test_wave24b_js_contracts_and_zero_unsafe_patterns() -> None:
+    """Verify Wave 24b JS helpers, lens/mode wiring, and strict safety invariants."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "const RUNTIME_VISUAL_META =",
+        "function reconcileRuntimeArtifactJs(",
+        "function getActiveRuntimeOverlay(",
+        "function classifyEntityRuntimeVisual(",
+        "function collectDeliveryMapSummary(",
+        "function renderDeliveryPane(",
+        "function renderRuntimePane(",
+        "uploadedRuntimeArtifact",
+        'lens === "runtime"',
+        'next === "delivery"',
+        'next === "runtime"',
+        "delivery_map",
+        "runtime_overlay",
+        "[OBS]",
+        "[UNOBS]",
+        "[DYN-OBS]",
+        "new FileReader()",
+        "JSON.parse(",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 24b JS token: {token}"
+
+    assert "innerHTML" not in js
+    assert "eval(" not in js
+    assert "new Function(" not in js
+    assert "const validLenses = new Set([\"architecture\", \"diff\", \"hotspots\", \"quality\", \"adr\", \"effects\", \"config\"])" in js
+
+
+def test_wave24b_js_runtime_reconciliation_and_delivery_helpers() -> None:
+    """Execute `reconcileRuntimeArtifactJs` and `collectDeliveryMapSummary` via Node.js."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    caveat_decl = re.search(r"const DEFAULT_RUNTIME_CAVEAT = .*?;", js)
+    rec_fn = re.search(
+        r"function reconcileRuntimeArtifactJs\(rawJson, commit\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    del_fn = re.search(
+        r"function collectDeliveryMapSummary\(commit\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert caveat_decl is not None, "DEFAULT_RUNTIME_CAVEAT not found"
+    assert rec_fn is not None, "reconcileRuntimeArtifactJs not found"
+    assert del_fn is not None, "collectDeliveryMapSummary not found"
+
+    script = (
+        caveat_decl.group(0)
+        + "\n"
+        + rec_fn.group(0)
+        + "\n"
+        + del_fn.group(0)
+        + """
+const assert = require("assert");
+const commit = {
+  sha: "abcdef1234567890",
+  modules: [
+    { id: "pkg.a", module_name: "pkg.a" },
+    { id: "pkg.b", module_name: "pkg.b" },
+    { id: "pkg.c", module_name: "pkg.c" },
+  ],
+  edges: {
+    module_edges: [
+      { source: "pkg.a", target: "pkg.b", kind: "import" },
+      { source: "pkg.b", target: "pkg.c", kind: "import" },
+    ],
+  },
+};
+
+const rec = reconcileRuntimeArtifactJs({
+  schema_version: "1.0",
+  provenance: {
+    source: "pytest-trace",
+    commit_sha: "abcdef1",
+    collected_at: "2027-01-01T00:00:00Z",
+    command_or_env: "pytest -q",
+  },
+  edges: [
+    { source: "pkg.a", target: "pkg.b", observed_count: 5 },
+    { source: "pkg.a", target: "pkg.dyn", observed_count: 2 },
+  ],
+  modules: [{ module: "pkg.a", observed_count: 5 }],
+}, commit);
+
+assert.strictEqual(rec.available, true);
+assert.strictEqual(rec.commit_match, "exact");
+assert.strictEqual(rec.summary.static_edge_count, 2);
+assert.strictEqual(rec.summary.static_and_observed_count, 1);
+assert.strictEqual(rec.summary.static_only_unobserved_count, 1);
+assert.strictEqual(rec.summary.observed_only_count, 1);
+assert.ok(rec.edges.some((e) => e.source === "pkg.a" && e.target === "pkg.b" && e.status === "static_and_observed" && e.observed_count === 5));
+assert.ok(rec.edges.some((e) => e.source === "pkg.b" && e.target === "pkg.c" && e.status === "static_only_unobserved" && e.observed_count === 0));
+assert.ok(rec.edges.some((e) => e.source === "pkg.a" && e.target === "pkg.dyn" && e.status === "observed_only_unmatched" && e.observed_count === 2));
+
+const mismatch = reconcileRuntimeArtifactJs({ provenance: { commit_sha: "9999999" } }, commit);
+assert.strictEqual(mismatch.commit_match, "mismatch");
+
+const undeclared = reconcileRuntimeArtifactJs({ provenance: {} }, commit);
+assert.strictEqual(undeclared.commit_match, "undeclared");
+
+const emptyDel = collectDeliveryMapSummary(null);
+assert.strictEqual(emptyDel.available, false);
+assert.strictEqual(emptyDel.executionResults.available, false);
+assert.deepStrictEqual(emptyDel.stageOrder, ["setup", "install", "verify", "test", "build", "package", "publish"]);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout

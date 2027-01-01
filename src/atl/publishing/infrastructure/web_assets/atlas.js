@@ -949,6 +949,10 @@
     duplicationSelectedGroupId: "",
     duplicationOccIdxA: 0,
     duplicationOccIdxB: 1,
+    uploadedRuntimeArtifact: null,
+    runtimeStatusFilter: "all",
+    runtimeSearchQuery: "",
+    runtimeUploadError: "",
     querySpec: {
       entityKind: "module",
       combinator: "AND",
@@ -2339,6 +2343,349 @@
     };
   }
 
+  const RUNTIME_VISUAL_META = {
+    static_and_observed: {
+      icon: "[OBS]",
+      label: "Static & Observed",
+      fill: "#d1fae5",
+      stroke: "#059669",
+      text: "#065f46",
+      borderStyle: "solid",
+      borderWidth: 2,
+    },
+    static_only_unobserved: {
+      icon: "[UNOBS]",
+      label: "Static Only (Unobserved)",
+      fill: "#f1f5f9",
+      stroke: "#64748b",
+      text: "#334155",
+      borderStyle: "dashed",
+      borderWidth: 1.6,
+    },
+    observed_only_unmatched: {
+      icon: "[DYN-OBS]",
+      label: "Observed Only (Unmatched)",
+      fill: "#fef3c7",
+      stroke: "#d97706",
+      text: "#92400e",
+      borderStyle: "solid",
+      borderWidth: 2,
+    },
+  };
+
+  const DEFAULT_RUNTIME_CAVEAT = "Unobserved in a runtime artifact does not mean dead, unused, or safe to remove.";
+
+  function reconcileRuntimeArtifactJs(rawJson, commit) {
+    if (!rawJson || typeof rawJson !== "object" || Array.isArray(rawJson)) {
+      throw new Error("Runtime artifact must be a JSON object.");
+    }
+
+    const rawProv = rawJson.provenance && typeof rawJson.provenance === "object" ? rawJson.provenance : {};
+    const provenance = {
+      source: String(rawProv.source || rawJson.source || "local-upload"),
+      commit_sha: String(rawProv.commit_sha || rawJson.commit_sha || ""),
+      collected_at: String(rawProv.collected_at || rawJson.collected_at || ""),
+      command_or_env: String(rawProv.command_or_env || rawJson.command_or_env || ""),
+    };
+
+    const commitSha = String((commit && (commit.sha || commit.commit_sha)) || "").trim().toLowerCase();
+    const artSha = provenance.commit_sha.trim().toLowerCase();
+    let commitMatch = "undeclared";
+    if (artSha && commitSha) {
+      if (artSha === commitSha || (artSha.length >= 7 && commitSha.startsWith(artSha)) || (commitSha.length >= 7 && artSha.startsWith(commitSha))) {
+        commitMatch = "exact";
+      } else {
+        commitMatch = "mismatch";
+      }
+    }
+
+    const staticMods = new Set();
+    const modAliasToId = new Map();
+    for (const m of (commit && Array.isArray(commit.modules) ? commit.modules : [])) {
+      const mid = String(m.id || m.module_name || "");
+      if (!mid) continue;
+      staticMods.add(mid);
+      modAliasToId.set(mid, mid);
+      if (m.module_name) modAliasToId.set(String(m.module_name), mid);
+      if (m.repo_path) modAliasToId.set(String(m.repo_path), mid);
+    }
+
+    const normalizeMod = (name) => {
+      const key = String(name || "").trim();
+      return modAliasToId.get(key) || key;
+    };
+
+    const staticEdgesMap = new Map();
+    const rawModEdges = commit && commit.edges && Array.isArray(commit.edges.module_edges)
+      ? commit.edges.module_edges
+      : [];
+    for (const e of rawModEdges) {
+      const s = normalizeMod(e && (e.source || e[0]));
+      const t = normalizeMod(e && (e.target || e[1]));
+      if (!s || !t) continue;
+      const key = `${s}->${t}`;
+      if (!staticEdgesMap.has(key)) {
+        staticEdgesMap.set(key, {
+          source: s,
+          target: t,
+          kind: String((e && e.kind) || "import"),
+        });
+      }
+    }
+
+    const rawObsEdges = Array.isArray(rawJson.edges)
+      ? rawJson.edges
+      : (Array.isArray(rawJson.observed_edges) ? rawJson.observed_edges : []);
+    const obsEdgesCount = new Map();
+    const obsEdgesMeta = new Map();
+    for (const e of rawObsEdges) {
+      if (!e || typeof e !== "object") continue;
+      const s = normalizeMod(e.source || e.from || "");
+      const t = normalizeMod(e.target || e.to || "");
+      if (!s || !t) continue;
+      const key = `${s}->${t}`;
+      const cnt = Number(e.observed_count ?? e.count ?? 1);
+      obsEdgesCount.set(key, (obsEdgesCount.get(key) || 0) + (Number.isFinite(cnt) && cnt > 0 ? cnt : 1));
+      if (!obsEdgesMeta.has(key)) {
+        obsEdgesMeta.set(key, { source: s, target: t, kind: String(e.kind || "runtime") });
+      }
+    }
+
+    const rawObsMods = Array.isArray(rawJson.modules)
+      ? rawJson.modules
+      : (Array.isArray(rawJson.observed_modules) ? rawJson.observed_modules : []);
+    const obsModsCount = new Map();
+    for (const item of rawObsMods) {
+      if (typeof item === "string") {
+        const key = normalizeMod(item);
+        if (key) obsModsCount.set(key, (obsModsCount.get(key) || 0) + 1);
+      } else if (item && typeof item === "object") {
+        const key = normalizeMod(item.module || item.name || item.id || "");
+        if (!key) continue;
+        const cnt = Number(item.observed_count ?? item.count ?? 1);
+        obsModsCount.set(key, (obsModsCount.get(key) || 0) + (Number.isFinite(cnt) && cnt > 0 ? cnt : 1));
+      }
+    }
+    // Derive observed modules from observed edges when edges carry endpoints not listed separately.
+    for (const meta of obsEdgesMeta.values()) {
+      if (!obsModsCount.has(meta.source)) obsModsCount.set(meta.source, 1);
+      if (!obsModsCount.has(meta.target)) obsModsCount.set(meta.target, 1);
+    }
+
+    const reconciledEdges = [];
+    let staticAndObservedCount = 0;
+    let staticOnlyCount = 0;
+    for (const [key, se] of staticEdgesMap.entries()) {
+      if (obsEdgesCount.has(key)) {
+        staticAndObservedCount += 1;
+        reconciledEdges.push({
+          source: se.source,
+          target: se.target,
+          kind: se.kind,
+          status: "static_and_observed",
+          observed_count: obsEdgesCount.get(key),
+        });
+      } else {
+        staticOnlyCount += 1;
+        reconciledEdges.push({
+          source: se.source,
+          target: se.target,
+          kind: se.kind,
+          status: "static_only_unobserved",
+          observed_count: 0,
+        });
+      }
+    }
+
+    let observedOnlyCount = 0;
+    for (const [key, meta] of obsEdgesMeta.entries()) {
+      if (!staticEdgesMap.has(key)) {
+        observedOnlyCount += 1;
+        reconciledEdges.push({
+          source: meta.source,
+          target: meta.target,
+          kind: meta.kind,
+          status: "observed_only_unmatched",
+          observed_count: obsEdgesCount.get(key) || 1,
+        });
+      }
+    }
+
+    const reconciledModules = [];
+    for (const modId of staticMods) {
+      if (obsModsCount.has(modId)) {
+        reconciledModules.push({
+          module: modId,
+          status: "static_and_observed",
+          observed_count: obsModsCount.get(modId),
+        });
+      } else {
+        reconciledModules.push({
+          module: modId,
+          status: "static_only_unobserved",
+          observed_count: 0,
+        });
+      }
+    }
+    for (const [modId, cnt] of obsModsCount.entries()) {
+      if (!staticMods.has(modId)) {
+        reconciledModules.push({
+          module: modId,
+          status: "observed_only_unmatched",
+          observed_count: cnt,
+        });
+      }
+    }
+
+    const rawCaveats = Array.isArray(rawJson.caveats) ? rawJson.caveats.map((c) => String(c)) : [];
+    const caveats = rawCaveats.length ? rawCaveats : [DEFAULT_RUNTIME_CAVEAT];
+
+    return {
+      available: true,
+      schema_version: String(rawJson.schema_version || "1.0"),
+      reason: "Reconciled client-side from uploaded runtime artifact JSON.",
+      provenance,
+      commit_match: commitMatch,
+      edges: reconciledEdges,
+      modules: reconciledModules,
+      summary: {
+        static_edge_count: staticEdgesMap.size,
+        static_and_observed_count: staticAndObservedCount,
+        static_only_unobserved_count: staticOnlyCount,
+        observed_only_count: observedOnlyCount,
+        observed_module_count: obsModsCount.size,
+      },
+      caveats,
+    };
+  }
+
+  function getActiveRuntimeOverlay(commit) {
+    if (state.uploadedRuntimeArtifact) {
+      try {
+        return reconcileRuntimeArtifactJs(state.uploadedRuntimeArtifact, commit);
+      } catch (_err) {
+        // Fall through to snapshot runtime_overlay when uploaded artifact cannot reconcile.
+      }
+    }
+    const ro = commit && commit.runtime_overlay && typeof commit.runtime_overlay === "object"
+      ? commit.runtime_overlay
+      : null;
+    if (ro) {
+      const rawSum = ro.summary && typeof ro.summary === "object" ? ro.summary : {};
+      const caveats = Array.isArray(ro.caveats) && ro.caveats.length ? ro.caveats.map((c) => String(c)) : [DEFAULT_RUNTIME_CAVEAT];
+      return {
+        available: Boolean(ro.available),
+        schema_version: String(ro.schema_version || "1.0"),
+        reason: String(ro.reason || (ro.available ? "Runtime artifact loaded." : "No runtime artifact loaded.")),
+        provenance: ro.provenance && typeof ro.provenance === "object" ? ro.provenance : null,
+        commit_match: String(ro.commit_match || (ro.available ? "undeclared" : "none")),
+        edges: Array.isArray(ro.edges) ? ro.edges : [],
+        modules: Array.isArray(ro.modules) ? ro.modules : [],
+        summary: {
+          static_edge_count: Number(rawSum.static_edge_count ?? 0),
+          static_and_observed_count: Number(rawSum.static_and_observed_count ?? 0),
+          static_only_unobserved_count: Number(rawSum.static_only_unobserved_count ?? 0),
+          observed_only_count: Number(rawSum.observed_only_count ?? 0),
+          observed_module_count: Number(rawSum.observed_module_count ?? 0),
+        },
+        caveats,
+      };
+    }
+    return {
+      available: false,
+      schema_version: "1.0",
+      reason: "No runtime artifact loaded for this snapshot. Load a .json artifact in Investigate -> Runtime.",
+      provenance: null,
+      commit_match: "none",
+      edges: [],
+      modules: [],
+      summary: {
+        static_edge_count: 0,
+        static_and_observed_count: 0,
+        static_only_unobserved_count: 0,
+        observed_only_count: 0,
+        observed_module_count: 0,
+      },
+      caveats: [DEFAULT_RUNTIME_CAVEAT],
+    };
+  }
+
+  function classifyEntityRuntimeVisual(entity, kind, commit) {
+    const overlay = getActiveRuntimeOverlay(commit);
+    if (!overlay.available) return PALETTE.slate;
+    if (kind === "module") {
+      const mid = String((entity && (entity.id || entity.module_name)) || "");
+      const mname = String((entity && entity.module_name) || "");
+      const match = overlay.modules.find((m) => m && (m.module === mid || m.module === mname));
+      const status = match ? match.status : "static_only_unobserved";
+      return RUNTIME_VISUAL_META[status] || RUNTIME_VISUAL_META.static_only_unobserved;
+    }
+    if (kind === "context") {
+      const cid = String((entity && entity.id) || "");
+      const ctxMods = getVisibleModules(commit).filter((m) => m.context === cid);
+      const anyObs = ctxMods.some((m) => overlay.modules.some((rm) => rm && rm.status === "static_and_observed" && (rm.module === m.id || rm.module === m.module_name)));
+      return anyObs ? RUNTIME_VISUAL_META.static_and_observed : RUNTIME_VISUAL_META.static_only_unobserved;
+    }
+    return PALETTE.slate;
+  }
+
+  function collectDeliveryMapSummary(commit) {
+    const dm = commit && commit.delivery_map && typeof commit.delivery_map === "object"
+      ? commit.delivery_map
+      : null;
+    const defaultStages = ["setup", "install", "verify", "test", "build", "package", "publish"];
+    const defaultCaveat = "Static workflow reading only: no commands are executed, workflow presence does not imply passing runs, and only logical CI secret names are shown (zero values).";
+    const rawSum = dm && dm.summary && typeof dm.summary === "object" ? dm.summary : {};
+    const rawExec = dm && dm.execution_results && typeof dm.execution_results === "object"
+      ? dm.execution_results
+      : null;
+    const workflows = dm && Array.isArray(dm.workflows) ? dm.workflows : [];
+    const stages = dm && Array.isArray(dm.stages) ? dm.stages : [];
+    const artifacts = dm && Array.isArray(dm.artifacts) ? dm.artifacts : [];
+    const manifestTargets = dm && Array.isArray(dm.manifest_targets) ? dm.manifest_targets : [];
+    const ciSecretRefs = dm && Array.isArray(dm.ci_secret_refs) ? dm.ci_secret_refs : [];
+    const caveats = dm && Array.isArray(dm.caveats) && dm.caveats.length ? dm.caveats.map((c) => String(c)) : [defaultCaveat];
+
+    return {
+      available: Boolean(dm),
+      rulesVersion: dm && dm.rules_version ? String(dm.rules_version) : "1.0.0",
+      stageOrder: dm && Array.isArray(dm.stage_order) && dm.stage_order.length ? dm.stage_order.map((s) => String(s)) : defaultStages,
+      workflows,
+      stages,
+      artifacts,
+      manifestTargets,
+      ciSecretRefs,
+      executionResults: rawExec
+        ? {
+            available: Boolean(rawExec.available),
+            source: rawExec.source || null,
+            commit_sha: rawExec.commit_sha || null,
+            collected_at: rawExec.collected_at || null,
+            reason: String(rawExec.reason || (rawExec.available ? "Execution results available." : "No CI execution results collected.")),
+            runs: Array.isArray(rawExec.runs) ? rawExec.runs : [],
+          }
+        : {
+            available: false,
+            source: null,
+            commit_sha: null,
+            collected_at: null,
+            reason: "No CI execution results collected for this snapshot.",
+            runs: [],
+          },
+      summary: {
+        workflow_count: Number(rawSum.workflow_count ?? workflows.length),
+        job_count: Number(rawSum.job_count ?? workflows.reduce((acc, w) => acc + (Array.isArray(w && w.jobs) ? w.jobs.length : 0), 0)),
+        step_count: Number(rawSum.step_count ?? stages.reduce((acc, s) => acc + (Array.isArray(s && s.steps) ? s.steps.length : 0), 0)),
+        command_count: Number(rawSum.command_count ?? 0),
+        artifact_count: Number(rawSum.artifact_count ?? artifacts.length),
+        secret_ref_count: Number(rawSum.secret_ref_count ?? ciSecretRefs.length),
+        manifest_target_count: Number(rawSum.manifest_target_count ?? manifestTargets.length),
+      },
+      caveats,
+      caveat: caveats[0],
+    };
+  }
+
   function lensStyle(entity, kind, commit, diff) {
     const lens = state.lens;
     if (lens === "effects") {
@@ -2358,6 +2705,9 @@
     }
     if (lens === "ownership") {
       return classifyEntityOwnershipVisual(entity, kind, commit);
+    }
+    if (lens === "runtime") {
+      return classifyEntityRuntimeVisual(entity, kind, commit);
     }
     if (lens === "diff") {
       let st = "unchanged";
@@ -3848,7 +4198,7 @@
     }
 
     const validLenses = new Set(["architecture", "diff", "hotspots", "quality", "adr", "effects", "config"]);
-    const extendedLenses = new Set(["persistence", "errors", "concurrency", "ownership"]);
+    const extendedLenses = new Set(["persistence", "errors", "concurrency", "ownership", "runtime"]);
     if (parsed.lens && (validLenses.has(parsed.lens) || extendedLenses.has(parsed.lens))) {
       state.lens = parsed.lens;
       const lensSel = document.getElementById("lens-select");
@@ -4384,6 +4734,15 @@
       add(OWNERSHIP_VISUAL_META.declared.fill, `${OWNERSHIP_VISUAL_META.declared.icon} Declared Owner`, false);
       add(OWNERSHIP_VISUAL_META.undeclared.fill, `${OWNERSHIP_VISUAL_META.undeclared.icon} Undeclared Owner`, true);
       subtitle = `Contexts: ${ownInfo.summary.declared_contexts}/${ownInfo.summary.total_contexts} declared · Modules: ${ownInfo.summary.declared_modules}/${ownInfo.summary.total_modules} declared · Commit authorship != declared ownership.`;
+    } else if (lens === "runtime") {
+      title = "Which static modules and edges were observed in the loaded runtime artifact?";
+      const rt = getActiveRuntimeOverlay(commit);
+      for (const meta of Object.values(RUNTIME_VISUAL_META)) {
+        add(meta.fill, `${meta.icon} ${meta.label}`, meta.borderStyle === "dashed");
+      }
+      subtitle = rt.available
+        ? `Observed: ${rt.summary.static_and_observed_count} · Unobserved: ${rt.summary.static_only_unobserved_count} · Unmatched: ${rt.summary.observed_only_count} · Unobserved != dead.`
+        : "No runtime artifact loaded. Load a .json artifact in Investigate -> Runtime.";
     } else {
       title = "Architecture Lens · How are responsibilities grouped by architectural layer?";
       add("#fef3c7", "Core / Kernel", false);
@@ -4414,6 +4773,7 @@
         errors: "Error & Exception Propagation",
         concurrency: "Concurrency & Shared Mutable State",
         ownership: "Declared Ownership & Authorship",
+        runtime: "Runtime Artifact Overlay",
       };
       title = `Treemap · Area = ${metricNames[state.treemapMetric] || state.treemapMetric} · Color = ${lensNames[lens] || lens}`;
     } else if (viewKind === "panel-graph") {
@@ -4817,6 +5177,23 @@
       banner.appendChild(el("span", {
         text: `Declared ownership: ${ownInfo.summary.declared_contexts}/${ownInfo.summary.total_contexts} contexts · ${ownInfo.summary.declared_modules}/${ownInfo.summary.total_modules} modules (${ownInfo.summary.undeclared_modules} undeclared). Commit authorship is NOT declared ownership.`,
       }));
+      banner.hidden = false;
+      return;
+    }
+    if (state.lens === "runtime") {
+      const rt = getActiveRuntimeOverlay(getActiveCommit());
+      if (!rt.available) {
+        banner.classList.add("is-warning");
+        banner.appendChild(el("span", {
+          text: `⚠ No runtime artifact loaded. ${rt.reason} ${DEFAULT_RUNTIME_CAVEAT}`,
+        }));
+      } else {
+        banner.classList.add(rt.commit_match === "mismatch" ? "is-warning" : "is-info");
+        const prov = rt.provenance || {};
+        banner.appendChild(el("span", {
+          text: `Runtime Overlay (${prov.source || "artifact"} · match: ${rt.commit_match}): ${rt.summary.static_and_observed_count} observed, ${rt.summary.static_only_unobserved_count} unobserved, ${rt.summary.observed_only_count} unmatched. ${DEFAULT_RUNTIME_CAVEAT}`,
+        }));
+      }
       banner.hidden = false;
       return;
     }
@@ -5358,7 +5735,7 @@
       let nodeBorderStyle = style.style || style.borderStyle || "solid";
       let nodeBorderWidth = style.borderWidth || 1.6;
       let nodeStroke = style.stroke;
-      if ((state.lens === "effects" || state.lens === "config" || state.lens === "persistence" || state.lens === "errors" || state.lens === "concurrency" || state.lens === "ownership") && style && style.icon) {
+      if ((state.lens === "effects" || state.lens === "config" || state.lens === "persistence" || state.lens === "errors" || state.lens === "concurrency" || state.lens === "ownership" || state.lens === "runtime") && style && style.icon) {
         const catPart = state.lens === "effects" && style.categoryIconsText ? ` ${style.categoryIconsText}` : "";
         finalLabel = `${style.icon}${catPart} ${finalLabel}`;
       }
@@ -5631,6 +6008,14 @@
       const depFilter = state.z1DepFilter || "all";
       const ruleEvalZ1 = getRuleEvaluationSummary(commit);
       const seenAgg = new Set();
+      const runtimeOverlayZ1 = state.lens === "runtime" ? getActiveRuntimeOverlay(commit) : null;
+      const runtimeEdgeStatusMap = new Map();
+      if (runtimeOverlayZ1 && runtimeOverlayZ1.available) {
+        for (const re of runtimeOverlayZ1.edges) {
+          if (!re) continue;
+          runtimeEdgeStatusMap.set(`${re.source}->${re.target}`, re);
+        }
+      }
       for (const e of rawModDeps) {
         const rawS = e.source || e[0];
         const rawT = e.target || e[1];
@@ -5654,6 +6039,21 @@
         const w = e.weight || (Array.isArray(e.evidences) ? e.evidences.length : 1);
         const baseLabel = e.label || (w > 1 ? `${w}` : "");
         const labelParts = [];
+        let edgeColor = isViolation ? "#be123c" : (isCycleEdge ? "#dc2626" : (added ? "#22c55e" : (isInternal ? "#94a3b8" : "#3b82f6")));
+        let edgeStyle = isViolation ? "solid" : (isCycleEdge ? "solid" : (isInternal ? "dashed" : "solid"));
+        if (runtimeOverlayZ1 && runtimeOverlayZ1.available) {
+          const rtEdge = runtimeEdgeStatusMap.get(rawKey);
+          const rtStatus = rtEdge ? rtEdge.status : "static_only_unobserved";
+          if (rtStatus === "static_and_observed") {
+            labelParts.push("[OBS]");
+            edgeColor = "#059669";
+            edgeStyle = "solid";
+          } else {
+            labelParts.push("[UNOBS]");
+            edgeColor = "#64748b";
+            edgeStyle = "dashed";
+          }
+        }
         if (isViolation) labelParts.push("[VIOLATION]");
         if (isCycleEdge) labelParts.push("CYCLE");
         if (baseLabel) labelParts.push(baseLabel);
@@ -5665,8 +6065,8 @@
             source: s,
             target: t,
             label: labelParts.join(" · "),
-            color: isViolation ? "#be123c" : (isCycleEdge ? "#dc2626" : (added ? "#22c55e" : (isInternal ? "#94a3b8" : "#3b82f6"))),
-            edgeStyle: isViolation ? "solid" : (isCycleEdge ? "solid" : (isInternal ? "dashed" : "solid")),
+            color: edgeColor,
+            edgeStyle,
             edgeKind: "module",
             isInternal,
             weight: w,
@@ -5677,6 +6077,32 @@
             ruleSource: ruleCls.ruleSource,
           },
         });
+      }
+      if (runtimeOverlayZ1 && runtimeOverlayZ1.available) {
+        for (const re of runtimeOverlayZ1.edges) {
+          if (!re || re.status !== "observed_only_unmatched") continue;
+          const s = modToNodeId.get(re.source);
+          const t = modToNodeId.get(re.target);
+          if (!s || !t || s === t) continue;
+          const displayKey = `${s}->${t}`;
+          if (seenAgg.has(`rt:${displayKey}`)) continue;
+          seenAgg.add(`rt:${displayKey}`);
+          elements.push({
+            group: "edges",
+            data: {
+              id: `e:rt:${displayKey}`,
+              source: s,
+              target: t,
+              label: `[DYN-OBS] · ${re.observed_count || 1}`,
+              color: "#d97706",
+              edgeStyle: "solid",
+              edgeKind: "runtime",
+              weight: re.observed_count || 1,
+              evidences: [],
+              isCycle: false,
+            },
+          });
+        }
       }
       for (const m of ruleEvalZ1.missingExpected) {
         const s = modToNodeId.get(m.source);
@@ -6959,7 +7385,7 @@
         .attr("font-weight", 700)
         .attr("fill", d.data.style.text)
         .text(trunc(
-          (state.lens === "effects" || state.lens === "config" || state.lens === "persistence" || state.lens === "errors" || state.lens === "concurrency" || state.lens === "ownership") && d.data.style && d.data.style.icon
+          (state.lens === "effects" || state.lens === "config" || state.lens === "persistence" || state.lens === "errors" || state.lens === "concurrency" || state.lens === "ownership" || state.lens === "runtime") && d.data.style && d.data.style.icon
             ? `${d.data.style.icon} ${d.data.label}`
             : d.data.label,
           maxChars
@@ -15075,8 +15501,336 @@
     renderDuplicationCompareViewer(activeGroup, commit, getRepoRootPath());
   }
 
+  function renderDeliveryPane() {
+    const commit = getActiveCommit();
+    const info = collectDeliveryMapSummary(commit);
+    const repoRoot = getRepoRootPath();
+    const modByPath = new Map(((commit && commit.modules) || []).map((m) => [m.repo_path || m.path || "", m]));
+
+    const bannerEl = document.getElementById("delivery-caveat-banner");
+    if (bannerEl) {
+      bannerEl.textContent = info.caveat;
+    }
+
+    const pillsEl = document.getElementById("delivery-summary-pills");
+    if (pillsEl) {
+      clear(pillsEl);
+      const s = info.summary;
+      const items = [
+        [`Workflows: ${s.workflow_count}`, "pill-blue"],
+        [`Jobs: ${s.job_count}`, "pill-slate"],
+        [`Steps: ${s.step_count}`, "pill-slate"],
+        [`Commands: ${s.command_count}`, "pill-slate"],
+        [`Artifacts: ${s.artifact_count}`, "pill-teal"],
+        [`Manifest Targets: ${s.manifest_target_count}`, "pill-slate"],
+        [`CI Secret Refs: ${s.secret_ref_count}`, "pill-amber"],
+      ];
+      for (const [text, cls] of items) {
+        pillsEl.appendChild(el("span", { className: `pill ${cls}`, text }));
+      }
+    }
+
+    const execBody = document.getElementById("delivery-execution-body");
+    if (execBody) {
+      clear(execBody);
+      const ex = info.executionResults;
+      if (!ex.available) {
+        execBody.appendChild(el("span", { className: "pill pill-slate", text: "Execution results unavailable" }));
+        execBody.appendChild(el("span", { text: ex.reason }));
+      } else {
+        execBody.appendChild(el("div", { className: "runtime-provenance-grid" },
+          el("span", { text: `Source: ${ex.source || "unknown"}` }),
+          el("span", { className: "mono", text: `Commit: ${ex.commit_sha || "undeclared"}` }),
+          el("span", { text: `Collected: ${ex.collected_at || "unknown"}` }),
+          el("span", { text: `Runs: ${ex.runs.length}` })
+        ));
+        if (ex.runs.length) {
+          const ul = el("ul", { className: "insp-list" });
+          for (const run of ex.runs) {
+            const label = typeof run === "object" && run !== null
+              ? `${run.name || run.workflow || "run"} · ${run.status || run.conclusion || "recorded"}`
+              : String(run);
+            ul.appendChild(el("li", { text: label }));
+          }
+          execBody.appendChild(ul);
+        }
+      }
+    }
+
+    const wfEl = document.getElementById("delivery-workflows-container");
+    if (wfEl) {
+      clear(wfEl);
+      if (!info.workflows.length) {
+        wfEl.appendChild(el("div", {
+          className: "empty-copy",
+          text: info.available ? "No CI workflows detected in this snapshot." : "Delivery map unavailable for this snapshot.",
+        }));
+      } else {
+        for (const wf of info.workflows) {
+          const triggers = Array.isArray(wf.triggers) && wf.triggers.length ? wf.triggers.join(", ") : "undeclared";
+          const card = el("div", { className: "delivery-workflow-card" },
+            el("div", { className: "delivery-workflow-header" },
+              el("span", { text: `${wf.name || wf.file || "workflow"}` }),
+              el("span", { className: "pill pill-slate mono", text: `${wf.file || ""} · triggers: ${triggers}` })
+            )
+          );
+          for (const job of (Array.isArray(wf.jobs) ? wf.jobs : [])) {
+            const needs = Array.isArray(job.needs) ? job.needs.filter(Boolean) : [];
+            const jobMeta = [
+              job.runs_on ? `runs-on: ${job.runs_on}` : "",
+              job.environment ? `env: ${job.environment}` : "",
+            ].filter(Boolean).join(" · ");
+            const rightChildren = [];
+            if (needs.length) {
+              rightChildren.push(el("span", {
+                className: "delivery-needs-badge",
+                text: `${job.job_id} needs: ${needs.join(", ")}`,
+              }));
+            }
+            if (job.file) {
+              rightChildren.push(renderErrorLocationLink(job.file, Number(job.line || 0), `${job.file}:${job.line || 1}`, repoRoot, modByPath));
+            }
+            card.appendChild(el("div", { className: "delivery-job-row" },
+              el("span", { text: `${job.job_id || "job"}${jobMeta ? ` (${jobMeta})` : ""}` }),
+              el("span", { className: "pill-list" }, rightChildren)
+            ));
+          }
+          wfEl.appendChild(card);
+        }
+      }
+    }
+
+    const stagesEl = document.getElementById("delivery-stages-container");
+    if (stagesEl) {
+      clear(stagesEl);
+      const stageMap = new Map();
+      for (const st of info.stages) {
+        if (!st || !st.stage) continue;
+        stageMap.set(String(st.stage), Array.isArray(st.steps) ? st.steps : []);
+      }
+      for (const stageName of info.stageOrder) {
+        const steps = stageMap.get(stageName) || [];
+        const card = el("div", { className: "delivery-stage-card" },
+          el("div", { className: "delivery-stage-header" },
+            el("span", { text: stageName }),
+            el("span", { className: "pill pill-slate", text: `${steps.length} step${steps.length === 1 ? "" : "s"}` })
+          )
+        );
+        if (!steps.length) {
+          card.appendChild(el("div", { className: "events-caveat-note", text: "No steps classified in this stage." }));
+        } else {
+          for (const step of steps) {
+            const detailChildren = [
+              el("span", { text: `${step.workflow || ""}/${step.job_id || ""} · ${step.name || "step"}` }),
+            ];
+            if (step.command) {
+              detailChildren.push(el("code", { className: "delivery-step-cmd", text: String(step.command) }));
+            } else if (step.uses) {
+              detailChildren.push(el("code", { className: "delivery-step-cmd", text: `uses: ${step.uses}` }));
+            }
+            const locNode = step.file
+              ? renderErrorLocationLink(step.file, Number(step.line || 0), `${step.file}:${step.line || 1}`, repoRoot, modByPath)
+              : el("span", { className: "events-caveat-note", text: "unknown location" });
+            card.appendChild(el("div", { className: "delivery-step-item" },
+              el("div", { className: "pill-list" }, detailChildren),
+              locNode
+            ));
+          }
+        }
+        stagesEl.appendChild(card);
+      }
+    }
+
+    const artBody = document.getElementById("delivery-artifacts-tbody");
+    if (artBody) {
+      clear(artBody);
+      if (!info.artifacts.length) {
+        artBody.appendChild(el("tr", {}, el("td", { colSpan: 4, className: "empty-cell", text: "No declared artifacts found." })));
+      } else {
+        for (const a of info.artifacts) {
+          artBody.appendChild(el("tr", {},
+            el("td", { className: "mono", text: String(a.name || "") }),
+            el("td", { className: "mono", text: String(a.path || "") }),
+            el("td", { text: `${a.producer_workflow || ""} / ${a.producer_job || ""} / ${a.producer_step || ""}` }),
+            el("td", {}, a.file ? renderErrorLocationLink(a.file, Number(a.line || 0), `${a.file}:${a.line || 1}`, repoRoot, modByPath) : el("span", { text: "" }))
+          ));
+        }
+      }
+    }
+
+    const targetsBody = document.getElementById("delivery-targets-tbody");
+    if (targetsBody) {
+      clear(targetsBody);
+      if (!info.manifestTargets.length) {
+        targetsBody.appendChild(el("tr", {}, el("td", { colSpan: 5, className: "empty-cell", text: "No manifest or Makefile targets found." })));
+      } else {
+        for (const t of info.manifestTargets) {
+          targetsBody.appendChild(el("tr", {},
+            el("td", { className: "mono", text: String(t.source || "") }),
+            el("td", { text: String(t.kind || "") }),
+            el("td", { className: "mono", text: String(t.name || "") }),
+            el("td", { className: "mono", text: String(t.value || "") }),
+            el("td", {}, t.file ? renderErrorLocationLink(t.file, Number(t.line || 0), `${t.file}:${t.line || 1}`, repoRoot, modByPath) : el("span", { text: "" }))
+          ));
+        }
+      }
+    }
+
+    const secretsBody = document.getElementById("delivery-secrets-tbody");
+    if (secretsBody) {
+      clear(secretsBody);
+      if (!info.ciSecretRefs.length) {
+        secretsBody.appendChild(el("tr", {}, el("td", { colSpan: 5, className: "empty-cell", text: "No CI secret references detected." })));
+      } else {
+        for (const sec of info.ciSecretRefs) {
+          secretsBody.appendChild(el("tr", {},
+            el("td", { className: "mono", text: String(sec.secret_name || "") }),
+            el("td", { text: String(sec.workflow || "") }),
+            el("td", { text: String(sec.job_id || "") }),
+            el("td", { text: String(sec.step || "") }),
+            el("td", {}, sec.file ? renderErrorLocationLink(sec.file, Number(sec.line || 0), `${sec.file}:${sec.line || 1}`, repoRoot, modByPath) : el("span", { text: "" }))
+          ));
+        }
+      }
+    }
+  }
+
+  function renderRuntimePane() {
+    const commit = getActiveCommit();
+    const overlay = getActiveRuntimeOverlay(commit);
+
+    const bannerEl = document.getElementById("runtime-caveat-banner");
+    if (bannerEl) {
+      bannerEl.textContent = DEFAULT_RUNTIME_CAVEAT;
+    }
+
+    const clearBtn = document.getElementById("btn-clear-runtime-artifact");
+    if (clearBtn) clearBtn.disabled = !state.uploadedRuntimeArtifact;
+
+    const statusEl = document.getElementById("runtime-upload-status");
+    if (statusEl) {
+      statusEl.classList.toggle("is-error", Boolean(state.runtimeUploadError));
+      if (state.runtimeUploadError) {
+        statusEl.textContent = state.runtimeUploadError;
+      } else if (state.uploadedRuntimeArtifact) {
+        statusEl.textContent = "Local runtime artifact loaded (client-side only, zero upload).";
+      } else if (overlay.available) {
+        statusEl.textContent = "Using embedded snapshot runtime overlay.";
+      } else {
+        statusEl.textContent = "No local artifact loaded.";
+      }
+    }
+
+    const provBody = document.getElementById("runtime-provenance-body");
+    if (provBody) {
+      clear(provBody);
+      if (!overlay.available || !overlay.provenance) {
+        provBody.appendChild(el("div", { className: "pill-list" },
+          el("span", { className: "runtime-match-badge runtime-match-none", text: "commit_match: none" }),
+          el("span", { text: overlay.reason })
+        ));
+      } else {
+        const prov = overlay.provenance;
+        const matchCls = overlay.commit_match === "exact"
+          ? "runtime-match-exact"
+          : (overlay.commit_match === "mismatch" ? "runtime-match-mismatch" : "runtime-match-undeclared");
+        provBody.appendChild(el("div", { className: "runtime-provenance-grid" },
+          el("span", { text: `Source: ${prov.source || "unknown"}` }),
+          el("span", { className: "mono", text: `Commit SHA: ${prov.commit_sha || "undeclared"}` }),
+          el("span", { text: `Collected At: ${prov.collected_at || "undeclared"}` }),
+          el("span", { className: "mono", text: `Command/Env: ${prov.command_or_env || "undeclared"}` }),
+          el("span", { className: `runtime-match-badge ${matchCls}`, text: `commit_match: ${overlay.commit_match}` })
+        ));
+      }
+    }
+
+    const pillsEl = document.getElementById("runtime-summary-pills");
+    if (pillsEl) {
+      clear(pillsEl);
+      const s = overlay.summary;
+      const items = [
+        [`Static Edges: ${s.static_edge_count}`, "pill-slate"],
+        [`static_and_observed: ${s.static_and_observed_count}`, "pill-green"],
+        [`static_only_unobserved: ${s.static_only_unobserved_count}`, "pill-slate"],
+        [`observed_only_unmatched: ${s.observed_only_count}`, "pill-amber"],
+        [`Observed Modules: ${s.observed_module_count}`, "pill-blue"],
+      ];
+      for (const [text, cls] of items) {
+        pillsEl.appendChild(el("span", { className: `pill ${cls}`, text }));
+      }
+    }
+
+    const statusFilter = state.runtimeStatusFilter || "all";
+    const q = String(state.runtimeSearchQuery || "").trim().toLowerCase();
+    const statusBadgeClass = (st) => (
+      st === "static_and_observed"
+        ? "runtime-status-observed"
+        : (st === "observed_only_unmatched" ? "runtime-status-unmatched" : "runtime-status-unobserved")
+    );
+
+    const edgesBody = document.getElementById("runtime-edges-tbody");
+    if (edgesBody) {
+      clear(edgesBody);
+      const filteredEdges = overlay.edges.filter((e) => {
+        if (!e) return false;
+        if (statusFilter !== "all" && e.status !== statusFilter) return false;
+        if (q) {
+          const hay = `${e.source || ""} ${e.target || ""} ${e.kind || ""} ${e.status || ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      if (!filteredEdges.length) {
+        edgesBody.appendChild(el("tr", {}, el("td", {
+          colSpan: 5,
+          className: "empty-cell",
+          text: overlay.available ? "No reconciled edges match the current filters." : "Load a runtime artifact (.json) to reconcile module edges.",
+        })));
+      } else {
+        for (const e of filteredEdges) {
+          edgesBody.appendChild(el("tr", {},
+            el("td", { className: "mono", text: String(e.source || "") }),
+            el("td", { className: "mono", text: String(e.target || "") }),
+            el("td", { text: String(e.kind || "") }),
+            el("td", {}, el("span", { className: `runtime-status-badge ${statusBadgeClass(e.status)}`, text: String(e.status || "") })),
+            el("td", { text: String(Number(e.observed_count || 0)) })
+          ));
+        }
+      }
+    }
+
+    const modsBody = document.getElementById("runtime-modules-tbody");
+    if (modsBody) {
+      clear(modsBody);
+      const filteredMods = overlay.modules.filter((m) => {
+        if (!m) return false;
+        if (statusFilter !== "all" && m.status !== statusFilter) return false;
+        if (q) {
+          const hay = `${m.module || ""} ${m.status || ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      if (!filteredMods.length) {
+        modsBody.appendChild(el("tr", {}, el("td", {
+          colSpan: 3,
+          className: "empty-cell",
+          text: overlay.available ? "No modules match the current filters." : "Load a runtime artifact (.json) to reconcile modules.",
+        })));
+      } else {
+        for (const m of filteredMods) {
+          modsBody.appendChild(el("tr", {},
+            el("td", { className: "mono", text: String(m.module || "") }),
+            el("td", {}, el("span", { className: `runtime-status-badge ${statusBadgeClass(m.status)}`, text: String(m.status || "") })),
+            el("td", { text: String(Number(m.observed_count || 0)) })
+          ));
+        }
+      }
+    }
+  }
+
   function setInvestigateMode(mode) {
-    const valid = ["query", "compare", "paths", "simulate", "notebook", "effects", "config", "surface", "deps", "persistence", "events", "errors", "concurrency", "ownership", "duplication"];
+    const valid = ["query", "compare", "paths", "simulate", "notebook", "effects", "config", "surface", "deps", "persistence", "events", "errors", "concurrency", "ownership", "duplication", "delivery", "runtime"];
     const next = valid.includes(mode) ? mode : "query";
     state.investigateMode = next;
     document.querySelectorAll(".inv-mode-btn").forEach((btn) => {
@@ -15102,6 +15856,8 @@
       else if (next === "concurrency") renderConcurrencyPane();
       else if (next === "ownership") renderOwnershipPane();
       else if (next === "duplication") renderDuplicationPane();
+      else if (next === "delivery") renderDeliveryPane();
+      else if (next === "runtime") renderRuntimePane();
     }
   }
 
@@ -16912,6 +17668,61 @@
         const card = document.getElementById("duplication-compare-card");
         if (card) card.hidden = true;
         renderDuplicationPane();
+      });
+    }
+
+    const runtimeFileInput = document.getElementById("runtime-artifact-file-input");
+    if (runtimeFileInput) {
+      runtimeFileInput.addEventListener("change", () => {
+        const file = runtimeFileInput.files && runtimeFileInput.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          try {
+            const parsed = JSON.parse(String(reader.result || ""));
+            reconcileRuntimeArtifactJs(parsed, getActiveCommit());
+            state.uploadedRuntimeArtifact = parsed;
+            state.runtimeUploadError = "";
+            renderRuntimePane();
+            if (state.lens === "runtime") renderAll();
+          } catch (err) {
+            state.runtimeUploadError = `Invalid runtime artifact JSON: ${err && err.message ? err.message : String(err)}`;
+            renderRuntimePane();
+          }
+        };
+        reader.onerror = () => {
+          state.runtimeUploadError = "Failed to read selected runtime artifact file.";
+          renderRuntimePane();
+        };
+        reader.readAsText(file);
+      });
+    }
+
+    const runtimeClearBtn = document.getElementById("btn-clear-runtime-artifact");
+    if (runtimeClearBtn) {
+      runtimeClearBtn.addEventListener("click", () => {
+        state.uploadedRuntimeArtifact = null;
+        state.runtimeUploadError = "";
+        const inp = document.getElementById("runtime-artifact-file-input");
+        if (inp) inp.value = "";
+        renderRuntimePane();
+        if (state.lens === "runtime") renderAll();
+      });
+    }
+
+    const runtimeStatusSel = document.getElementById("runtime-status-filter");
+    if (runtimeStatusSel) {
+      runtimeStatusSel.addEventListener("change", () => {
+        state.runtimeStatusFilter = runtimeStatusSel.value || "all";
+        renderRuntimePane();
+      });
+    }
+
+    const runtimeSearch = document.getElementById("runtime-search-input");
+    if (runtimeSearch) {
+      runtimeSearch.addEventListener("input", () => {
+        state.runtimeSearchQuery = runtimeSearch.value || "";
+        renderRuntimePane();
       });
     }
   }
