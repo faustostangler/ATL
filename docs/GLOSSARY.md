@@ -268,6 +268,30 @@ _Avoid_: Unattributed scratchpad, unversioned memo
 A portable Markdown or JSON export generated from an Investigation Notebook carrying full repository, branch, commit SHA, and URL hash provenance alongside structurally separated collected facts and author-declared notes.
 _Avoid_: Flat dump, untagged screenshot export
 
+**Effect Classification Table**:
+The single versioned, auditable API mapping table (`EFFECTS_TABLE_VERSION = "1.0.0"`) categorizing known calls across `read`, `write`, `network`, `process`, `time`, `random`, `env`, `ui`, `db`, and `queue`, displayed visibly (`v1.0.0`) wherever purity or effect states appear.
+_Avoid_: Hidden heuristic list, unversioned effect rules
+
+**No Known Effect Collected**:
+The explicit static purity state (`no_known_effect_collected`) assigned when zero calls match the Effect Classification Table and zero dynamic escapes are observed; never labeled simply `"Pure"` because static AST lookup cannot disprove indirect or external side effects.
+_Avoid_: Bare `"Pure"`, proven pure
+
+**Declared Pure**:
+The explicit purity state (`declared_pure`) indicating a function or module carries an explicit repository purity declaration with zero conflicting effect evidence collected; paired with `declared_pure_conflict` when known or dynamic effects contradict the declaration.
+_Avoid_: Assumed pure, inferred pure
+
+**Unknown Dynamic Effect**:
+The explicit static purity state (`unknown_dynamic_effect`) assigned when code performs dynamic dispatch or reflection whose side-effect surface cannot be bounded statically against the Effect Classification Table.
+_Avoid_: Pure fallback, ignored dynamic call
+
+**Configuration Consumer**:
+A repository symbol or module attributed to a configuration key, Settings field, or environment lookup under one canonical role: `definition`, `reader`, `secret_reader`, `receiver`, or `none`.
+_Avoid_: Untyped config usage, generic reference
+
+**Secret Reference**:
+A security-hardened metadata record capturing only the logical name, definition `file:line`, and Configuration Consumers of a secret-named field or environment lookup; never reads `.env`/unversioned local files or host `os.environ`, redacts literal defaults unconditionally to `"[REDACTED_SECRET_DEFAULT]"`, and forbids storing values, excerpts, or reversible hashes.
+_Avoid_: Secret entry, env dump, masked value
+
 
 
 
