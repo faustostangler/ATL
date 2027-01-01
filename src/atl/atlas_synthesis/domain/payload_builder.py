@@ -19,10 +19,15 @@ from atl.atlas_synthesis.domain.coverage import (
     classify_module_quality,
     parse_coverage_report,
 )
+from atl.atlas_synthesis.domain.delivery_analyzer import (
+    DEFAULT_WORKFLOW_PATHS,
+    analyze_commit_delivery,
+)
 from atl.atlas_synthesis.domain.documents import (
     extract_doc_id_from_path,
     parse_adr_spec_document,
 )
+from atl.atlas_synthesis.domain.duplication_analyzer import analyze_commit_duplication
 from atl.atlas_synthesis.domain.effects_analyzer import (
     EFFECT_CATEGORIES,
     EFFECTS_TABLE_VERSION,
@@ -47,6 +52,10 @@ from atl.atlas_synthesis.domain.metrics import (
     summarize_touch_window,
     update_cumulative_metrics,
 )
+from atl.atlas_synthesis.domain.ownership_analyzer import (
+    CODEOWNERS_CANDIDATE_PATHS,
+    analyze_commit_ownership,
+)
 from atl.atlas_synthesis.domain.persistence_analyzer import (
     analyze_commit_persistence,
     diff_persistence_maps,
@@ -56,6 +65,7 @@ from atl.atlas_synthesis.domain.public_surface import (
     empty_public_surface_diff,
     extract_public_surface,
 )
+from atl.atlas_synthesis.domain.runtime_overlay import analyze_runtime_overlay
 from atl.contracts.ast_types import (
     ClassInfo,
     FunctionInfo,
@@ -475,6 +485,8 @@ def _build_commit_entry(
     snapshot: RepoSnapshot,
     deltas: Sequence[SymbolDelta],
     state: CumulativeState,
+    commit_history_meta: dict[str, dict[str, Any]],
+    discovered_workflow_paths: Sequence[str],
     root_pkg: str,
     zone_policy: ZonePolicy,
     source_lookup: SourceLookup | None,
@@ -833,6 +845,62 @@ def _build_commit_entry(
         vuln_report_text=vuln_report_text,
     )
 
+    codeowners_files: dict[str, str | None] = {
+        path: (source_lookup(snapshot.rev, path) if source_lookup else None)
+        for path in CODEOWNERS_CANDIDATE_PATHS
+    }
+    ownership_map_payload = analyze_commit_ownership(
+        modules=modules_payload,
+        contexts=contexts_payload,
+        sources_by_path=sources_by_path,
+        codeowners_files=codeowners_files,
+        pyproject_text=pyproject_text,
+        mod_touch_meta=state.mod_touch_meta,
+        ctx_touch_meta=state.ctx_touch_meta,
+        commit_history_meta=commit_history_meta,
+        current_ts=commit.file_ts,
+    )
+    duplication_analysis = analyze_commit_duplication(
+        modules=modules_payload,
+        sources_by_path=sources_by_path,
+    )
+    clone_summaries = duplication_analysis["module_summaries"]
+    for ctx_dict in contexts_payload:
+        ctx_name = str(ctx_dict["name"])
+        ctx_dict["ownership"] = ownership_map_payload["by_context"][ctx_name]
+    for mod_dict in modules_payload:
+        mod_name = str(mod_dict["module_name"])
+        mod_dict["ownership"] = ownership_map_payload["by_module"][mod_name]
+        mod_dict["clone_summary"] = clone_summaries.get(
+            mod_name,
+            {"group_count": 0, "occurrence_count": 0, "max_lines": 0},
+        )
+
+    # Probe static delivery pipeline manifests, workflows, and optional runtime/CI artifacts.
+    workflow_files: dict[str, str | None] = {
+        path: (source_lookup(snapshot.rev, path) if source_lookup else None)
+        for path in discovered_workflow_paths
+    }
+    makefile_text = source_lookup(snapshot.rev, "Makefile") if source_lookup else None
+    ci_results_text = source_lookup(snapshot.rev, "ci_results.json") if source_lookup else None
+    runtime_overlay_text = (
+        source_lookup(snapshot.rev, "runtime_overlay.json") if source_lookup else None
+    )
+    delivery_map_payload = analyze_commit_delivery(
+        workflow_files=workflow_files,
+        pyproject_text=pyproject_text,
+        package_json_text=package_json_text,
+        makefile_text=makefile_text,
+        ci_results_text=ci_results_text,
+    )
+    runtime_overlay_payload = analyze_runtime_overlay(
+        runtime_overlay_text=runtime_overlay_text,
+        edges_payload=edges_payload,
+        modules_payload=modules_payload,
+        commit_sha=commit.sha,
+        short_sha=commit.short_sha,
+    )
+
     return {
         "index": index,
         "sha": commit.sha,
@@ -911,6 +979,10 @@ def _build_commit_entry(
         "concurrency_map": concurrency_analysis["concurrency_map"],
         "public_surface": public_surface_payload,
         "external_deps": external_deps_payload,
+        "ownership_map": ownership_map_payload,
+        "duplication_map": duplication_analysis["duplication_map"],
+        "delivery_map": delivery_map_payload,
+        "runtime_overlay": runtime_overlay_payload,
     }
 
 
@@ -974,12 +1046,25 @@ def build_atlas_payload(
     external_deps_by_sha: dict[str, dict[str, Any]] = {}
     persistence_map_by_sha: dict[str, dict[str, Any]] = {}
     lineage_records: dict[str, dict[str, Any]] = {}
+    commit_history_meta: dict[str, dict[str, Any]] = {}
+    discovered_workflows: set[str] = set(DEFAULT_WORKFLOW_PATHS)
     doc_latest_path_rev: dict[str, tuple[str, str]] = {}
     commits_payload: list[dict[str, Any]] = []
 
     for index, (commit, snapshot, deltas) in enumerate(
         zip(commits, snapshots, deltas_list, strict=True)
     ):
+        for changed in commit.changed_files:
+            rel_path = changed.repo_path
+            if rel_path.startswith(".github/workflows/") and rel_path.endswith((".yml", ".yaml")):
+                discovered_workflows.add(rel_path)
+        commit_history_meta[commit.sha] = {
+            "author": commit.author,
+            "subject": commit.subject,
+            "file_ts": commit.file_ts,
+            "short_sha": commit.short_sha,
+            "index": index,
+        }
         parent_shas = (
             commit.parents if commit.parents else ((commit.parent,) if commit.parent else ())
         )
@@ -1002,6 +1087,8 @@ def build_atlas_payload(
             snapshot=snapshot,
             deltas=deltas,
             state=state,
+            commit_history_meta=commit_history_meta,
+            discovered_workflow_paths=sorted(discovered_workflows),
             root_pkg=root_pkg,
             zone_policy=policy,
             source_lookup=source_lookup,

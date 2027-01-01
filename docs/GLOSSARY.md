@@ -343,3 +343,23 @@ _Avoid_: Proven data race, guaranteed thread-safe state
 
 
 
+
+**Declared Ownership**:
+An explicit responsibility assignment extracted deterministically from `CODEOWNERS` (`.github/CODEOWNERS`, `docs/CODEOWNERS`, or root `CODEOWNERS`, last-matching-pattern wins) or structured module/context `__init__.py` docstring fields (`Owner:`, `Owners:`, `Maintainer:`, `Maintainers:`), kept strictly separate from package-level `pyproject.toml` metadata, windowed commit authorship, and `last_author`.
+_Avoid_: Inferred owner, blame owner, top committer owner
+
+**Authorship Concentration**:
+The factual distribution of distinct commits touching a module or context within an explicitly labeled window (`authorship_all`, `authorship_recent_20`, `authorship_recent_90d`) paired with its commit `denominator_commits`, bot/squash caveats, and zero inference of competence, availability, or intent.
+_Avoid_: Bus factor verdict, team score, developer ranking
+
+**Structural Clone**:
+Two or more code blocks meeting minimum size thresholds (`min_lines = 6`, `min_ast_nodes = 18`) matched deterministically under `CLONE_RULES_VERSION = "1.0.0"` (`ast_exact_no_docstring`, `ast_alpha_renamed_literals_typed`, or `ast_node_3gram_jaccard>=0.85`). Treated strictly as an AST fact, never an automatic defect label; semantic similarity without structural AST similarity is out of scope.
+_Avoid_: Confirmed bug, bad copy-paste, semantic duplicate
+
+**Delivery Pipeline**:
+The statically parsed, ordered sequence of CI/build stages (`setup`, `install`, `verify`, `test`, `build`, `package`, `publish`) extracted via pure Python stdlib from `.github/workflows/*.yml|*.yaml`, `pyproject.toml`, `package.json`, `Makefile`, and optional `ci_results.json` with zero PyYAML, zero subprocess execution, logical-only secret names, and an explicit notice whenever execution results are absent.
+_Avoid_: Executed workflow, verified green pipeline
+
+**Runtime Artifact Overlay**:
+An optional, provenance-stamped `runtime_overlay.json` artifact (`RUNTIME_OVERLAY_SCHEMA_VERSION = "1.0"`) loaded from the repository or client-side via `FileReader` + `JSON.parse` that reconciles static edges and modules into `static_and_observed`, `static_only_unobserved`, and `observed_only_unmatched` with `commit_match` (`exact`, `mismatch`, `undeclared`). Unobserved items never prove dead or unused code.
+_Avoid_: Dead-code proof, estimated runtime graph

@@ -139,6 +139,8 @@
           <option value="persistence">Persistence</option>
           <option value="errors">Errors</option>
           <option value="concurrency">Concurrency</option>
+          <option value="ownership">Ownership</option>
+          <option value="runtime">Runtime Overlay</option>
         </select>
 
         <label for="adr-select" class="inline-label" id="adr-select-label" hidden>Ref</label>
@@ -577,8 +579,12 @@
                 <button type="button" class="seg-btn inv-mode-btn" data-mode="events" aria-pressed="false">Events</button>
                 <button type="button" class="seg-btn inv-mode-btn" data-mode="errors" aria-pressed="false">Errors</button>
                 <button type="button" class="seg-btn inv-mode-btn" data-mode="concurrency" aria-pressed="false">Concurrency</button>
+                <button type="button" class="seg-btn inv-mode-btn" data-mode="ownership" aria-pressed="false">Ownership</button>
+                <button type="button" class="seg-btn inv-mode-btn" data-mode="duplication" aria-pressed="false">Duplication</button>
+                <button type="button" class="seg-btn inv-mode-btn" data-mode="delivery" aria-pressed="false">Delivery</button>
+                <button type="button" class="seg-btn inv-mode-btn" data-mode="runtime" aria-pressed="false">Runtime</button>
               </div>
-              <span class="subbar-note" id="investigate-mode-hint">Deterministic query builder, neutral comparator, path discovery, cut simulation, notebook, effects, config, public surface, external dependencies, persistence, events, errors, and concurrency.</span>
+              <span class="subbar-note" id="investigate-mode-hint">Deterministic query builder, neutral comparator, path discovery, cut simulation, notebook, effects, config, public surface, external dependencies, persistence, events, errors, concurrency, ownership, duplication, delivery, and runtime overlay.</span>
             </div>
 
             <!-- Sub-mode 1: N7 Deterministic Query Builder & Synchronized Table -->
@@ -1416,6 +1422,316 @@
                 </div>
               </div>
             </div>
+
+            <!-- Sub-mode 14: N9 Declared Ownership & Authorship -->
+            <div id="inv-pane-ownership" class="inv-pane" role="region" aria-label="Declared ownership and historical authorship explorer" hidden>
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h2 class="card-title">Declared Ownership &amp; Authorship</h2>
+                  <span class="pill pill-teal">CODEOWNERS / Docstrings vs Git History</span>
+                </div>
+                <div id="ownership-caveat-banner" class="ownership-caveat-banner" role="note">
+                  Commit authorship is NOT declared ownership. This view separates declared ownership from historical git authorship and makes zero inference about competence, availability, or intent.
+                </div>
+                <div id="ownership-summary-pills" class="ownership-summary-pills pill-list" aria-live="polite"></div>
+              </div>
+
+              <div class="card inv-card ownership-maintainers-card" id="ownership-maintainers-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Package Manifest Maintainers</h3>
+                </div>
+                <div id="ownership-maintainers-list" class="ownership-maintainers-list"></div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="ownership-filters">
+                  <label for="ownership-period-select" class="inline-label">Period</label>
+                  <select id="ownership-period-select" class="select-input" aria-label="Historical authorship period">
+                    <option value="all">All commits</option>
+                    <option value="recent_20">Recent 20 commits</option>
+                    <option value="recent_90d">Recent 90 days</option>
+                  </select>
+                  <label for="ownership-filter-select" class="inline-label">Filter</label>
+                  <select id="ownership-filter-select" class="select-input" aria-label="Filter ownership declaration state">
+                    <option value="all">All</option>
+                    <option value="declared">Declared Owner</option>
+                    <option value="undeclared">Undeclared</option>
+                  </select>
+                  <label for="ownership-search-input" class="visually-hidden">Search ownership entities</label>
+                  <input type="search" id="ownership-search-input" class="text-input" placeholder="Filter module, context, owner, author...">
+                </div>
+                <div class="table-wrap ownership-table-wrap">
+                  <table id="ownership-table" class="data-table">
+                    <caption class="visually-hidden">Declared ownership, historical authorship with period and denominator, last author, and caveats</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Entity (Module / Context)</th>
+                        <th scope="col">Declared Owner</th>
+                        <th scope="col">Historical Authorship (Period &amp; Denominator)</th>
+                        <th scope="col">Last Author</th>
+                        <th scope="col">Caveats</th>
+                      </tr>
+                    </thead>
+                    <tbody id="ownership-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sub-mode 15: N12 Structural Clones & Duplication -->
+            <div id="inv-pane-duplication" class="inv-pane" role="region" aria-label="Structural clones and AST duplication explorer" hidden>
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h2 class="card-title">Structural Clones &amp; Duplication</h2>
+                  <span class="pill pill-blue">AST Normalization Fact</span>
+                </div>
+                <div id="duplication-caveat-banner" class="duplication-caveat-banner" role="note">
+                  Structural duplication is an AST fact, NOT an automatic defect. Intentional adapters, generated code, and test fixtures may share structure deliberately.
+                </div>
+                <div id="duplication-thresholds-info" class="duplication-thresholds-info mono"></div>
+                <div id="duplication-summary-pills" class="duplication-summary-pills pill-list" aria-live="polite"></div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="duplication-filters">
+                  <label for="duplication-kind-select" class="inline-label">Clone Kind</label>
+                  <select id="duplication-kind-select" class="select-input" aria-label="Filter clone kind">
+                    <option value="all">All kinds</option>
+                    <option value="exact">exact</option>
+                    <option value="renamed_identifiers">renamed_identifiers</option>
+                    <option value="structural_approx">structural_approx</option>
+                  </select>
+                  <label class="checkbox-label"><input type="checkbox" id="chk-dup-hide-generated"> <span>Hide generated</span></label>
+                  <label class="checkbox-label"><input type="checkbox" id="chk-dup-hide-test"> <span>Hide test</span></label>
+                  <label class="checkbox-label"><input type="checkbox" id="chk-dup-hide-adapter"> <span>Hide adapter</span></label>
+                  <span class="pill pill-slate" id="duplication-excluded-summary">Excluded: 0</span>
+                </div>
+                <div class="table-wrap duplication-table-wrap">
+                  <table id="duplication-groups-table" class="data-table">
+                    <caption class="visually-hidden">Detected structural clone groups with kind, similarity, line count, AST nodes, contexts, and tags</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Group</th>
+                        <th scope="col">Clone Kind</th>
+                        <th scope="col">Similarity</th>
+                        <th scope="col">Lines / AST Nodes</th>
+                        <th scope="col">Occurrences</th>
+                        <th scope="col">Contexts</th>
+                        <th scope="col">Exclusion Tags</th>
+                      </tr>
+                    </thead>
+                    <tbody id="duplication-groups-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card inv-card duplication-compare-card" id="duplication-compare-card" hidden>
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title" id="dup-compare-title">Side-by-Side Occurrence Viewer</h3>
+                  <button type="button" class="btn btn-sm" id="btn-dup-close-compare">Close</button>
+                </div>
+                <div class="duplication-compare-grid">
+                  <div class="duplication-compare-pane">
+                    <div class="duplication-compare-header">
+                      <label for="dup-occ-select-a" class="inline-label">Occurrence A</label>
+                      <select id="dup-occ-select-a" class="select-input" aria-label="Select left clone occurrence"></select>
+                      <span id="dup-link-left"></span>
+                    </div>
+                    <pre id="dup-code-left" class="duplication-code-pre"></pre>
+                  </div>
+                  <div class="duplication-compare-pane">
+                    <div class="duplication-compare-header">
+                      <label for="dup-occ-select-b" class="inline-label">Occurrence B</label>
+                      <select id="dup-occ-select-b" class="select-input" aria-label="Select right clone occurrence"></select>
+                      <span id="dup-link-right"></span>
+                    </div>
+                    <pre id="dup-code-right" class="duplication-code-pre"></pre>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sub-mode 16: N14 Delivery Map (CI, Build, Tests & Artifacts) -->
+            <div id="inv-pane-delivery" class="inv-pane" role="region" aria-label="Delivery map for CI workflows, build targets, artifacts, and secret references" hidden>
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h2 class="card-title">Delivery Map (CI, Build, Tests &amp; Artifacts)</h2>
+                  <span class="pill pill-blue">Static Workflow Reading</span>
+                </div>
+                <div id="delivery-caveat-banner" class="delivery-caveat-banner" role="note">
+                  Static workflow reading only: no commands are executed, workflow presence does not imply passing runs, and only logical CI secret names are shown (zero values).
+                </div>
+                <div id="delivery-summary-pills" class="delivery-summary-pills pill-list" aria-live="polite"></div>
+              </div>
+
+              <div class="card inv-card delivery-execution-card" id="delivery-execution-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Execution Results</h3>
+                </div>
+                <div id="delivery-execution-body" class="delivery-execution-body"></div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Workflows &amp; Job Dependencies</h3>
+                </div>
+                <div id="delivery-workflows-container" class="delivery-workflows-container"></div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Ordered Stage Pipeline</h3>
+                  <span class="pill pill-slate">setup → install → verify → test → build → package → publish</span>
+                </div>
+                <div id="delivery-stages-container" class="delivery-stages-container"></div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Declared Artifacts</h3>
+                </div>
+                <div class="table-wrap delivery-table-wrap">
+                  <table id="delivery-artifacts-table" class="data-table">
+                    <caption class="visually-hidden">Artifacts declared in CI workflows</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Artifact Name</th>
+                        <th scope="col">Path</th>
+                        <th scope="col">Producer Workflow / Job / Step</th>
+                        <th scope="col">Location</th>
+                      </tr>
+                    </thead>
+                    <tbody id="delivery-artifacts-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Manifest &amp; Makefile Targets</h3>
+                </div>
+                <div class="table-wrap delivery-table-wrap">
+                  <table id="delivery-targets-table" class="data-table">
+                    <caption class="visually-hidden">Build, script, and task targets from manifests and Makefiles</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Source</th>
+                        <th scope="col">Kind</th>
+                        <th scope="col">Name</th>
+                        <th scope="col">Value</th>
+                        <th scope="col">Location</th>
+                      </tr>
+                    </thead>
+                    <tbody id="delivery-targets-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">CI Secret References</h3>
+                  <span class="pill pill-amber">Names only · Zero values</span>
+                </div>
+                <div class="table-wrap delivery-table-wrap">
+                  <table id="delivery-secrets-table" class="data-table">
+                    <caption class="visually-hidden">Logical CI secret names referenced in workflows</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Secret Name</th>
+                        <th scope="col">Workflow</th>
+                        <th scope="col">Job</th>
+                        <th scope="col">Step</th>
+                        <th scope="col">Location</th>
+                      </tr>
+                    </thead>
+                    <tbody id="delivery-secrets-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sub-mode 17: A8 Optional Structured Runtime Artifact Overlay -->
+            <div id="inv-pane-runtime" class="inv-pane" role="region" aria-label="Optional structured runtime artifact overlay explorer" hidden>
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h2 class="card-title">Runtime Artifact Overlay</h2>
+                  <span class="pill pill-teal">Optional · Client-Side Reconciliation</span>
+                </div>
+                <div id="runtime-caveat-banner" class="runtime-caveat-banner" role="note">
+                  Unobserved in a runtime artifact does not mean dead, unused, or safe to remove.
+                </div>
+                <div class="runtime-controls-row">
+                  <label for="runtime-artifact-file-input" class="btn btn-sm runtime-file-label">
+                    <span>Load Runtime Artifact (.json)</span>
+                    <input type="file" id="runtime-artifact-file-input" class="visually-hidden" accept=".json,application/json">
+                  </label>
+                  <button type="button" class="btn btn-sm" id="btn-clear-runtime-artifact" disabled>Clear Loaded Artifact</button>
+                  <span id="runtime-upload-status" class="runtime-upload-status" role="status" aria-live="polite">No local artifact loaded.</span>
+                </div>
+              </div>
+
+              <div class="card inv-card runtime-provenance-card" id="runtime-provenance-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Artifact Provenance</h3>
+                </div>
+                <div id="runtime-provenance-body" class="runtime-provenance-body"></div>
+              </div>
+
+              <div class="card inv-card">
+                <div id="runtime-summary-pills" class="runtime-summary-pills pill-list" aria-live="polite"></div>
+                <div class="runtime-filters">
+                  <label for="runtime-status-filter" class="inline-label">Status</label>
+                  <select id="runtime-status-filter" class="select-input" aria-label="Filter runtime reconciliation status">
+                    <option value="all">All statuses</option>
+                    <option value="static_and_observed">static_and_observed</option>
+                    <option value="static_only_unobserved">static_only_unobserved</option>
+                    <option value="observed_only_unmatched">observed_only_unmatched</option>
+                  </select>
+                  <label for="runtime-search-input" class="visually-hidden">Search runtime edges and modules</label>
+                  <input type="search" id="runtime-search-input" class="text-input" placeholder="Filter module, source, target, status...">
+                </div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Reconciled Module Edges</h3>
+                </div>
+                <div class="table-wrap runtime-table-wrap">
+                  <table id="runtime-edges-table" class="data-table">
+                    <caption class="visually-hidden">Module edges reconciled between static snapshot and runtime artifact</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Source</th>
+                        <th scope="col">Target</th>
+                        <th scope="col">Kind</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Observed Count</th>
+                      </tr>
+                    </thead>
+                    <tbody id="runtime-edges-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Observed Modules</h3>
+                </div>
+                <div class="table-wrap runtime-table-wrap">
+                  <table id="runtime-modules-table" class="data-table">
+                    <caption class="visually-hidden">Modules reconciled between static snapshot and runtime artifact</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Module</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Observed Count</th>
+                      </tr>
+                    </thead>
+                    <tbody id="runtime-modules-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
           </div>
         </section>
       </main>
@@ -1560,6 +1876,14 @@
         <dd>Badge shown when Code Atlas is inspecting its own source repository (root package labeled atl (root pkg)).</dd>
         <dt>Snapshot Symbols vs Lineage Entries</dt>
         <dd>Snapshot symbols count active callables/types in the selected commit; lineage entries track all symbols including fields and constants across repository history.</dd>
+        <dt>Declared Ownership vs Authorship</dt>
+        <dd>Declared ownership comes from explicit CODEOWNERS rules or module docstrings. Historical authorship reflects commit counts over a stated period and denominator and never implies declared ownership, competence, availability, or intent.</dd>
+        <dt>Structural Clones / Duplication</dt>
+        <dd>AST-normalized code units sharing exact tokens, renamed identifiers, or approximate structure above configured thresholds. Structural duplication is an observational fact, not an automatic defect.</dd>
+        <dt>Delivery Map (Static CI)</dt>
+        <dd>Static reading of CI workflows, ordered stage pipelines, declared artifacts, manifest/Makefile targets, and logical CI secret names. No commands are executed, and workflow presence does not imply passing runs.</dd>
+        <dt>Runtime Artifact Overlay</dt>
+        <dd>Optional client-side or build-time reconciliation of a structured JSON runtime artifact against static modules and edges. Unobserved in a runtime artifact does not mean dead, unused, or safe to remove.</dd>
       </dl>
     </div>
   </dialog>

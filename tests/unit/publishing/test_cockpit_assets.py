@@ -4725,3 +4725,475 @@ def test_wave23b_css_selectors() -> None:
     )
     for sel in required_selectors:
         assert sel in css, f"Missing required Wave 23b CSS selector: {sel}"
+
+
+def test_wave24a_css_mode_bar_wrap_and_selectors() -> None:
+    """Verify `.investigate-mode-bar` wraps cleanly and Wave 24a CSS selectors exist."""
+    css = _read_asset(CSS_PATH)
+
+    mode_bar_match = re.search(r"\.investigate-mode-bar\s*\{[^}]*\}", css)
+    assert mode_bar_match is not None
+    block = mode_bar_match.group(0)
+    assert "flex-wrap: wrap;" in block
+    assert "flex-shrink: 1;" in block
+    assert "max-width: 100%;" in block
+
+    required_selectors = (
+        ".ownership-caveat-banner",
+        ".ownership-summary-pills",
+        ".ownership-maintainers-card",
+        ".ownership-filters",
+        ".ownership-table-wrap",
+        ".ownership-badge-declared",
+        ".ownership-badge-undeclared",
+        ".insp-ownership-subsection",
+        ".duplication-caveat-banner",
+        ".duplication-thresholds-info",
+        ".duplication-summary-pills",
+        ".duplication-filters",
+        ".duplication-table-wrap",
+        ".duplication-kind-badge",
+        ".duplication-tag-badge",
+        ".duplication-compare-card",
+        ".duplication-compare-grid",
+        ".duplication-code-pre",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 24a CSS selector: {sel}"
+
+
+def test_wave24a_template_ownership_and_duplication_hooks() -> None:
+    """Confirm Wave 24a HTML hooks for Ownership lens, N9 pane, N12 pane, and Glossary."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    required_tokens = (
+        '<option value="ownership">Ownership</option>',
+        'data-mode="ownership"',
+        'data-mode="duplication"',
+        'id="inv-pane-ownership"',
+        'id="ownership-caveat-banner"',
+        'id="ownership-summary-pills"',
+        'id="ownership-maintainers-card"',
+        'id="ownership-maintainers-list"',
+        'id="ownership-period-select"',
+        'value="recent_20"',
+        'value="recent_90d"',
+        'id="ownership-filter-select"',
+        'id="ownership-search-input"',
+        'id="ownership-table"',
+        'id="ownership-tbody"',
+        "Entity (Module / Context)",
+        "Declared Owner",
+        "Historical Authorship (Period &amp; Denominator)",
+        "Last Author",
+        "Caveats",
+        'id="inv-pane-duplication"',
+        'id="duplication-caveat-banner"',
+        'id="duplication-thresholds-info"',
+        'id="duplication-summary-pills"',
+        'id="duplication-kind-select"',
+        'value="renamed_identifiers"',
+        'value="structural_approx"',
+        'id="chk-dup-hide-generated"',
+        'id="chk-dup-hide-test"',
+        'id="chk-dup-hide-adapter"',
+        'id="duplication-excluded-summary"',
+        'id="duplication-groups-table"',
+        'id="duplication-groups-tbody"',
+        'id="duplication-compare-card"',
+        'id="dup-occ-select-a"',
+        'id="dup-occ-select-b"',
+        'id="dup-code-left"',
+        'id="dup-code-right"',
+        "Declared Ownership vs Authorship",
+        "Structural Clones / Duplication",
+    )
+    for token in required_tokens:
+        assert token in html, f"Missing required Wave 24a template hook: {token}"
+
+
+def test_wave24a_js_contracts_and_zero_innerhtml() -> None:
+    """Verify Wave 24a JS helpers, lens hooks, panes, inspector section, and safe DOM rules."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "const OWNERSHIP_VISUAL_META =",
+        "function classifyEntityOwnershipVisual(",
+        "function formatAuthorshipWindowSummary(",
+        "function collectOwnershipMapSummary(",
+        "function collectDuplicationMapSummary(",
+        "function renderOwnershipInspectorSection(",
+        "function renderOwnershipPane(",
+        "function renderDuplicationCompareViewer(",
+        "function renderDuplicationPane(",
+        'lens === "ownership"',
+        'next === "ownership"',
+        'next === "duplication"',
+        "ownership_map",
+        "duplication_map",
+        "authorship_all",
+        "authorship_recent_20",
+        "authorship_recent_90d",
+        "package_maintainers",
+        "approx_similarity_threshold",
+        "min_ast_nodes",
+        "Ownership (N9)",
+        "Recent Historical Authors",
+        "[OWNED]",
+        "[UNDECLARED]",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 24a JS token: {token}"
+
+    assert "innerHTML" not in js
+    assert "eval(" not in js
+    assert "new Function(" not in js
+
+
+def test_wave24a_js_ownership_and_duplication_helpers_unit() -> None:
+    """Execute Wave 24a pure helpers via Node.js verifying exact contract keys and fallbacks."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    own_meta = re.search(r"const OWNERSHIP_VISUAL_META = \{.*?\n  \};", js, re.DOTALL)
+    own_vis = re.search(
+        r"function classifyEntityOwnershipVisual\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    auth_fmt = re.search(
+        r"function formatAuthorshipWindowSummary\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    own_sum = re.search(
+        r"function collectOwnershipMapSummary\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    dup_sum = re.search(
+        r"function collectDuplicationMapSummary\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert own_meta is not None
+    assert own_vis is not None
+    assert auth_fmt is not None
+    assert own_sum is not None
+    assert dup_sum is not None
+
+    script = (
+        own_meta.group(0)
+        + "\n"
+        + own_vis.group(0)
+        + "\n"
+        + auth_fmt.group(0)
+        + "\n"
+        + own_sum.group(0)
+        + "\n"
+        + dup_sum.group(0)
+        + """
+const assert = require("assert");
+
+const declared = classifyEntityOwnershipVisual(
+  { ownership: { has_declared_owner: true, declared_owners: ["@team-core"] } },
+  "module",
+  null
+);
+assert.strictEqual(declared.category, "declared");
+assert.strictEqual(declared.icon, "[OWNED]");
+assert.strictEqual(declared.borderStyle, "solid");
+
+const undeclared = classifyEntityOwnershipVisual(
+  { ownership: { has_declared_owner: false, declared_owners: [] } },
+  "module",
+  null
+);
+assert.strictEqual(undeclared.category, "undeclared");
+assert.strictEqual(undeclared.icon, "[UNDECLARED]");
+assert.strictEqual(undeclared.borderStyle, "dashed");
+
+const fallbackCtx = classifyEntityOwnershipVisual(
+  { id: "billing" },
+  "context",
+  {
+    ownership_map: {
+      by_context: {
+        billing: { has_declared_owner: true, declared_owners: ["@billing-owners"] },
+      },
+    },
+  }
+);
+assert.strictEqual(fallbackCtx.category, "declared");
+
+const win = formatAuthorshipWindowSummary({
+  period_label: "recent_20",
+  denominator: 10,
+  top_author: "Alice",
+  top_share_pct: 60,
+  authors: [{ author: "Alice", commits: 6, share_pct: 60, is_bot: false }],
+});
+assert.strictEqual(win.text, "Alice: 6/10 (60%) · recent_20");
+assert.strictEqual(win.denominator, 10);
+
+const emptyOwn = collectOwnershipMapSummary(null);
+assert.strictEqual(emptyOwn.available, false);
+assert.strictEqual(emptyOwn.summary.total_modules, 0);
+assert.ok(emptyOwn.caveat.includes("NOT declared ownership"));
+
+const emptyDup = collectDuplicationMapSummary(null);
+assert.strictEqual(emptyDup.available, false);
+assert.strictEqual(emptyDup.summary.total_groups, 0);
+assert.strictEqual(emptyDup.thresholds.min_lines, 6);
+assert.ok(emptyDup.caveat.includes("NOT an automatic defect"));
+
+const dupWithData = collectDuplicationMapSummary({
+  duplication_map: {
+    rules_version: "1.0.0",
+    thresholds: { min_lines: 8, min_ast_nodes: 30, approx_similarity_threshold: 0.9 },
+    groups: [
+      { group_id: "g1", clone_kind: "exact", occurrences: [{}, {}] },
+      { group_id: "g2", clone_kind: "renamed_identifiers", occurrences: [{}, {}] },
+    ],
+  },
+});
+assert.strictEqual(dupWithData.available, true);
+assert.strictEqual(dupWithData.summary.total_groups, 2);
+assert.strictEqual(dupWithData.summary.exact_groups, 1);
+assert.strictEqual(dupWithData.summary.renamed_groups, 1);
+assert.strictEqual(dupWithData.summary.total_occurrences, 4);
+assert.strictEqual(dupWithData.thresholds.min_lines, 8);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave24b_template_delivery_and_runtime_hooks() -> None:
+    """Confirm Wave 24b HTML hooks for Runtime lens, N14 Delivery, A8 Runtime, and Glossary."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    required_tokens = (
+        '<option value="runtime">Runtime Overlay</option>',
+        'data-mode="delivery"',
+        'data-mode="runtime"',
+        'id="inv-pane-delivery"',
+        'id="delivery-caveat-banner"',
+        'id="delivery-summary-pills"',
+        'id="delivery-execution-card"',
+        'id="delivery-execution-body"',
+        'id="delivery-workflows-container"',
+        'id="delivery-stages-container"',
+        'id="delivery-artifacts-table"',
+        'id="delivery-artifacts-tbody"',
+        'id="delivery-targets-table"',
+        'id="delivery-targets-tbody"',
+        'id="delivery-secrets-table"',
+        'id="delivery-secrets-tbody"',
+        'id="inv-pane-runtime"',
+        'id="runtime-caveat-banner"',
+        "Unobserved in a runtime artifact does not mean dead, unused, or safe to remove.",
+        'id="runtime-artifact-file-input"',
+        'id="btn-clear-runtime-artifact"',
+        'id="runtime-upload-status"',
+        'id="runtime-provenance-card"',
+        'id="runtime-provenance-body"',
+        'id="runtime-summary-pills"',
+        'id="runtime-status-filter"',
+        'value="static_and_observed"',
+        'value="static_only_unobserved"',
+        'value="observed_only_unmatched"',
+        'id="runtime-search-input"',
+        'id="runtime-edges-table"',
+        'id="runtime-edges-tbody"',
+        'id="runtime-modules-table"',
+        'id="runtime-modules-tbody"',
+        "Delivery Map (Static CI)",
+        "Runtime Artifact Overlay",
+    )
+    for token in required_tokens:
+        assert token in html, f"Missing required Wave 24b template hook: {token}"
+
+
+def test_wave24b_css_selectors() -> None:
+    """Verify Wave 24b CSS selectors for Delivery Map and Runtime Artifact Overlay."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".delivery-caveat-banner",
+        ".delivery-summary-pills",
+        ".delivery-execution-card",
+        ".delivery-workflows-container",
+        ".delivery-workflow-card",
+        ".delivery-job-row",
+        ".delivery-needs-badge",
+        ".delivery-stages-container",
+        ".delivery-stage-card",
+        ".delivery-step-item",
+        ".delivery-step-cmd",
+        ".delivery-table-wrap",
+        ".runtime-caveat-banner",
+        ".runtime-controls-row",
+        ".runtime-provenance-card",
+        ".runtime-summary-pills",
+        ".runtime-filters",
+        ".runtime-table-wrap",
+        ".runtime-status-badge",
+        ".runtime-status-observed",
+        ".runtime-status-unobserved",
+        ".runtime-status-unmatched",
+        ".runtime-match-badge",
+        ".runtime-match-exact",
+        ".runtime-match-mismatch",
+        ".runtime-match-undeclared",
+        ".runtime-match-none",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 24b CSS selector: {sel}"
+
+
+def test_wave24b_js_contracts_and_zero_unsafe_patterns() -> None:
+    """Verify Wave 24b JS helpers, lens/mode wiring, and strict safety invariants."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "const RUNTIME_VISUAL_META =",
+        "function reconcileRuntimeArtifactJs(",
+        "function getActiveRuntimeOverlay(",
+        "function classifyEntityRuntimeVisual(",
+        "function collectDeliveryMapSummary(",
+        "function renderDeliveryPane(",
+        "function renderRuntimePane(",
+        "uploadedRuntimeArtifact",
+        'lens === "runtime"',
+        'next === "delivery"',
+        'next === "runtime"',
+        "delivery_map",
+        "runtime_overlay",
+        "[OBS]",
+        "[UNOBS]",
+        "[DYN-OBS]",
+        "new FileReader()",
+        "JSON.parse(",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 24b JS token: {token}"
+
+    assert "innerHTML" not in js
+    assert "eval(" not in js
+    assert "new Function(" not in js
+    expected_valid_lenses = (
+        'const validLenses = new Set(["architecture", "diff", "hotspots", '
+        '"quality", "adr", "effects", "config"])'
+    )
+    assert expected_valid_lenses in js
+
+
+def test_wave24b_js_runtime_reconciliation_and_delivery_helpers() -> None:
+    """Execute `reconcileRuntimeArtifactJs` and `collectDeliveryMapSummary` via Node.js."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    caveat_decl = re.search(r"const DEFAULT_RUNTIME_CAVEAT = .*?;", js)
+    rec_fn = re.search(
+        r"function reconcileRuntimeArtifactJs\(rawJson, commit\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    del_fn = re.search(
+        r"function collectDeliveryMapSummary\(commit\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert caveat_decl is not None, "DEFAULT_RUNTIME_CAVEAT not found"
+    assert rec_fn is not None, "reconcileRuntimeArtifactJs not found"
+    assert del_fn is not None, "collectDeliveryMapSummary not found"
+
+    script = (
+        caveat_decl.group(0)
+        + "\n"
+        + rec_fn.group(0)
+        + "\n"
+        + del_fn.group(0)
+        + """
+const assert = require("assert");
+const commit = {
+  sha: "abcdef1234567890",
+  modules: [
+    { id: "pkg.a", module_name: "pkg.a" },
+    { id: "pkg.b", module_name: "pkg.b" },
+    { id: "pkg.c", module_name: "pkg.c" },
+  ],
+  edges: {
+    module_edges: [
+      { source: "pkg.a", target: "pkg.b", kind: "import" },
+      { source: "pkg.b", target: "pkg.c", kind: "import" },
+    ],
+  },
+};
+
+const rec = reconcileRuntimeArtifactJs({
+  schema_version: "1.0",
+  provenance: {
+    source: "pytest-trace",
+    commit_sha: "abcdef1",
+    collected_at: "2027-01-01T00:00:00Z",
+    command_or_env: "pytest -q",
+  },
+  edges: [
+    { source: "pkg.a", target: "pkg.b", observed_count: 5 },
+    { source: "pkg.a", target: "pkg.dyn", observed_count: 2 },
+  ],
+  modules: [{ module: "pkg.a", observed_count: 5 }],
+}, commit);
+
+assert.strictEqual(rec.available, true);
+assert.strictEqual(rec.commit_match, "exact");
+assert.strictEqual(rec.summary.static_edge_count, 2);
+assert.strictEqual(rec.summary.static_and_observed_count, 1);
+assert.strictEqual(rec.summary.static_only_unobserved_count, 1);
+assert.strictEqual(rec.summary.observed_only_count, 1);
+assert.ok(rec.edges.some(
+  (e) => e.source === "pkg.a" && e.target === "pkg.b"
+    && e.status === "static_and_observed" && e.observed_count === 5
+));
+assert.ok(rec.edges.some(
+  (e) => e.source === "pkg.b" && e.target === "pkg.c"
+    && e.status === "static_only_unobserved" && e.observed_count === 0
+));
+assert.ok(rec.edges.some(
+  (e) => e.source === "pkg.a" && e.target === "pkg.dyn"
+    && e.status === "observed_only_unmatched" && e.observed_count === 2
+));
+
+const mismatch = reconcileRuntimeArtifactJs({ provenance: { commit_sha: "9999999" } }, commit);
+assert.strictEqual(mismatch.commit_match, "mismatch");
+
+const undeclared = reconcileRuntimeArtifactJs({ provenance: {} }, commit);
+assert.strictEqual(undeclared.commit_match, "undeclared");
+
+const emptyDel = collectDeliveryMapSummary(null);
+assert.strictEqual(emptyDel.available, false);
+assert.strictEqual(emptyDel.executionResults.available, false);
+assert.deepStrictEqual(
+  emptyDel.stageOrder,
+  ["setup", "install", "verify", "test", "build", "package", "publish"]
+);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
