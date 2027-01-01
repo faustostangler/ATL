@@ -3118,6 +3118,8 @@ mark.tree-match,
 
 .commits-card {
   margin-top: 12px;
+  flex-shrink: 0;
+  overflow: visible;
 }
 
 .commits-controls {

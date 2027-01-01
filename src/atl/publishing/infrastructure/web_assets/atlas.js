@@ -543,8 +543,11 @@
 
   // ── Wave 19a: Architecture Rules, 5-State Quality/Coverage & Commits ───────
   function getRuleEvaluationSummary(commit) {
-    const raw = (commit && commit.rule_evaluation) || (payload && payload.rule_evaluation) || null;
-    if (!raw || typeof raw !== "object") {
+    const raw =
+      (commit && (commit.architecture_rules || commit.rule_evaluation)) ||
+      (payload && (payload.architecture_rules || payload.rule_evaluation)) ||
+      null;
+    if (!raw || typeof raw !== "object" || raw.available === false) {
       return {
         hasRules: false,
         status: "unavailable",
@@ -565,9 +568,10 @@
     const missingExpected = Array.isArray(raw.expected_missing)
       ? raw.expected_missing
       : (Array.isArray(raw.missing_expected) ? raw.missing_expected : []);
-    const undeclaredEdges = Array.isArray(raw.undeclared_edges)
+    const rawUndeclared = Array.isArray(raw.undeclared_edges)
       ? raw.undeclared_edges
       : (Array.isArray(raw.undeclared) ? raw.undeclared : []);
+    const undeclaredEdges = rawUndeclared.slice();
 
     const edgeStateMap = new Map();
     const rawClassifications = raw.edge_classifications || raw.classifications || null;
@@ -582,6 +586,23 @@
           });
         } else if (typeof val === "string") {
           edgeStateMap.set(key, { state: val, rule_name: "", rule_source: "", evidences: [] });
+        }
+      }
+    }
+    if (Array.isArray(raw.edges)) {
+      for (const edge of raw.edges) {
+        if (!edge || typeof edge !== "object") continue;
+        const k = `${edge.source || ""}->${edge.target || ""}`;
+        if (k === "->") continue;
+        const est = String(edge.state || "undeclared");
+        edgeStateMap.set(k, {
+          state: est,
+          rule_name: edge.rule_name || edge.rule || "",
+          rule_source: edge.rule_source || edge.source_file || "",
+          evidences: Array.isArray(edge.evidences) ? edge.evidences : [],
+        });
+        if (!rawUndeclared.length && est === "undeclared") {
+          undeclaredEdges.push(edge);
         }
       }
     }
@@ -612,7 +633,9 @@
     const hasRules =
       status !== "unavailable" &&
       status !== "none" &&
-      (sources.length > 0 ||
+      (raw.available === true ||
+        Number(raw.rule_count || 0) > 0 ||
+        sources.length > 0 ||
         violations.length > 0 ||
         missingExpected.length > 0 ||
         edgeStateMap.size > 0 ||
@@ -1859,8 +1882,9 @@
         const analyticsTab = document.getElementById("tab-analytics");
         if (analyticsTab) activateTab(analyticsTab);
         const panel = document.getElementById("commits-panel");
-        if (panel && typeof panel.scrollIntoView === "function") {
-          panel.scrollIntoView({ behavior: "smooth", block: "start" });
+        const scroller = panel && panel.closest(".analytics-scroll");
+        if (panel && scroller) {
+          scroller.scrollTo({ top: Math.max(0, panel.offsetTop - 12), behavior: "smooth" });
         }
       });
     }
