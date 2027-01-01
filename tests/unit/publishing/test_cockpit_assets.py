@@ -2178,3 +2178,264 @@ def test_wave19a_css_selectors() -> None:
     )
     for sel in required_selectors:
         assert sel in css, f"Missing required Wave 19a CSS selector: {sel}"
+
+
+def test_wave19b_template_nav_saved_views_help_and_a11y_tables() -> None:
+    """Verify Wave 19b template controls for nav history, URL notice, saved views, help, and tables."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    required_tokens = (
+        'id="btn-nav-back"',
+        'id="btn-nav-fwd"',
+        'id="url-restore-notice"',
+        'id="btn-saved-views"',
+        'id="saved-views-popover"',
+        'id="saved-view-name-input"',
+        'id="btn-save-current-view"',
+        'id="saved-views-list"',
+        'id="btn-open-help"',
+        '<dialog id="help-dialog"',
+        'id="editor-uri-preset"',
+        'id="editor-uri-custom"',
+        'id="editor-uri-status"',
+        'class="a11y-table-fallback"',
+        'id="evolution-a11y-table"',
+        'id="hotspot-a11y-table"',
+        'id="dsm-a11y-table"',
+        "VS Code",
+        "Cursor",
+        "PyCharm",
+        "Zed",
+        "Windsurf",
+        "Custom",
+        "Ctrl/Cmd+K",
+        "Alt+←",
+        "Alt+→",
+    )
+    for token in required_tokens:
+        assert token in html, f"Missing Wave 19b template token: {token}"
+
+    notice_match = re.search(r'<div[^>]*id="url-restore-notice"[^>]*>', html)
+    assert notice_match is not None
+    assert "hidden" in notice_match.group(0)
+
+
+def test_wave19b_js_contracts_and_zero_inner_html() -> None:
+    """Verify Wave 19b JS symbols, storage keys, listeners, and zero innerHTML invariant."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "atl_editor_uri_template",
+        "atl_saved_views_v1",
+        "navHistory",
+        "navCursor",
+        "function pushNavHistory(",
+        "function stepNavHistory(",
+        "function serializeAtlasHashState(",
+        "function parseAtlasHashState(",
+        "function syncAtlasHashState(",
+        "function restoreAtlasHashState(",
+        "function renderSourcePreview(",
+        "function initHelpDialog(",
+        "function initSavedViewsMenu(",
+        "function renderEvolutionA11yTable(",
+        "function renderHotspotA11yTable(",
+        "function renderDsmA11yTable(",
+        "source_preview",
+        "history.replaceState",
+        "hashchange",
+        "Copy shareable link",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing Wave 19b JS token: {token}"
+
+    assert "innerHTML" not in js
+
+
+def test_wave19b_js_editor_uri_allowlist_node() -> None:
+    """Execute `buildSafeEditorHref` via Node.js verifying Wave 19b allowlisted schemes."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    templates_decl = re.search(
+        r"const SAFE_EDITOR_URI_TEMPLATES = \[.*?\];",
+        js,
+        re.DOTALL,
+    )
+    rel_fn = re.search(
+        r"function isSafeRepoRelativePath\(rawPath\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    href_fn = re.search(
+        r"function buildSafeEditorHref\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert templates_decl is not None, "SAFE_EDITOR_URI_TEMPLATES not found"
+    assert rel_fn is not None, "isSafeRepoRelativePath not found"
+    assert href_fn is not None, "buildSafeEditorHref not found"
+
+    script = (
+        templates_decl.group(0)
+        + "\n"
+        + rel_fn.group(0)
+        + "\n"
+        + href_fn.group(0)
+        + """
+const assert = require("assert");
+assert.strictEqual(
+  buildSafeEditorHref("/repo", "src/a.py", 10, "windsurf://file/{path}:{line}"),
+  "windsurf://file//repo/src/a.py:10"
+);
+assert.strictEqual(
+  buildSafeEditorHref("/repo", "src/a.py", 5, "zed://file/{path}:{line}"),
+  "zed://file//repo/src/a.py:5"
+);
+assert.strictEqual(
+  buildSafeEditorHref("/repo", "src/a.py", 8, "pycharm://open?file={path}&line={line}"),
+  "pycharm://open?file=/repo/src/a.py&line=8"
+);
+assert.strictEqual(
+  buildSafeEditorHref("/repo", "src/a.py", 3, "vscode://file/{path}?line={line}"),
+  "vscode://file//repo/src/a.py?line=3"
+);
+assert.strictEqual(
+  buildSafeEditorHref("/repo", "src/a.py", 1, "javascript:alert(1)"),
+  ""
+);
+assert.strictEqual(
+  buildSafeEditorHref("/repo", "src/a.py", 1, "data:text/html,{path}"),
+  ""
+);
+assert.strictEqual(
+  buildSafeEditorHref("/repo", "src/a.py", 1, "file://{path}:{line}"),
+  ""
+);
+assert.strictEqual(
+  buildSafeEditorHref("/repo", "src/a.py", 1, "https://evil.example/{path}"),
+  ""
+);
+assert.strictEqual(
+  buildSafeEditorHref("/repo", "src/a.py", 1, "vscode://file/no-placeholder"),
+  ""
+);
+assert.strictEqual(
+  buildSafeEditorHref("/repo", "../escape.py", 1, "vscode://file/{path}:{line}"),
+  ""
+);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave19b_js_hash_state_roundtrip_node() -> None:
+    """Execute `serializeAtlasHashState` and `parseAtlasHashState` round-trip via Node.js."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    ser_fn = re.search(
+        r"function serializeAtlasHashState\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    parse_fn = re.search(
+        r"function parseAtlasHashState\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert ser_fn is not None, "serializeAtlasHashState not found in atlas.js"
+    assert parse_fn is not None, "parseAtlasHashState not found in atlas.js"
+
+    script = (
+        ser_fn.group(0)
+        + "\n"
+        + parse_fn.group(0)
+        + """
+const assert = require("assert");
+const inputState = {
+  activeTab: "panel-dsm",
+  lens: "quality",
+  zoomLevel: 2,
+  scope: { context: "atlas_synthesis", module: "mod.payload", cls: "ClsBuilder" },
+  activeBranch: "feature/wave-19",
+  selected: { id: "sym.build" },
+  graphSizeMetric: "complexity_max",
+  attentionFilter: "hotspots",
+  includeGenerated: true,
+  showStubs: false,
+};
+const hash = serializeAtlasHashState(inputState, { short_sha: "abc1234", sha: "abc1234deadbeef" });
+assert.ok(hash.startsWith("#v=1&"), "Hash must start with #v=1&, got: " + hash);
+assert.ok(hash.includes("tab=panel-dsm"));
+assert.ok(hash.includes("lens=quality"));
+assert.ok(hash.includes("z=2"));
+assert.ok(hash.includes("ctx=atlas_synthesis"));
+assert.ok(hash.includes("mod=mod.payload"));
+assert.ok(hash.includes("cls=ClsBuilder"));
+assert.ok(hash.includes("branch=feature%2Fwave-19"));
+assert.ok(hash.includes("sha=abc1234"));
+assert.ok(hash.includes("sel=sym.build"));
+assert.ok(hash.includes("size=complexity_max"));
+assert.ok(hash.includes("attn=hotspots"));
+assert.ok(hash.includes("gen=1"));
+assert.ok(hash.includes("stubs=0"));
+
+const parsed = parseAtlasHashState(hash);
+assert.strictEqual(parsed.v, "1");
+assert.strictEqual(parsed.tab, "panel-dsm");
+assert.strictEqual(parsed.lens, "quality");
+assert.strictEqual(parsed.z, 2);
+assert.strictEqual(parsed.ctx, "atlas_synthesis");
+assert.strictEqual(parsed.mod, "mod.payload");
+assert.strictEqual(parsed.cls, "ClsBuilder");
+assert.strictEqual(parsed.branch, "feature/wave-19");
+assert.strictEqual(parsed.sha, "abc1234");
+assert.strictEqual(parsed.sel, "sym.build");
+assert.strictEqual(parsed.size, "complexity_max");
+assert.strictEqual(parsed.attn, "hotspots");
+assert.strictEqual(parsed.gen, true);
+assert.strictEqual(parsed.stubs, false);
+
+const bad = parseAtlasHashState("#invalid-junk=%%%");
+assert.strictEqual(typeof bad, "object");
+assert.strictEqual(parseAtlasHashState(""), null);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave19b_css_selectors() -> None:
+    """Verify Wave 19b CSS selectors for source preview, notice banner, saved views, help, and tables."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".source-preview-lines",
+        ".source-preview-line",
+        ".source-preview-lineno",
+        ".source-preview-code",
+        ".url-restore-notice",
+        ".saved-views-popover",
+        ".help-dialog",
+        ".shortcuts-table",
+        ".a11y-table-fallback",
+        ".editor-uri-config",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 19b CSS selector: {sel}"
