@@ -4345,11 +4345,21 @@
 
   function positionExportsPopover(btn, pop) {
     const r = btn.getBoundingClientRect();
-    const top = Math.round(r.bottom + 4);
-    const right = Math.max(8, Math.round(window.innerWidth - r.right));
+    const popWidth = Math.max(260, pop.offsetWidth || 260);
+    const popHeight = Math.max(160, pop.offsetHeight || 180);
+    const pad = 8;
+    let left = Math.round(r.left);
+    if (left + popWidth > window.innerWidth - pad) {
+      left = Math.round(r.right - popWidth);
+    }
+    left = clamp(left, pad, Math.max(pad, window.innerWidth - popWidth - pad));
+    let top = Math.round(r.bottom + 4);
+    if (top + popHeight > window.innerHeight - pad && r.top > popHeight + pad) {
+      top = Math.round(r.top - popHeight - 4);
+    }
+    pop.style.left = `${left}px`;
     pop.style.top = `${top}px`;
-    pop.style.right = `${right}px`;
-    pop.style.left = "auto";
+    pop.style.right = "auto";
   }
 
   function initExportsMenu() {
@@ -4399,6 +4409,7 @@
       } else {
         pop.classList.add("is-open");
       }
+      positionExportsPopover(btn, pop);
       btn.setAttribute("aria-expanded", "true");
     });
 

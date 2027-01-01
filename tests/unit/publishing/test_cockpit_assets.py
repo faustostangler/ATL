@@ -667,3 +667,68 @@ def test_wave16b_css_resizer_legend_inspector_and_glossary_styles() -> None:
     inspector_block = inspector_match.group(0)
     assert "min-width: 280px;" in inspector_block
     assert "max-width: 56vw;" in inspector_block
+
+
+def test_exports_popover_clamps_left_inside_viewport() -> None:
+    """Verify `positionExportsPopover` never clips left of viewport padding."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    clamp_fn = re.search(
+        r"function clamp\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    pos_fn = re.search(
+        r"function positionExportsPopover\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert clamp_fn is not None, "clamp not found in atlas.js"
+    assert pos_fn is not None, "positionExportsPopover not found in atlas.js"
+
+    script = (
+        clamp_fn.group(0)
+        + "\n"
+        + pos_fn.group(0)
+        + """
+const assert = require("assert");
+global.window = { innerWidth: 1024, innerHeight: 768 };
+
+function runCase(rect, popWidth, popHeight) {
+  const pop = { offsetWidth: popWidth, offsetHeight: popHeight, style: {} };
+  const btn = { getBoundingClientRect: () => rect };
+  positionExportsPopover(btn, pop);
+  return {
+    left: parseInt(pop.style.left, 10),
+    top: parseInt(pop.style.top, 10),
+    right: pop.style.right,
+  };
+}
+
+// Button near left edge (would previously produce left = -184px).
+const nearLeft = runCase({ left: 4, right: 76, top: 8, bottom: 34 }, 260, 180);
+assert.strictEqual(nearLeft.left, 8);
+assert.strictEqual(nearLeft.top, 38);
+assert.strictEqual(nearLeft.right, "auto");
+
+// Button near right edge clamps right side inside 8px viewport padding.
+const nearRight = runCase({ left: 950, right: 1020, top: 8, bottom: 34 }, 260, 180);
+assert.strictEqual(nearRight.left, 1024 - 260 - 8);
+assert.strictEqual(nearRight.right, "auto");
+
+// Button near bottom edge flips popover above button.
+const nearBottom = runCase({ left: 400, right: 480, top: 720, bottom: 750 }, 260, 180);
+assert.strictEqual(nearBottom.left, 400);
+assert.strictEqual(nearBottom.top, 720 - 180 - 4);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
