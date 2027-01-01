@@ -152,3 +152,20 @@ _Avoid_: External wiki link, raw `innerHTML` markdown
 The Cockpit invariant keeping viewport memory (`zoomByView`), Blast Radius bound to `(entityId, zoomLevel)`, Inspector collapse canvas resizing (`cyInstance.resize()` + `fit()`), and cross-tab selection preservation (or contextual absence notices) synchronized on every navigation, zoom, or scope change.
 _Avoid_: Global sticky highlight, stale tab state
 
+**Self-View**:
+The explicit Cockpit mode activated when the target repository matches ATL itself (`repo_name` or `root_pkg`), pairing a `Self-view` badge and tooltip in the identity strip with the disambiguated root node label `atl (root pkg)` so the tool (`Code Atlas`) never collides with its target package.
+_Avoid_: Recursive mode, tool-as-language label
+
+**Staged Synthesis Progress**:
+The deterministic sequence of named synthesis stages (`discover`, `git_history`, `extract_ast`, `build_edges`, `synthesize`, `done`) reported with `(current, total, elapsed_ms)` counters, percentage, and cooperative `threading.Event` cancellation through `WorkspaceProjectService.get_project_status(slug)` and `POST /api/projects/<slug>/cancel`.
+_Avoid_: Stuck `0%` spinner, indeterminate loading screen
+
+**Universal Legend**:
+The single reusable Cockpit legend strip rendered across Blueprint Graph, Treemap, DSM Matrix, Hotspots, Quality, Diff, and ADR/SPEC lenses to declare categorical swatches, continuous scale min/max/unit, dashed/stub/diagonal encodings, and the explicit question answered by the active lens.
+_Avoid_: Hardcoded per-view key, unlabeled color ramp
+
+**Populated vs Stub Denominator**:
+The explicit file-count denominator convention (`populated / total files`) disclosing how many files contain parsed symbols or executable content versus empty or stub placeholders, surfaced wherever coverage or context completeness counts appear.
+_Avoid_: Unqualified file count, hidden stub exclusion
+
+
