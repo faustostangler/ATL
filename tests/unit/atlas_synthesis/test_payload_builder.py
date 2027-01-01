@@ -692,3 +692,52 @@ def test_asset_summary_loc_partition_property(mod_specs: list[tuple[int, bool]])
         asset_summary["authored_modules"] + asset_summary["generated_modules"]
         == entry["metrics"]["total_modules"]
     )
+
+
+def test_build_atlas_payload_detects_languages_from_latest_commit_modules() -> None:
+    """Verify top-level languages list orders detected languages by file count descending."""
+    sha1 = "c" * 40
+    c1 = _commit(sha1)
+    modules = (
+        ModuleSnapshot(module="atl.a", path="src/atl/a.py", context="core", loc=10),
+        ModuleSnapshot(module="atl.b", path="src/atl/b.py", context="core", loc=10),
+        ModuleSnapshot(module="atl.c", path="src/atl/c.js", context="web", loc=10),
+        ModuleSnapshot(module="atl.d", path="src/atl/d.tsx", context="web", loc=10),
+        ModuleSnapshot(module="atl.e", path="src/atl/e.jsx", context="web", loc=10),
+        ModuleSnapshot(module="atl.f", path="src/atl/f.go", context="svc", loc=10),
+        ModuleSnapshot(module="atl.g", path="src/atl/g.rs", context="native", loc=10),
+        ModuleSnapshot(module="atl.h", path="src/atl/h.unknown", context="misc", loc=10),
+    )
+    snap1 = RepoSnapshot(rev=sha1, commit_sha=sha1, modules=modules)
+
+    payload = build_atlas_payload(
+        commits=(c1,),
+        snapshots=(snap1,),
+        deltas_list=((),),
+        repo_name="ATL",
+        root_pkg="atl",
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    assert payload["languages"] == ["JavaScript", "Python", "Go", "Rust", "TypeScript"]
+    assert "ATL" not in payload["languages"]
+
+
+def test_build_atlas_payload_detects_single_python_language() -> None:
+    """Verify Python-only repo emits ['Python'] and never invents 'ATL'."""
+    sha1 = "d" * 40
+    c1 = _commit(sha1)
+    modules = (ModuleSnapshot(module="atl.core", path="src/atl/core.py", context="core", loc=5),)
+    snap1 = RepoSnapshot(rev=sha1, commit_sha=sha1, modules=modules)
+
+    payload = build_atlas_payload(
+        commits=(c1,),
+        snapshots=(snap1,),
+        deltas_list=((),),
+        repo_name="ATL",
+        root_pkg="atl",
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    assert payload["languages"] == ["Python"]
+    assert "total_languages" not in payload["commits"][0]["metrics"]
