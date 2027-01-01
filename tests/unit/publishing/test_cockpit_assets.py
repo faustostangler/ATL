@@ -2901,10 +2901,22 @@ const commit = {
   modules: [{ id: "m.a" }, { id: "m.b" }, { id: "m.c" }],
   edges: {
     context_deps: [
-      { source: "api", target: "app", weight: 2, evidences: [{ source_path: "api.py", lineno: 10 }], is_cycle: false },
-      { source: "app", target: "dom", weight: 3, evidences: [{ source_path: "app.py", lineno: 20 }], is_cycle: false },
-      { source: "api", target: "dom", weight: 1, evidences: [{ source_path: "api.py", lineno: 5 }], is_cycle: false },
-      { source: "dom", target: "api", weight: 1, evidences: [{ source_path: "dom.py", lineno: 1 }], is_cycle: true },
+      {
+        source: "api", target: "app", weight: 2,
+        evidences: [{ source_path: "api.py", lineno: 10 }], is_cycle: false,
+      },
+      {
+        source: "app", target: "dom", weight: 3,
+        evidences: [{ source_path: "app.py", lineno: 20 }], is_cycle: false,
+      },
+      {
+        source: "api", target: "dom", weight: 1,
+        evidences: [{ source_path: "api.py", lineno: 5 }], is_cycle: false,
+      },
+      {
+        source: "dom", target: "api", weight: 1,
+        evidences: [{ source_path: "dom.py", lineno: 1 }], is_cycle: true,
+      },
     ],
     module_deps: [
       { source: "m.a", target: "m.b", weight: 1, evidences: [{ source_path: "a.py", lineno: 2 }] },
@@ -3082,7 +3094,8 @@ assert.strictEqual(cutRes.violationsAfter.length, 0);
 assert.strictEqual(cutRes.violationsResolved.length, 1);
 assert.strictEqual(
   cutRes.disclaimer,
-  "Structural impact calculated strictly over collected static relations. Does not prove runtime correctness."
+  "Structural impact calculated strictly over collected static relations."
+    + " Does not prove runtime correctness."
 );
 
 // Remove node app identifies direct dependent (ui, dom) and newly orphaned node (util).
@@ -3205,7 +3218,9 @@ assert.strictEqual(drift.hasDrift, true);
 assert.strictEqual(drift.commitChanged, true);
 assert.ok(drift.missingEntities.includes("m.old"));
 assert.ok(drift.removedEdges.some((e) => e.includes("m.keep") && e.includes("m.old")));
-assert.ok(drift.changedMetrics.some((m) => m.id === "m.keep" && m.metric === "loc" && m.before === 50 && m.after === 80));
+assert.ok(drift.changedMetrics.some(
+  (m) => m.id === "m.keep" && m.metric === "loc" && m.before === 50 && m.after === 80
+));
 """
     )
     result = subprocess.run(

@@ -651,30 +651,119 @@
             <!-- Sub-mode 3: A6 Deterministic Path Finder (Checkpoint 20b) -->
             <div id="inv-pane-paths" class="inv-pane" role="region" aria-label="Deterministic path finder" hidden>
               <div class="card inv-card">
-                <div class="empty-state">
-                  <p class="empty-title">Path Finder</p>
-                  <p class="empty-copy">Deterministic BFS shortest path and bounded DFS simple paths will render here.</p>
+                <div class="card-header inv-card-header">
+                  <h2 class="card-title">Deterministic Path Finder</h2>
+                  <span class="pill pill-slate">BFS shortest · Bounded DFS simple paths</span>
                 </div>
+                <div class="path-controls">
+                  <label for="path-source-select" class="inline-label">Source</label>
+                  <select id="path-source-select" class="select-input path-select" aria-label="Path source node"></select>
+                  <button type="button" class="btn btn-sm btn-icon" id="btn-path-swap" aria-label="Swap source and target" title="Swap source and target">⇄</button>
+                  <label for="path-target-select" class="inline-label">Target</label>
+                  <select id="path-target-select" class="select-input path-select" aria-label="Path target node"></select>
+                  <label for="path-scope-select" class="inline-label">Scope</label>
+                  <select id="path-scope-select" class="select-input" aria-label="Path scope">
+                    <option value="contexts">Contexts</option>
+                    <option value="modules">Modules</option>
+                    <option value="calls">Calls</option>
+                  </select>
+                  <label for="path-mode-select" class="inline-label">Mode</label>
+                  <select id="path-mode-select" class="select-input" aria-label="Path search mode">
+                    <option value="shortest">Shortest</option>
+                    <option value="all_simple">All simple</option>
+                  </select>
+                  <label for="path-direction-select" class="inline-label">Direction</label>
+                  <select id="path-direction-select" class="select-input" aria-label="Path direction">
+                    <option value="forward">Forward</option>
+                    <option value="reverse">Reverse</option>
+                  </select>
+                  <label for="path-max-depth" class="inline-label">Max depth</label>
+                  <input type="number" id="path-max-depth" class="text-input path-depth-input" min="1" max="20" value="8" aria-label="Maximum path depth">
+                  <button type="button" class="btn btn-sm btn-active" id="btn-find-paths">Find Paths</button>
+                  <button type="button" class="btn btn-sm" id="btn-highlight-path">Highlight on Blueprint</button>
+                </div>
+                <div id="path-results-list" class="path-results-list" aria-live="polite"></div>
               </div>
             </div>
 
             <!-- Sub-mode 4: A7 What-If Removal / Cut Simulation (Checkpoint 20b) -->
             <div id="inv-pane-simulate" class="inv-pane" role="region" aria-label="What-if cut simulation" hidden>
               <div class="card inv-card">
-                <div class="empty-state">
-                  <p class="empty-title">What-If Cut Simulation</p>
-                  <p class="empty-copy">In-memory remove_node, cut_edge, and replace_edge structural simulation will render here.</p>
+                <div class="card-header inv-card-header">
+                  <h2 class="card-title">What-If Cut Simulation</h2>
+                  <span class="pill pill-slate">Pure in-memory · Zero mutation</span>
                 </div>
+                <div id="sim-disclaimer" class="sim-disclaimer" role="note">Structural impact calculated strictly over collected static relations. Does not prove runtime correctness.</div>
+                <div class="sim-controls">
+                  <label for="sim-scope-select" class="inline-label">Scope</label>
+                  <select id="sim-scope-select" class="select-input" aria-label="Simulation scope">
+                    <option value="contexts">Contexts</option>
+                    <option value="modules">Modules</option>
+                  </select>
+                  <label for="sim-op-select" class="inline-label">Operation</label>
+                  <select id="sim-op-select" class="select-input" aria-label="Simulation operation">
+                    <option value="remove_node">Remove node</option>
+                    <option value="cut_edge">Cut edge</option>
+                    <option value="replace_edge">Replace dependency</option>
+                  </select>
+                  <span id="sim-node-group" class="sim-arg-group">
+                    <label for="sim-node-select" class="inline-label">Node</label>
+                    <select id="sim-node-select" class="select-input sim-select" aria-label="Node to remove"></select>
+                  </span>
+                  <span id="sim-edge-group" class="sim-arg-group" hidden>
+                    <label for="sim-edge-source-select" class="inline-label">From</label>
+                    <select id="sim-edge-source-select" class="select-input sim-select" aria-label="Edge source"></select>
+                    <label for="sim-edge-target-select" class="inline-label">To</label>
+                    <select id="sim-edge-target-select" class="select-input sim-select" aria-label="Edge target"></select>
+                  </span>
+                  <span id="sim-replace-group" class="sim-arg-group" hidden>
+                    <label for="sim-replace-target-select" class="inline-label">Replace with</label>
+                    <select id="sim-replace-target-select" class="select-input sim-select" aria-label="Replacement dependency target"></select>
+                  </span>
+                  <button type="button" class="btn btn-sm btn-active" id="btn-run-sim">Run Simulation</button>
+                  <button type="button" class="btn btn-sm" id="btn-discard-sim">Discard &amp; Restore</button>
+                </div>
+                <div id="sim-results-grid" class="sim-results-grid" aria-live="polite"></div>
               </div>
             </div>
 
             <!-- Sub-mode 5: N13 Investigation Notebook & Evidence Pack (Checkpoint 20b) -->
             <div id="inv-pane-notebook" class="inv-pane" role="region" aria-label="Investigation notebook" hidden>
-              <div class="card inv-card">
-                <div class="empty-state">
-                  <p class="empty-title">Investigation Notebook</p>
-                  <p class="empty-copy">Saved investigations, separated author notes, evidence packs, and drift checks will render here.</p>
+              <div id="nb-drift-banner" class="nb-drift-banner" role="alert" hidden></div>
+              <div class="nb-layout">
+                <div class="card inv-card nb-section-author">
+                  <div class="card-header inv-card-header">
+                    <h2 class="card-title">Author-Declared Notes</h2>
+                    <span class="pill pill-amber">Human hypothesis · Separate from facts</span>
+                  </div>
+                  <div class="nb-form">
+                    <label for="nb-title" class="inline-label">Title</label>
+                    <input type="text" id="nb-title" class="text-input" placeholder="e.g., Core to Billing cycle investigation">
+                    <label for="nb-question" class="inline-label">Research question</label>
+                    <input type="text" id="nb-question" class="text-input" placeholder="e.g., Which imports keep core coupled to billing?">
+                    <label for="nb-notes" class="inline-label">Author notes</label>
+                    <textarea id="nb-notes" class="text-input nb-notes-textarea" rows="4" placeholder="Record hypotheses, trade-offs, and review notes separately from collected repository facts."></textarea>
+                  </div>
+                  <div class="nb-actions">
+                    <button type="button" class="btn btn-sm btn-active" id="btn-save-investigation">Save Investigation</button>
+                    <button type="button" class="btn btn-sm" id="btn-export-nb-md">Export Markdown</button>
+                    <button type="button" class="btn btn-sm" id="btn-export-nb-json">Export JSON</button>
+                  </div>
                 </div>
+                <div class="card inv-card nb-section-facts">
+                  <div class="card-header inv-card-header">
+                    <h2 class="card-title">Collected Facts &amp; Pinned Evidences</h2>
+                    <span class="pill pill-blue" id="nb-pins-count">0 pins</span>
+                  </div>
+                  <div id="nb-pins-list" class="nb-pins-list" aria-label="Pinned evidences"></div>
+                </div>
+              </div>
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h2 class="card-title">Saved Investigations</h2>
+                  <span class="pill pill-slate">Stored in browser localStorage</span>
+                </div>
+                <div id="nb-saved-list" class="nb-saved-list" aria-label="Saved investigations"></div>
               </div>
             </div>
           </div>
