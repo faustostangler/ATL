@@ -1826,9 +1826,21 @@
         : "Delivery guarantees are reported as \"undeclared\" unless explicitly declared in repository code or configuration. Producer-only or handler-only events may connect to external repositories.",
       summary: {
         total_events: Number(rawSum.total_events ?? events.length),
-        paired_count: Number(rawSum.paired_count ?? events.filter((e) => e && e.orphan_state === "paired").length),
-        producer_only_count: Number(rawSum.producer_only_count ?? events.filter((e) => e && e.orphan_state === "producer_only").length),
-        handler_only_count: Number(rawSum.handler_only_count ?? events.filter((e) => e && e.orphan_state === "handler_only").length),
+        paired_count: Number(
+          rawSum.matched_count
+          ?? rawSum.paired_count
+          ?? events.filter((e) => e && (e.orphan_state === "matched" || e.orphan_state === "paired")).length
+        ),
+        producer_only_count: Number(
+          rawSum.orphan_published_count
+          ?? rawSum.producer_only_count
+          ?? events.filter((e) => e && (e.orphan_state === "orphan_published" || e.orphan_state === "producer_only")).length
+        ),
+        handler_only_count: Number(
+          rawSum.orphan_handled_count
+          ?? rawSum.handler_only_count
+          ?? events.filter((e) => e && (e.orphan_state === "orphan_handled" || e.orphan_state === "handler_only")).length
+        ),
         undeclared_delivery_count: Number(
           rawSum.undeclared_delivery_count
           ?? events.filter((e) => !e || !e.delivery_guarantee || e.delivery_guarantee === "undeclared").length
@@ -1967,13 +1979,13 @@
         if (!m || String(m.context || "").trim() !== ctxId) continue;
         const es = m.error_summary && typeof m.error_summary === "object" ? m.error_summary : {};
         raiseCount += Number(es.raise_count || 0) + Number(es.docstring_raise_count || 0);
-        catchCount += Number(es.catch_count || 0);
+        catchCount += Number(es.catches_count ?? es.catch_count ?? 0);
         broadCatchCount += Number(es.broad_catch_count || 0);
       }
     } else if (kind === "module") {
       const es = obj.error_summary && typeof obj.error_summary === "object" ? obj.error_summary : {};
-      raiseCount = Number(es.raise_count || 0) + Number(es.docstring_raise_count || 0);
-      catchCount = Number(es.catch_count || 0);
+      raiseCount = Number(es.raises_count ?? es.raise_count ?? 0) + Number(es.docstring_raise_count || 0);
+      catchCount = Number(es.catches_count ?? es.catch_count ?? 0);
       broadCatchCount = Number(es.broad_catch_count || 0);
     } else if (commit && commit.errors_map && commit.errors_map.by_function) {
       const byFn = commit.errors_map.by_function;
@@ -2070,9 +2082,22 @@
       ? commit.errors_map
       : null;
     const byFunction = em && em.by_function && typeof em.by_function === "object" ? em.by_function : {};
-    const exceptionHierarchy = em && em.exception_hierarchy && typeof em.exception_hierarchy === "object"
-      ? em.exception_hierarchy
-      : {};
+    const rawHier = em && em.exception_hierarchy ? em.exception_hierarchy : {};
+    let exceptionHierarchy = {};
+    if (Array.isArray(rawHier)) {
+      for (const item of rawHier) {
+        if (!item || typeof item !== "object") continue;
+        const bases = Array.isArray(item.bases) && item.bases.length ? item.bases : ["Exception"];
+        const label = item.path && item.lineno ? `${item.name} (${item.path}:${item.lineno})` : String(item.name || "");
+        for (const base of bases) {
+          const baseKey = String(base || "Exception");
+          if (!exceptionHierarchy[baseKey]) exceptionHierarchy[baseKey] = [];
+          if (label && !exceptionHierarchy[baseKey].includes(label)) exceptionHierarchy[baseKey].push(label);
+        }
+      }
+    } else if (rawHier && typeof rawHier === "object") {
+      exceptionHierarchy = rawHier;
+    }
     const broadCatches = em && Array.isArray(em.broad_catches) ? em.broad_catches : [];
     const unresolvedExternal = em && Array.isArray(em.unresolved_external) ? em.unresolved_external : [];
     const rawSum = em && em.summary && typeof em.summary === "object" ? em.summary : {};
@@ -2087,10 +2112,14 @@
         ? String(em.caveat)
         : "Static analysis observes only explicit raises, structured docstrings, and resolvable internal calls. External libraries and dynamic dispatch may raise additional undeclared exceptions.",
       summary: {
-        functions_with_raises: Number(rawSum.functions_with_raises ?? 0),
-        functions_with_catches: Number(rawSum.functions_with_catches ?? 0),
+        functions_with_raises: Number(rawSum.total_raises ?? rawSum.functions_with_raises ?? 0),
+        functions_with_catches: Number(rawSum.total_catches ?? rawSum.functions_with_catches ?? 0),
         broad_catch_count: Number(rawSum.broad_catch_count ?? broadCatches.length),
-        exception_classes: Number(rawSum.exception_classes ?? Object.keys(exceptionHierarchy).length),
+        exception_classes: Number(
+          rawSum.exception_class_count
+          ?? rawSum.exception_classes
+          ?? (Array.isArray(rawHier) ? rawHier.length : Object.keys(exceptionHierarchy).length)
+        ),
         unresolved_external_count: Number(rawSum.unresolved_external_count ?? unresolvedExternal.length),
       },
     };
@@ -13967,11 +13996,17 @@
     const q = String(state.eventsSearchQuery || "").trim().toLowerCase();
     const filtered = info.events.filter((ev) => {
       if (!ev || typeof ev !== "object") return false;
-      if (filterKey !== "all" && ev.orphan_state !== filterKey) return false;
+      const os = String(ev.orphan_state || "");
+      const normOrphan = (os === "matched" || os === "paired")
+        ? "paired"
+        : ((os === "orphan_published" || os === "producer_only")
+          ? "producer_only"
+          : ((os === "orphan_handled" || os === "handler_only") ? "handler_only" : os));
+      if (filterKey !== "all" && normOrphan !== filterKey) return false;
       if (q) {
-        const prodText = (ev.producers || []).map((p) => `${p.module || ""} ${p.function || ""} ${p.file || ""}`).join(" ");
-        const handText = (ev.handlers || []).map((h) => `${h.module || ""} ${h.function || ""} ${h.file || ""}`).join(" ");
-        const hay = [ev.channel || "", ev.dto_name || "", ev.orphan_state || "", ev.delivery_guarantee || "", prodText, handText].join(" ").toLowerCase();
+        const prodText = (ev.producers || []).map((p) => `${p.module || ""} ${p.function || ""} ${p.path || p.file || ""}`).join(" ");
+        const handText = (ev.handlers || []).map((h) => `${h.module || ""} ${h.function || ""} ${h.path || h.file || ""}`).join(" ");
+        const hay = [ev.name || ev.channel || "", ev.channel_kind || "", ev.dto_name || "", ev.orphan_state || "", ev.delivery_guarantee || "", prodText, handText].join(" ").toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -13990,21 +14025,26 @@
       ));
     } else {
       for (const ev of filtered) {
-        const orphan = String(ev.orphan_state || "paired");
-        const isPaired = orphan === "paired";
+        const orphan = String(ev.orphan_state || "matched");
+        const isPaired = orphan === "paired" || orphan === "matched";
         const orphanLabels = {
           paired: "✓ Paired",
+          matched: "✓ Matched",
           producer_only: "⚠ Producer-only",
+          orphan_published: "⚠ Producer-only",
           handler_only: "⚠ Handler-only",
+          orphan_handled: "⚠ Handler-only",
         };
         const delivery = String(ev.delivery_guarantee || "undeclared");
         const dtoText = ev.dto_name ? ` (${ev.dto_name})` : "";
-        const caveatText = ev.orphan_caveat
-          ? String(ev.orphan_caveat)
+        const chanName = String(ev.name || ev.channel || ev.id || "");
+        const chanPrefix = ev.channel_kind ? `[${ev.channel_kind}] ` : "";
+        const caveatText = ev.external_caveat || ev.orphan_caveat
+          ? String(ev.external_caveat || ev.orphan_caveat)
           : (isPaired ? "" : "Counterpart may live in external repositories.");
 
         const centerCard = el("div", { className: "events-channel-card" },
-          el("div", { className: "mono", text: `${String(ev.channel || "")}${dtoText}` }),
+          el("div", { className: "mono", text: `${chanPrefix}${chanName}${dtoText}` }),
           el("div", { className: "pill-list" },
             el("span", {
               className: `events-orphan-badge ${isPaired ? "events-orphan-paired" : "events-orphan-single"}`,
@@ -14078,9 +14118,9 @@
       const mod = (commit.modules || []).find((m) => m.id === sel.id || m.module_name === sel.id);
       const es = mod && mod.error_summary && typeof mod.error_summary === "object" ? mod.error_summary : {};
       section.appendChild(el("div", { className: "pill-list" },
-        el("span", { className: "errors-badge-ast", text: `AST Raises: ${Number(es.raise_count || 0)}` }),
+        el("span", { className: "errors-badge-ast", text: `AST Raises: ${Number(es.raises_count ?? es.raise_count ?? 0)}` }),
         el("span", { className: "errors-badge-doc", text: `Docstring Raises: ${Number(es.docstring_raise_count || 0)}` }),
-        el("span", { className: "pill pill-teal", text: `Catches: ${Number(es.catch_count || 0)}` }),
+        el("span", { className: "pill pill-teal", text: `Catches: ${Number(es.catches_count ?? es.catch_count ?? 0)}` }),
         Number(es.broad_catch_count || 0) > 0
           ? el("span", { className: "errors-badge-broad", text: `Broad: ${Number(es.broad_catch_count || 0)}` })
           : el("span", { className: "pill pill-slate", text: "Broad: 0" })
@@ -14090,7 +14130,8 @@
       const astList = [];
       const docList = [];
       for (const [, rec] of modFns) {
-        for (const r of (rec.ast_raises || [])) astList.push(`${r.type || "raise"} (${rec.file}:${r.line})`);
+        const rPath = rec.path || rec.file || "";
+        for (const r of (rec.ast_raises || [])) astList.push(`${r.exc_type || r.type || "raise"} (${rPath}:${r.lineno ?? r.line ?? "?"})`);
         for (const d of (rec.docstring_raises || [])) docList.push(String(d));
       }
       section.appendChild(el("div", { className: "insp-error-subsection" },
@@ -14118,11 +14159,12 @@
     const docRaises = Array.isArray(rec.docstring_raises) ? rec.docstring_raises : [];
     const catches = Array.isArray(rec.catches) ? rec.catches : [];
     const calledRaises = Array.isArray(rec.called_declared_raises) ? rec.called_declared_raises : [];
+    const recPath = rec.path || rec.file || "";
 
     section.appendChild(el("div", { className: "insp-error-subsection" },
       el("div", { className: "insp-subsection-label", text: `AST Raises (${astRaises.length})` }),
       astRaises.length
-        ? el("div", { className: "pill-list" }, astRaises.map((r) => renderErrorLocationLink(rec.file, r.line, `${r.type || "bare raise"}:${r.line}`, repoRoot, modByPath)))
+        ? el("div", { className: "pill-list" }, astRaises.map((r) => renderErrorLocationLink(recPath, r.lineno ?? r.line, `${r.exc_type || r.type || "bare raise"}:${r.lineno ?? r.line ?? "?"}`, repoRoot, modByPath)))
         : el("span", { className: "empty-copy", text: "None observed in AST" })
     ));
 
@@ -14139,7 +14181,7 @@
         el("div", { className: "errors-catch-list" }, catches.map((c) => el("div", { className: "errors-catch-item" },
           el("span", {
             className: c.is_broad ? "errors-badge-broad" : "pill pill-teal",
-            text: `${(c.types || ["bare"]).join(", ")} · ${c.behavior || "other"}`,
+            text: `${((c.exc_types && c.exc_types.length ? c.exc_types : c.types) || ["bare"]).join(", ")} · ${c.behavior || "other"}`,
           }),
           c.factual_summary ? el("span", { className: "events-caveat-note", text: String(c.factual_summary) }) : null
         )))
@@ -14149,7 +14191,11 @@
     if (calledRaises.length) {
       section.appendChild(el("div", { className: "insp-error-subsection" },
         el("div", { className: "insp-subsection-label", text: `Called Declared Raises (${calledRaises.length})` }),
-        el("div", { className: "errors-catch-list" }, calledRaises.map((cr) => el("div", { className: "mono events-caveat-note", text: `${cr.callee}: ${(cr.types || []).join(", ")} (line ${cr.line})` })))
+        el("div", { className: "errors-catch-list" }, calledRaises.map((cr) => {
+          const typesStr = cr.exc_type ? String(cr.exc_type) : (cr.types || []).join(", ");
+          const lineSuffix = (cr.lineno ?? cr.line) ? ` (line ${cr.lineno ?? cr.line})` : "";
+          return el("div", { className: "mono events-caveat-note", text: `${cr.callee}: ${typesStr}${lineSuffix}` });
+        }))
       ));
     }
 
@@ -14183,13 +14229,16 @@
     if (markers.length) {
       section.appendChild(el("div", { className: "insp-conc-subsection" },
         el("div", { className: "insp-subsection-label", text: `Markers (${markers.length})` }),
-        el("div", { className: "persistence-loc-list" }, markers.map((mk) => renderErrorLocationLink(
-          mod.repo_path || mod.path || "",
-          mk.line,
-          `[${mk.kind}] ${mk.symbol} (:${mk.line})`,
-          repoRoot,
-          modByPath
-        )))
+        el("div", { className: "persistence-loc-list" }, markers.map((mk) => {
+          const mkLine = mk.lineno ?? mk.line ?? 0;
+          return renderErrorLocationLink(
+            mod.repo_path || mod.path || "",
+            mkLine,
+            `[${mk.kind}] ${mk.symbol || mk.api || ""} (:${mkLine})`,
+            repoRoot,
+            modByPath
+          );
+        }))
       ));
     }
 
@@ -14228,8 +14277,8 @@
     if (pillsEl) {
       clear(pillsEl);
       const s = info.summary;
-      pillsEl.appendChild(el("span", { className: "pill pill-indigo", text: `Functions w/ Raises: ${s.functions_with_raises}` }));
-      pillsEl.appendChild(el("span", { className: "pill pill-teal", text: `Functions w/ Catches: ${s.functions_with_catches}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-indigo", text: `Total Raises: ${s.functions_with_raises}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-teal", text: `Total Catches: ${s.functions_with_catches}` }));
       pillsEl.appendChild(el("span", { className: s.broad_catch_count > 0 ? "pill pill-rose" : "pill pill-slate", text: `Broad Catches: ${s.broad_catch_count}` }));
       pillsEl.appendChild(el("span", { className: "pill pill-purple", text: `Exception Classes: ${s.exception_classes}` }));
       pillsEl.appendChild(el("span", { className: s.unresolved_external_count > 0 ? "pill pill-amber" : "pill pill-slate", text: `Unresolved External: ${s.unresolved_external_count}` }));
@@ -14244,9 +14293,9 @@
       const docR = Array.isArray(rec.docstring_raises) ? rec.docstring_raises : [];
       const cats = Array.isArray(rec.catches) ? rec.catches : [];
       if (filterKey === "broad_catches" && !cats.some((c) => c && c.is_broad)) return false;
-      if (filterKey === "conversions" && !cats.some((c) => c && (c.behavior === "wrap" || c.behavior === "translate"))) return false;
+      if (filterKey === "conversions" && !cats.some((c) => c && (c.behavior === "wrap" || c.behavior === "translate" || c.behavior === "convert"))) return false;
       if (filterKey === "docstring_vs_ast") {
-        const astSet = new Set(astR.map((r) => String(r.type || "")).filter(Boolean));
+        const astSet = new Set(astR.map((r) => String(r.exc_type || r.type || "")).filter(Boolean));
         const docSet = new Set(docR.map((d) => String(d || "")).filter(Boolean));
         const same = astSet.size === docSet.size && [...astSet].every((x) => docSet.has(x));
         if (same) return false;
@@ -14255,10 +14304,10 @@
         const hay = [
           qual,
           rec.module || "",
-          rec.file || "",
-          astR.map((r) => r.type || "").join(" "),
+          rec.path || rec.file || "",
+          astR.map((r) => r.exc_type || r.type || "").join(" "),
           docR.join(" "),
-          cats.map((c) => `${(c.types || []).join(" ")} ${c.behavior || ""} ${c.factual_summary || ""}`).join(" "),
+          cats.map((c) => `${((c.exc_types && c.exc_types.length ? c.exc_types : c.types) || []).join(" ")} ${c.behavior || ""} ${c.factual_summary || ""}`).join(" "),
         ].join(" ").toLowerCase();
         if (!hay.includes(q)) return false;
       }
@@ -14278,6 +14327,8 @@
         const docR = Array.isArray(rec.docstring_raises) ? rec.docstring_raises : [];
         const cats = Array.isArray(rec.catches) ? rec.catches : [];
         const called = Array.isArray(rec.called_declared_raises) ? rec.called_declared_raises : [];
+        const recPath = rec.path || rec.file || "";
+        const recLine = rec.lineno ?? rec.line ?? 0;
 
         const catchCell = el("td", {});
         if (!cats.length) {
@@ -14285,10 +14336,12 @@
         } else {
           const list = el("div", { className: "errors-catch-list" });
           for (const c of cats) {
+            const cTypes = (c.exc_types && c.exc_types.length ? c.exc_types : c.types) || ["bare"];
+            const cLine = c.lineno ?? c.line ?? "?";
             list.appendChild(el("div", { className: "errors-catch-item" },
               el("span", {
                 className: c.is_broad ? "errors-badge-broad" : "pill pill-teal",
-                text: `${(c.types || ["bare"]).join(", ")} · ${c.behavior || "other"} (:${c.line || "?"})`,
+                text: `${cTypes.join(", ")} · ${c.behavior || "other"} (:${cLine})`,
               }),
               c.factual_summary ? el("span", { className: "events-caveat-note", text: String(c.factual_summary) }) : null
             ));
@@ -14297,11 +14350,11 @@
         }
 
         fnTbody.appendChild(el("tr", {},
-          el("td", {}, renderErrorLocationLink(rec.file, rec.line, `${qual} (${rec.file}:${rec.line})`, repoRoot, modByPath)),
-          el("td", {}, astR.length ? el("div", { className: "pill-list" }, astR.map((r) => el("span", { className: "errors-badge-ast", text: `${r.type || "bare"}:${r.line}` }))) : el("span", { className: "empty-copy", text: "—" })),
+          el("td", {}, renderErrorLocationLink(recPath, recLine, `${qual} (${recPath || rec.module || "?"}:${recLine})`, repoRoot, modByPath)),
+          el("td", {}, astR.length ? el("div", { className: "pill-list" }, astR.map((r) => el("span", { className: "errors-badge-ast", text: `${r.exc_type || r.type || "bare"}:${r.lineno ?? r.line ?? "?"}` }))) : el("span", { className: "empty-copy", text: "—" })),
           el("td", {}, docR.length ? el("div", { className: "pill-list" }, docR.map((d) => el("span", { className: "errors-badge-doc", text: String(d) }))) : el("span", { className: "empty-copy", text: "—" })),
           catchCell,
-          el("td", { className: "mono", text: called.length ? called.map((cr) => `${cr.callee}: ${(cr.types || []).join("/")}`).join("; ") : "—" })
+          el("td", { className: "mono", text: called.length ? called.map((cr) => `${cr.callee}: ${cr.exc_type || (cr.types || []).join("/")}`).join("; ") : "—" })
         ));
       }
     }
@@ -14313,10 +14366,14 @@
     } else {
       for (const bc of info.broadCatches) {
         if (!bc || typeof bc !== "object") continue;
+        const bcPath = bc.path || bc.file || "";
+        const bcLine = bc.lineno ?? bc.line ?? 0;
+        const bcTypes = (bc.exc_types && bc.exc_types.length ? bc.exc_types : bc.types) || ["bare"];
+        const bcFn = bc.fn_id || [bc.module || "", bc.function || ""].filter(Boolean).join(".") || "—";
         broadTbody.appendChild(el("tr", {},
-          el("td", {}, renderErrorLocationLink(bc.file, bc.line, `${bc.file}:${bc.line}`, repoRoot, modByPath)),
-          el("td", { className: "mono", text: [bc.module || "", bc.function || ""].filter(Boolean).join(".") || "—" }),
-          el("td", {}, el("span", { className: "errors-badge-broad", text: (bc.types || ["bare"]).join(", ") })),
+          el("td", {}, renderErrorLocationLink(bcPath, bcLine, `${bcPath}:${bcLine}`, repoRoot, modByPath)),
+          el("td", { className: "mono", text: String(bcFn) }),
+          el("td", {}, el("span", { className: "errors-badge-broad", text: bcTypes.join(", ") })),
           el("td", { className: "mono", text: String(bc.behavior || "other") })
         ));
       }
@@ -14385,7 +14442,7 @@
     for (const [modName, rec] of Object.entries(info.byModule)) {
       if (!rec || typeof rec !== "object") continue;
       const mod = modByName.get(modName);
-      const filePath = mod ? (mod.repo_path || mod.path || "") : "";
+      const filePath = rec.path || (mod ? (mod.repo_path || mod.path || "") : "");
       for (const mk of (rec.markers || [])) {
         if (!mk || typeof mk !== "object") continue;
         const k = String(mk.kind || "");
@@ -14394,10 +14451,10 @@
         if (k === "process" && !kinds.process) continue;
         if (k === "lock" && !kinds.lock) continue;
         if (q) {
-          const hay = `${modName} ${k} ${mk.symbol || ""} ${filePath}`.toLowerCase();
+          const hay = `${modName} ${k} ${mk.symbol || mk.api || ""} ${filePath}`.toLowerCase();
           if (!hay.includes(q)) continue;
         }
-        markerRows.push({ modName, filePath, kind: k, symbol: mk.symbol || "", line: mk.line || 0 });
+        markerRows.push({ modName, filePath, kind: k, symbol: mk.symbol || mk.api || "", line: mk.lineno ?? mk.line ?? 0 });
       }
     }
 
@@ -14444,13 +14501,15 @@
       })));
     } else {
       for (const { modName, st } of sharedRows) {
-        const readersText = (st.readers || []).map((r) => `${r.function || "?"}:${r.line || "?"}`).join(", ");
-        const writersText = (st.writers || []).map((w) => `${w.function || "?"}:${w.line || "?"}`).join(", ");
+        const readersText = (st.readers || []).map((r) => `${r.fn || r.function || "?"}:${r.lineno ?? r.line ?? "?"}`).join(", ");
+        const writersText = (st.writers || []).map((w) => `${w.fn || w.function || "?"}:${w.lineno ?? w.line ?? "?"}`).join(", ");
         const syncText = (st.nearby_sync || []).join(", ");
+        const stPath = st.path || st.file || "";
+        const stLine = st.lineno ?? st.line ?? 0;
         sharedTbody.appendChild(el("tr", {},
           el("td", {}, el("span", { className: "concurrency-shared-badge", text: String(st.name || "") })),
           el("td", { text: String(st.scope || "module") }),
-          el("td", {}, renderErrorLocationLink(st.file, st.line, `${st.file || modName}:${st.line}`, repoRoot, modByPath)),
+          el("td", {}, renderErrorLocationLink(stPath, stLine, `${stPath || modName}:${stLine}`, repoRoot, modByPath)),
           el("td", { className: "mono", text: readersText || "—" }),
           el("td", { className: "mono", text: writersText || "—" }),
           el("td", { className: "mono", text: syncText || "none observed" })
