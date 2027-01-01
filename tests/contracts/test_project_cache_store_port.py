@@ -22,6 +22,17 @@ class InMemoryProjectCacheStore:
         self._meta: dict[str, ProjectMetadata] = {}
         self._payloads: dict[str, dict[str, Any]] = {}
         self._html: dict[str, str] = {}
+        self._workspace_roots: set[str] = set()
+
+    def load_workspace_roots(self) -> list[str]:
+        """Return sorted tracked local workspace root directories."""
+        return sorted(self._workspace_roots)
+
+    def add_workspace_root(self, root_path: str) -> list[str]:
+        """Record a tracked workspace root and return the sorted list."""
+        resolved = Path(root_path).expanduser().resolve().as_posix()
+        self._workspace_roots.add(resolved)
+        return sorted(self._workspace_roots)
 
     def list_projects(self) -> list[ProjectMetadata]:
         """Return cached project metadata sorted by slug."""
@@ -66,6 +77,8 @@ class InMemoryProjectCacheStore:
                 updated_at=old.updated_at,
                 status=old.status,
                 has_offline_html=True,
+                source_kind=old.source_kind,
+                source_url=old.source_url,
             )
         return Path(f"/memory/projects/{valid}/atlas.html")
 
@@ -140,3 +153,37 @@ def test_package_asset_loader_read_named_asset_allowlist() -> None:
     for forbidden in ("atlas_template.html", "../assets.py", "secret.py", "vendor/unknown.js"):
         with pytest.raises(AssetNotFoundError):
             loader.read_named_asset(forbidden)
+
+
+def test_project_cache_store_persists_workspace_roots_and_remote_source(
+    cache_store: ProjectCacheStorePort,
+    tmp_path: Path,
+) -> None:
+    """Store persists deduplicated workspace roots and remote source metadata."""
+    dir_a = tmp_path / "ws_a"
+    dir_b = tmp_path / "ws_b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+
+    assert cache_store.load_workspace_roots() == []
+    roots = cache_store.add_workspace_root(str(dir_b))
+    roots = cache_store.add_workspace_root(str(dir_a))
+    roots = cache_store.add_workspace_root(str(dir_a))
+    assert roots == sorted([dir_a.resolve().as_posix(), dir_b.resolve().as_posix()])
+    assert cache_store.load_workspace_roots() == roots
+
+    remote_meta = ProjectMetadata(
+        slug="fly-1234abcd",
+        repo_path="/cache/clones/fly-1234abcd/FLY",
+        repo_name="FLY",
+        brand_mark="FL",
+        branch_tips_fingerprint="fp-remote",
+        updated_at="2026-12-31T00:00:00+00:00",
+        source_kind="remote",
+        source_url="https://github.com/faustostangler/FLY",
+    )
+    cache_store.save_project(remote_meta, {"repo_name": "FLY", "commits": []})
+    loaded = cache_store.load_metadata("fly-1234abcd")
+    assert loaded is not None
+    assert loaded.source_kind == "remote"
+    assert loaded.source_url == "https://github.com/faustostangler/FLY"

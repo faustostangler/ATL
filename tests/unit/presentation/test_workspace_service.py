@@ -150,6 +150,28 @@ def test_workspace_project_service_clones_remote_url_into_cache(tmp_path: Path) 
 
     assert loaded["cache_hit"] is False
     assert loaded["payload"]["repo_name"] == "upstream_repo"
+    assert loaded["metadata"]["source_kind"] == "remote"
+    assert loaded["metadata"]["source_url"] == remote_url
     clones_dir = data_dir.resolve() / "clones"
     assert clones_dir.is_dir()
     assert any((p / "upstream_repo" / ".git").exists() for p in clones_dir.iterdir() if p.is_dir())
+
+
+def test_workspace_project_service_persists_multiple_workspace_roots(tmp_path: Path) -> None:
+    """Added workspace roots persist across fresh service instances."""
+    ws_one = tmp_path / "ws_one"
+    ws_two = tmp_path / "ws_two"
+    _init_sample_repo(ws_one / "alpha", "alpha")
+    _init_sample_repo(ws_two / "beta", "beta")
+    data_dir = tmp_path / "cache"
+
+    svc_first = WorkspaceProjectService(data_dir=data_dir, workspace_dir=ws_one)
+    assert [p.repo_name for p in svc_first.list_projects()] == ["alpha"]
+
+    updated = svc_first.add_workspace_root(str(ws_two))
+    assert [p.repo_name for p in updated] == ["alpha", "beta"]
+
+    svc_second = WorkspaceProjectService(data_dir=data_dir)
+    assert [p.repo_name for p in svc_second.list_projects()] == ["alpha", "beta"]
+    assert ws_one.resolve().as_posix() in svc_second.list_workspace_roots()
+    assert ws_two.resolve().as_posix() in svc_second.list_workspace_roots()

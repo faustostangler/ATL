@@ -133,3 +133,22 @@ def test_repo_dialog_supports_local_path_or_remote_git_url() -> None:
     assert "pill.title = text;" in js
     assert "Cloning & analyzing" in js
     assert "white-space: nowrap;" in css
+
+
+def test_project_repertoire_modal_and_accessibility_rules() -> None:
+    """Confirm native Project Repertoire modal, cards grid, forms, and dialog CSS rules."""
+    html = _read_asset(TEMPLATE_PATH)
+    css = _read_asset(CSS_PATH)
+    js = _read_asset(JS_PATH)
+
+    assert 'id="btn-open-projects"' in html
+    assert '<dialog id="project-picker-dialog"' in html
+    assert 'id="project-card-grid"' in html
+    assert 'id="repertoire-add-form"' in html
+    assert 'id="repertoire-workspace-form"' in html
+    assert 'id="project-card-search"' in html
+    assert 'role="dialog"' not in html
+    assert "aria-modal" not in html
+    assert "overscroll-behavior: contain;" in css
+    assert "/api/workspaces/add" in js
+    assert "renderProjectRepertoireModal" in js

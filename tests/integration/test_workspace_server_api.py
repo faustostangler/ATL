@@ -110,11 +110,34 @@ def test_workspace_server_routes_headers_and_clean_repo(
             urllib.request.urlopen(f"{base_url}{bad_path}")
         assert exc_info.value.code in (400, 404)
 
-    # Initial project listing includes discovered repo.
+    # Initial project listing includes discovered repo and tracked workspace roots.
     with urllib.request.urlopen(f"{base_url}/api/projects") as resp:
         listing = json.loads(resp.read().decode("utf-8"))
         assert resp.status == 200
         assert len(listing["projects"]) == 1
+        assert isinstance(listing["workspace_roots"], list)
+
+    # Adding a second local workspace folder discovers its repos and returns 400 on invalid path.
+    extra_ws = repo.parent.parent / f"{repo.parent.name}_extra"
+    extra_ws.mkdir(exist_ok=True)
+    _init_sample_repo(extra_ws / "second_repo", "second_repo")
+    status_ws, _, added_ws = _post_json(
+        f"{base_url}/api/workspaces/add",
+        {"dir_path": str(extra_ws)},
+    )
+    assert status_ws == 200
+    assert any(p["repo_name"] == "second_repo" for p in added_ws["projects"])
+    assert extra_ws.resolve().as_posix() in added_ws["workspace_roots"]
+
+    req_bad_ws = urllib.request.Request(
+        f"{base_url}/api/workspaces/add",
+        data=json.dumps({"dir_path": str(extra_ws / "missing")}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with pytest.raises(urllib.error.HTTPError) as exc_bad_ws:
+        urllib.request.urlopen(req_bad_ws)
+    assert exc_bad_ws.value.code == 400
 
     # Load miss, cache hit, and force rebuild.
     status_miss, hdrs_miss, miss = _post_json(
