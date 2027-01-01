@@ -28,6 +28,7 @@
           <button type="button" class="btn btn-sm" id="btn-rebuild-project" title="Force rebuild active project">Rebuild</button>
           <button type="button" class="btn btn-sm" id="btn-export-offline-html" title="Export self-contained offline atlas.html">Export HTML</button>
           <span class="pill pill-slate project-status-pill" id="project-status-pill" hidden></span>
+          <span class="pill pill-slate snapshot-age-pill" id="snapshot-age-pill" hidden></span>
         </div>
 
         <div class="branch-controls" aria-label="Branch navigation">
@@ -72,16 +73,11 @@
         </div>
 
         <div class="diff-pickers" id="diff-pickers" hidden>
-          <div class="diff-branch-presets" id="diff-branch-presets" hidden>
-            <select id="diff-branch-a" class="select-input" aria-label="Compare branch A"></select>
-            <button type="button" class="btn btn-sm btn-icon" id="btn-diff-swap" aria-label="Swap comparison commits" title="Swap A and B">⇄</button>
-            <select id="diff-branch-b" class="select-input" aria-label="Compare branch B"></select>
-          </div>
           <label for="diff-base-select" class="inline-label">Base A</label>
-          <select id="diff-base-select" class="select-input"></select>
-          <span class="diff-arrow" aria-hidden="true">→</span>
+          <select id="diff-base-select" class="select-input" aria-label="Base A commit or branch tip"></select>
+          <button type="button" class="btn btn-sm btn-icon" id="btn-diff-swap" aria-label="Swap Base A and Target B" title="Swap Base A and Target B">⇄</button>
           <label for="diff-target-select" class="inline-label">Target B</label>
-          <select id="diff-target-select" class="select-input"></select>
+          <select id="diff-target-select" class="select-input" aria-label="Target B commit or branch tip"></select>
           <span class="pill pill-amber" id="diff-summary-badge">+0 / ~0 / -0</span>
         </div>
       </div>
@@ -109,6 +105,12 @@
 
         <label for="adr-select" class="inline-label" id="adr-select-label" hidden>Ref</label>
         <select id="adr-select" class="select-input" hidden></select>
+        <button type="button" class="btn btn-sm" id="btn-open-adr-reader" hidden title="Open selected ADR/SPEC document in Inspector">Read Doc</button>
+
+        <label class="checkbox-label include-generated-wrap" id="include-generated-wrap" hidden>
+          <input type="checkbox" id="chk-include-generated">
+          <span id="include-generated-label">Include assets/generated</span>
+        </label>
 
         <button type="button" class="btn btn-sm" id="btn-toggle-inspector" aria-expanded="true" aria-controls="inspector">
           Inspector
@@ -129,6 +131,17 @@
       </div>
 
       <main class="stage" id="stage">
+        <div id="lens-notice-banner" class="lens-notice-banner" role="status" hidden></div>
+        <aside id="diff-changes-drawer" class="diff-changes-drawer" hidden aria-label="Diff changes list">
+          <div class="diff-drawer-header">
+            <div class="diff-drawer-title-wrap">
+              <strong class="diff-drawer-title">Changes (Base A → Target B)</strong>
+              <span class="pill pill-amber" id="diff-drawer-counts">+0 / ~0 / -0</span>
+            </div>
+            <button type="button" class="btn btn-sm" id="btn-toggle-diff-drawer" aria-expanded="true">Hide</button>
+          </div>
+          <div id="diff-drawer-body" class="diff-drawer-body"></div>
+        </aside>
         <!-- Tab 1: Blueprint Graph -->
         <section id="panel-graph" role="tabpanel" aria-labelledby="tab-graph" class="tabpanel">
           <div class="panel-inner">
@@ -228,15 +241,17 @@
               <section class="card analytics-card" aria-labelledby="hotspot-heading">
                 <div class="card-header">
                   <h2 id="hotspot-heading" class="card-title">Hotspot Scatter</h2>
-                  <span class="card-subtitle">Churn (X) vs Max CC (Y) · Bubble size = LOC — click bubble</span>
+                  <span class="card-subtitle">Churn (reachable commits) vs Max CC · Bubble size = LOC — click bubble</span>
                 </div>
                 <svg id="hotspot-svg" class="chart-svg" role="img" aria-label="Module hotspot scatter plot"></svg>
+                <div id="hotspot-empty" class="hotspot-empty" hidden></div>
               </section>
             </div>
 
             <section class="card lineage-card" aria-labelledby="lineage-heading">
               <div class="card-header">
                 <h2 id="lineage-heading" class="card-title">Symbol Lineage Ledger</h2>
+                <div id="lineage-scope-summary" class="lineage-scope-summary"></div>
                 <div class="lineage-filters">
                   <label for="lineage-filter" class="visually-hidden">Filter symbol lineage</label>
                   <input type="search" id="lineage-filter" class="text-input" placeholder="Filter module, symbol, summary...">

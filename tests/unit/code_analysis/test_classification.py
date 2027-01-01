@@ -4,7 +4,10 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from atl.code_analysis.domain.classification import classify_context_and_layer
+from atl.code_analysis.domain.classification import (
+    classify_context_and_layer,
+    is_generated_or_asset_path,
+)
 from atl.contracts.atlas_types import ZonePolicy, ZoneRule
 
 
@@ -104,3 +107,33 @@ def test_classify_context_and_layer_property_non_empty(
     context, layer = classify_context_and_layer(module_name, root_pkg)
     assert context
     assert layer
+
+
+@pytest.mark.parametrize(
+    ("repo_path", "expected"),
+    [
+        ("src/atl/publishing/infrastructure/web_assets/atlas.js", True),
+        ("web_assets/atlas.js", True),
+        ("vendor/cytoscape.min.js", True),
+        ("dist/app.js", True),
+        ("build/output.py", True),
+        ("generated/schema.ts", True),
+        ("__generated__/types.ts", True),
+        ("db/migrations/0001_init.py", True),
+        ("static/app.min.css", True),
+        ("static/app.bundle.js", True),
+        ("src/api/client.generated.py", True),
+        ("src/api/client.generated.ts", True),
+        ("proto/foo_pb2.py", True),
+        ("proto/foo_pb2_grpc.py", True),
+        ("lib/models/user.g.dart", True),
+        ("WINDOWS\\Web_Assets\\atlas.js", True),
+        ("src/atl/config.py", False),
+        ("src/app/main.ts", False),
+        ("cmd/server.go", False),
+        ("crates/core/lib.rs", False),
+    ],
+)
+def test_is_generated_or_asset_path_classifies_paths(repo_path: str, expected: bool) -> None:
+    """Verify generated, vendor, migration, and web asset path detection."""
+    assert is_generated_or_asset_path(repo_path) is expected

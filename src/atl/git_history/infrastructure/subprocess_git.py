@@ -81,24 +81,47 @@ class SubprocessGitAdapter:
             return None
         return candidate
 
-    def _list_commit_changed_files(self, sha: str) -> tuple[FileChange, ...]:
-        """Return changed `FileChange` entries for a single commit SHA."""
-        proc = self._run_git(
-            "diff-tree",
-            "--no-commit-id",
-            "--name-status",
-            "-r",
-            "--root",
-            sha,
-        )
+    def _list_commit_changed_files(
+        self,
+        sha: str,
+        *,
+        is_merge: bool = False,
+    ) -> tuple[FileChange, ...]:
+        """Return changed `FileChange` entries for a single commit SHA.
+
+        Uses combined diff (`--cc`) for merge commits so clean merges emit an
+        empty tuple and conflict-resolution merges emit only files modified
+        directly by the merge commit. Non-merge commits enable rename detection
+        (`-M`) and capture `previous_path`.
+        """
+
+        # Select merge-aware combined diff or standard root/rename diff arguments.
+        if is_merge:
+            args = ("diff-tree", "--no-commit-id", "--name-status", "-r", "-M", "--cc", sha)
+        else:
+            args = ("diff-tree", "--no-commit-id", "--name-status", "-r", "--root", "-M", sha)
+        proc = self._run_git(*args)
+
+        # Parse tab-separated status entries, skipping non-entry lines.
         changes: list[FileChange] = []
         for line in proc.stdout.splitlines():
             if not line.strip():
                 continue
             parts = line.split("\t")
-            status = parts[0][0]
-            repo_path = parts[-1]
-            changes.append(FileChange(status=status, repo_path=repo_path))
+            raw_status = parts[0].strip()
+            if raw_status.startswith(("R", "C")) and len(parts) >= 3:
+                status = raw_status
+                previous_path: str | None = parts[1]
+                repo_path = parts[2]
+            elif len(parts) >= 2:
+                status = raw_status
+                previous_path = None
+                repo_path = parts[-1]
+            else:
+                continue
+            changes.append(
+                FileChange(status=status, repo_path=repo_path, previous_path=previous_path)
+            )
         return tuple(changes)
 
     def list_local_branches(self) -> tuple[str, ...]:
@@ -154,7 +177,7 @@ class SubprocessGitAdapter:
             parents = tuple(parents_str.split()) if parents_str.strip() else ()
             parent = parents[0] if parents else None
             refs = extract_adr_spec_refs(f"{subject}\n{body}")
-            changed_files = self._list_commit_changed_files(sha)
+            changed_files = self._list_commit_changed_files(sha, is_merge=len(parents) >= 2)
             record = CommitRecord(
                 sha=sha,
                 short_sha=short_sha,

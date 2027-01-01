@@ -120,3 +120,35 @@ _Avoid_: Multi-lang dump, mixed folder
 A concrete adapter implementing `LanguageExtractorPort` for one language family (`PythonAstExtractor`, `TypeScriptJsExtractor`, `GoExtractor`, or `RustExtractor`) that parses source text statically into immutable `ModuleSnapshot` and `TestModuleInfo` records.
 _Avoid_: Syntax script, parser plugin
 
+**Churn**:
+The cumulative count of distinct reachable ancestor commits touching a repository entity (module, context, or class) from the repository root up to the selected commit snapshot (NOT a first-parent-only spine), carrying forward across git renames (`previous_path`) and counting clean or conflict-resolution merges without double counting.
+_Avoid_: Line count diff, first-parent-only count, raw commit total
+
+**Merge-Aware CumulativeState**:
+A clonable per-commit accumulator storing per-entity commit SHA sets (`mod_touch_shas`, `ctx_touch_shas`, `cls_touch_shas`) alongside read-compatible integer dicts (`mod_churn`, `ctx_churn`, `cls_churn`). Non-merge commits use `git diff-tree --no-commit-id --name-status -r --root -M <sha>`; merges use `-M --cc <sha>`; `CumulativeState.merge_from(parent_states)` computes exact set union across all parents while carrying forward `previous_path` renames and keeping sibling branches strictly isolated.
+_Avoid_: Summed parent dicts, flat churn map
+
+**Generated / Web Asset Exclusion**:
+The classification rule tagging vendor, build, generated, or web asset modules (such as `web_assets/`, `vendor/`, `dist/`, `build/`, `.min.js`, including core product bundles like `atlas.js`) with `is_generated: bool` (and optional `asset_kind`) in `ModuleSnapshot`, excluding them from default LOC totals, Treemap, and Hotspots while always disclosing exact hidden file count and LOC beside the toggle (`"Exclude assets/generated (N files · M LOC hidden)"` -> `"Include assets/generated"`).
+_Avoid_: Silent file deletion, undisclosed ignore
+
+**Snapshot Symbols vs Lineage Entries**:
+The explicit three-scope symbol reconciliation distinguishing: (1) snapshot callables/types (`classes + methods + functions + type_aliases` in the selected commit, shown as `<N> snapshot sym`), (2) active branch lineage (unique tracked `class`, `method`, `function`, `field`, and `constant` entities along active branch history with exact active/removed and `<shown>/<total> shown` counts, eliminating silent 500-row cap discrepancies), and (3) all-branches lineage (unique tracked entities across all repository branches combined).
+_Avoid_: Unqualified symbol count, silent 500-row cap
+
+**Snapshot Age Badge**:
+The immediate freshness indicator displayed alongside project status on cached re-entry formatted as `"Cached <YYYY-MM-DD HH:MM> · <short_sha>"`.
+_Avoid_: Silent stale cache
+
+**Repertoire Remove Semantics**:
+The non-destructive removal contract for Project Repertoire deleting only the project's registry and cache entry while explicitly stating `"Remove from Atlas list (repository files on disk are never deleted)"`.
+_Avoid_: Ambiguous delete button
+
+**ADR/SPEC Document Record**:
+An embedded payload entry under `documents[id]` containing `{id, path, title, status, date, body}` populated via `source_lookup` at the latest commit (and refreshed per commit when present) and rendered via pure safe DOM construction (zero `innerHTML`, strict `http:`/`https:`/relative link allowlist) to power the offline-capable in-Inspector ADR/SPEC Reader.
+_Avoid_: External wiki link, raw `innerHTML` markdown
+
+**View-Scoped State Coherence**:
+The Cockpit invariant keeping viewport memory (`zoomByView`), Blast Radius bound to `(entityId, zoomLevel)`, Inspector collapse canvas resizing (`cyInstance.resize()` + `fit()`), and cross-tab selection preservation (or contextual absence notices) synchronized on every navigation, zoom, or scope change.
+_Avoid_: Global sticky highlight, stale tab state
+

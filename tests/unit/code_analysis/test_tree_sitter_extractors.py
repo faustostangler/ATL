@@ -7,6 +7,7 @@ Covers `TypeScriptJsExtractor`, `GoExtractor`, `RustExtractor`, and
 from __future__ import annotations
 
 import textwrap
+from pathlib import Path
 
 from atl.code_analysis.infrastructure.tree_sitter_extractor import (
     GoExtractor,
@@ -215,6 +216,112 @@ class TestTypeScriptJsExtractor:
             root_pkg=".",
         )
         assert non_test is None
+
+    def test_unwraps_arrow_iife_and_computes_real_complexity(self) -> None:
+        """Unwraps top-level arrow IIFE so inner declarations report real McCabe CC."""
+        source = textwrap.dedent(
+            """\
+            (() => {
+              function init(a) {
+                if (a) {
+                  return 1;
+                }
+                return 2;
+              }
+              const run = (a, b) => {
+                return a && b ? 1 : 0;
+              };
+            })();
+            """
+        )
+        extractor = TypeScriptJsExtractor()
+        snapshot = extractor.extract_module(
+            repo_path="src/app/iife_arrow.js",
+            source=source,
+            src_root=".",
+            root_pkg=".",
+            zone_policy=ZonePolicy.default_hexagonal("."),
+        )
+
+        assert snapshot is not None
+        fn_map = {fn.name: fn for fn in snapshot.functions}
+        assert "init" in fn_map
+        assert "run" in fn_map
+        assert fn_map["init"].complexity == 2
+        assert fn_map["run"].complexity == 3
+
+    def test_unwraps_classic_iife_matching_atlas_js_pattern(self) -> None:
+        """Unwraps top-level classic function-expression IIFE with strict mode directive."""
+        source = textwrap.dedent(
+            """\
+            (function () {
+              "use strict";
+              function parse(x) {
+                if (x) {
+                  return 1;
+                }
+                return 0;
+              }
+            })();
+            """
+        )
+        extractor = TypeScriptJsExtractor()
+        snapshot = extractor.extract_module(
+            repo_path="src/app/iife_classic.js",
+            source=source,
+            src_root=".",
+            root_pkg=".",
+            zone_policy=ZonePolicy.default_hexagonal("."),
+        )
+
+        assert snapshot is not None
+        fn_map = {fn.name: fn for fn in snapshot.functions}
+        assert "parse" in fn_map
+        assert fn_map["parse"].complexity == 2
+
+    def test_sets_is_generated_flag_by_repo_path(self) -> None:
+        """Tags web_assets JS as generated while keeping regular app TS authored."""
+        extractor = TypeScriptJsExtractor()
+        policy = ZonePolicy.default_hexagonal(".")
+        asset_snap = extractor.extract_module(
+            repo_path="src/atl/publishing/infrastructure/web_assets/atlas.js",
+            source="function ok() { return 1; }\n",
+            src_root=".",
+            root_pkg=".",
+            zone_policy=policy,
+        )
+        authored_snap = extractor.extract_module(
+            repo_path="src/app/index.ts",
+            source="export function ok(): number { return 1; }\n",
+            src_root=".",
+            root_pkg=".",
+            zone_policy=policy,
+        )
+
+        assert asset_snap is not None
+        assert authored_snap is not None
+        assert asset_snap.is_generated is True
+        assert authored_snap.is_generated is False
+
+    def test_extracts_real_atlas_js_iife_functions_and_complexity(self) -> None:
+        """Parses repository atlas.js confirming IIFE unwrap yields real functions and CC."""
+        repo_root = Path(__file__).resolve().parents[3]
+        atlas_js_path = repo_root / "src/atl/publishing/infrastructure/web_assets/atlas.js"
+        source = atlas_js_path.read_text(encoding="utf-8")
+
+        extractor = TypeScriptJsExtractor()
+        snapshot = extractor.extract_module(
+            repo_path="src/atl/publishing/infrastructure/web_assets/atlas.js",
+            source=source,
+            src_root="src",
+            root_pkg="atl",
+            zone_policy=ZonePolicy.default_hexagonal("atl"),
+        )
+
+        assert snapshot is not None
+        assert snapshot.is_generated is True
+        assert len(snapshot.functions) >= 30
+        assert sum(fn.complexity for fn in snapshot.functions) > 50
 
 
 class TestGoExtractor:

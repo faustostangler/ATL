@@ -1,6 +1,8 @@
 """Unit tests for `atl.atlas_synthesis.domain.payload_builder`."""
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from atl.atlas_synthesis.domain.errors import SnapshotMismatchError
 from atl.atlas_synthesis.domain.payload_builder import build_atlas_payload
@@ -378,3 +380,315 @@ def test_build_atlas_payload_full_schema_v1_1_keys_and_lineage() -> None:
     assert len(lineage_item["history"]) == 2
     assert "atl.core::module::atl.core" not in payload["lineage"]
     assert payload["lineage"]["atl.ext::class::Ext"]["created_sha"] == "1234567"
+
+
+def test_build_atlas_payload_merge_unions_ancestor_churn_and_refs() -> None:
+    """Verify --no-ff merge inherits exact union of churn and refs without double-counting."""
+    sha1 = "1" * 40
+    sha2 = "2" * 40
+    sha3 = "3" * 40
+    sha_m = "4" * 40
+
+    c1 = _commit(sha1, paths=("src/atl/a.py",), refs=("ADR-0001",))
+    c2 = _commit(
+        sha2,
+        parent=sha1,
+        parents=(sha1,),
+        paths=("src/atl/a.py", "src/atl/b.py"),
+        refs=("SPEC-0002",),
+    )
+    c3 = _commit(sha3, parent=sha1, parents=(sha1,), paths=("src/atl/c.py",))
+    cm = _commit(
+        sha_m,
+        parent=sha3,
+        parents=(sha3, sha2),
+        subject="merge: feat into main",
+    )
+
+    mod_a = ModuleSnapshot(module="atl.a", path="src/atl/a.py", context="alpha", loc=10)
+    mod_b = ModuleSnapshot(
+        module="atl.b",
+        path="src/atl/b.py",
+        context="beta",
+        loc=10,
+        classes=(ClassInfo(name="Beta", doc=DocInfo(summary="Beta class.")),),
+    )
+    mod_c = ModuleSnapshot(module="atl.c", path="src/atl/c.py", context="gamma", loc=10)
+
+    snap1 = RepoSnapshot(rev=sha1, commit_sha=sha1, modules=(mod_a,))
+    snap2 = RepoSnapshot(rev=sha2, commit_sha=sha2, modules=(mod_a, mod_b))
+    snap3 = RepoSnapshot(rev=sha3, commit_sha=sha3, modules=(mod_a, mod_c))
+    snap_m = RepoSnapshot(rev=sha_m, commit_sha=sha_m, modules=(mod_a, mod_b, mod_c))
+
+    payload = build_atlas_payload(
+        commits=(c1, c2, c3, cm),
+        snapshots=(snap1, snap2, snap3, snap_m),
+        deltas_list=(
+            (),
+            (SymbolDelta(module="atl.b", symbol="Beta", kind="class", change="added"),),
+            (),
+            (SymbolDelta(module="atl.b", symbol="Beta", kind="class", change="added"),),
+        ),
+        root_pkg="atl",
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    merged_entry = payload["commits"][3]
+    mods = {m["repo_path"]: m for m in merged_entry["modules"]}
+    assert mods["src/atl/a.py"]["churn"] == 2
+    assert mods["src/atl/a.py"]["refs"] == ["ADR-0001", "SPEC-0002"]
+    assert mods["src/atl/b.py"]["churn"] == 1
+    assert mods["src/atl/b.py"]["refs"] == ["SPEC-0002"]
+    assert mods["src/atl/c.py"]["churn"] == 1
+    assert mods["src/atl/b.py"]["classes"][0]["churn"] == 1
+    assert merged_entry["max_churn"] == 2
+    assert merged_entry["churn_available"] is True
+
+    # Verify sibling commit c3 before merge stays isolated from feat branch c2.
+    c3_mods = {m["repo_path"]: m for m in payload["commits"][2]["modules"]}
+    assert c3_mods["src/atl/a.py"]["churn"] == 1
+    assert c3_mods["src/atl/a.py"]["refs"] == ["ADR-0001"]
+
+
+def test_build_atlas_payload_reports_churn_unavailable_when_max_churn_is_zero() -> None:
+    """Verify commits with zero changed-file churn emit churn_available=False and max_churn=0."""
+    sha1 = "a" * 40
+    c1 = _commit(sha1, paths=())
+    mod_a = ModuleSnapshot(module="atl.a", path="src/atl/a.py", context="alpha", loc=5)
+    snap1 = RepoSnapshot(rev=sha1, commit_sha=sha1, modules=(mod_a,))
+
+    payload = build_atlas_payload(
+        commits=(c1,),
+        snapshots=(snap1,),
+        deltas_list=((),),
+        root_pkg="atl",
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    entry = payload["commits"][0]
+    assert entry["max_churn"] == 0
+    assert entry["churn_available"] is False
+
+
+def test_build_atlas_payload_embeds_documents_from_latest_commit() -> None:
+    """Verify payload['documents'] reads each ADR/SPEC once at its latest commit."""
+    sha1 = "1" * 40
+    sha2 = "2" * 40
+    c1 = _commit(sha1, paths=("docs/adr/ADR-0001-init.md",))
+    c2 = _commit(sha2, parent=sha1, parents=(sha1,), paths=("docs/adr/ADR-0001-init.md",))
+
+    snap1 = RepoSnapshot(
+        rev=sha1,
+        commit_sha=sha1,
+        adr_files=("docs/adr/ADR-0001-init.md",),
+        spec_files=("docs/specs/SPEC-0001-init.md", "docs/specs/SPEC-0002-missing.md"),
+    )
+    snap2 = RepoSnapshot(
+        rev=sha2,
+        commit_sha=sha2,
+        adr_files=("docs/adr/ADR-0001-init.md",),
+        spec_files=("docs/specs/SPEC-0001-init.md",),
+    )
+
+    calls: list[tuple[str, str]] = []
+
+    def lookup(rev: str, path: str) -> str | None:
+        calls.append((rev, path))
+        if path == "docs/specs/SPEC-0002-missing.md":
+            return None
+        if path == "docs/adr/ADR-0001-init.md":
+            return (
+                "---\n"
+                f'title: "ADR at {rev[:7]}"\n'
+                "status: Accepted\n"
+                "date: 2027-01-01\n"
+                "---\n\n"
+                "# ADR Body\n"
+            )
+        return "# SPEC-0001: Initial\n\n**Status:** Approved\n**Date:** 2027-01-01\n"
+
+    payload = build_atlas_payload(
+        commits=(c1, c2),
+        snapshots=(snap1, snap2),
+        deltas_list=((), ()),
+        source_lookup=lookup,
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    docs = payload["documents"]
+    assert set(docs.keys()) == {"ADR-0001", "SPEC-0001"}
+    assert docs["ADR-0001"]["title"] == f"ADR at {sha2[:7]}"
+    assert docs["ADR-0001"]["status"] == "Accepted"
+    assert docs["ADR-0001"]["kind"] == "adr"
+    assert "---" not in docs["ADR-0001"]["body"]
+    assert docs["SPEC-0001"]["status"] == "Approved"
+    assert docs["SPEC-0001"]["kind"] == "spec"
+    assert calls == [
+        (sha2, "docs/adr/ADR-0001-init.md"),
+        (sha2, "docs/specs/SPEC-0001-init.md"),
+        (sha1, "docs/specs/SPEC-0002-missing.md"),
+    ]
+
+
+def test_build_atlas_payload_documents_empty_when_no_source_lookup() -> None:
+    """Verify payload['documents'] is an empty dict when source_lookup is None."""
+    sha1 = "a" * 40
+    c1 = _commit(sha1)
+    snap1 = RepoSnapshot(
+        rev=sha1,
+        commit_sha=sha1,
+        adr_files=("docs/adr/ADR-0001-init.md",),
+    )
+
+    payload = build_atlas_payload(
+        commits=(c1,),
+        snapshots=(snap1,),
+        deltas_list=((),),
+        source_lookup=None,
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    assert payload["documents"] == {}
+
+
+def test_build_atlas_payload_emits_asset_summary_symbol_counts_and_lineage_summary() -> None:
+    """Verify is_generated, has_callables, asset_summary, symbol_counts, and lineage_summary."""
+    sha1 = "a" * 40
+    c1 = _commit(sha1, paths=("src/atl/core.py", "src/atl/web_assets/atlas.js"))
+
+    authored_mod = ModuleSnapshot(
+        module="atl.core",
+        path="src/atl/core.py",
+        context="core",
+        layer="domain",
+        loc=40,
+        is_generated=False,
+        classes=(
+            ClassInfo(
+                name="Engine",
+                fields=(
+                    FieldInfo(name="mode", type_annotation="str"),
+                    FieldInfo(name="limit", type_annotation="int"),
+                ),
+                methods=(
+                    FunctionInfo(
+                        name="run",
+                        qualified_name="Engine.run",
+                        signature="run() -> None",
+                        complexity=3,
+                    ),
+                ),
+            ),
+        ),
+        functions=(
+            FunctionInfo(
+                name="boot",
+                qualified_name="boot",
+                signature="boot() -> None",
+                complexity=2,
+            ),
+        ),
+    )
+    generated_mod = ModuleSnapshot(
+        module="atl.web_assets.atlas",
+        path="src/atl/web_assets/atlas.js",
+        context="web_assets",
+        layer="module",
+        loc=100,
+        is_generated=True,
+    )
+    snap1 = RepoSnapshot(
+        rev=sha1,
+        commit_sha=sha1,
+        modules=(authored_mod, generated_mod),
+    )
+    deltas1 = (
+        SymbolDelta(module="atl.core", symbol="Engine", kind="class", change="added"),
+        SymbolDelta(module="atl.core", symbol="boot", kind="function", change="added"),
+    )
+
+    payload = build_atlas_payload(
+        commits=(c1,),
+        snapshots=(snap1,),
+        deltas_list=(deltas1,),
+        root_pkg="atl",
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    entry = payload["commits"][0]
+    mods = {m["repo_path"]: m for m in entry["modules"]}
+    assert mods["src/atl/core.py"]["is_generated"] is False
+    assert mods["src/atl/core.py"]["has_callables"] is True
+    assert mods["src/atl/core.py"]["complexity_sum"] == 5
+    assert mods["src/atl/core.py"]["complexity_max"] == 3
+
+    assert mods["src/atl/web_assets/atlas.js"]["is_generated"] is True
+    assert mods["src/atl/web_assets/atlas.js"]["has_callables"] is False
+    assert mods["src/atl/web_assets/atlas.js"]["complexity_sum"] == 0
+    assert mods["src/atl/web_assets/atlas.js"]["complexity_max"] == 0
+
+    assert entry["asset_summary"] == {
+        "generated_modules": 1,
+        "generated_loc": 100,
+        "authored_modules": 1,
+        "authored_loc": 40,
+    }
+    assert entry["symbol_counts"] == {
+        "snapshot_callables_types": 3,
+        "snapshot_classes": 1,
+        "snapshot_methods": 1,
+        "snapshot_functions": 1,
+        "snapshot_type_aliases": 0,
+        "snapshot_fields": 2,
+        "snapshot_constants": 0,
+    }
+    assert payload["lineage_summary"] == {
+        "all_branches_total": 2,
+        "by_kind": {"class": 1, "function": 1},
+    }
+
+
+@given(
+    mod_specs=st.lists(
+        st.tuples(
+            st.integers(min_value=0, max_value=5000),
+            st.booleans(),
+        ),
+        min_size=0,
+        max_size=20,
+    )
+)
+def test_asset_summary_loc_partition_property(mod_specs: list[tuple[int, bool]]) -> None:
+    """Property: authored_loc + generated_loc always equals metrics.total_loc."""
+    sha1 = "b" * 40
+    c1 = _commit(sha1)
+    modules = tuple(
+        ModuleSnapshot(
+            module=f"atl.mod_{idx}",
+            path=f"src/atl/mod_{idx}.py",
+            context="core",
+            loc=loc,
+            is_generated=is_gen,
+        )
+        for idx, (loc, is_gen) in enumerate(mod_specs)
+    )
+    snap1 = RepoSnapshot(rev=sha1, commit_sha=sha1, modules=modules)
+
+    payload = build_atlas_payload(
+        commits=(c1,),
+        snapshots=(snap1,),
+        deltas_list=((),),
+        root_pkg="atl",
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    entry = payload["commits"][0]
+    asset_summary = entry["asset_summary"]
+    assert (
+        asset_summary["authored_loc"] + asset_summary["generated_loc"]
+        == entry["metrics"]["total_loc"]
+    )
+    assert (
+        asset_summary["authored_modules"] + asset_summary["generated_modules"]
+        == entry["metrics"]["total_modules"]
+    )

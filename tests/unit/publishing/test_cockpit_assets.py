@@ -163,3 +163,195 @@ def test_atlas_js_supports_swr_cached_fast_path_and_background_polling() -> None
     assert "?refresh=1" in js
     assert "background_refresh" in js
     assert "isCachedFastPath" in js
+
+
+def test_wave15a_template_contains_snapshot_age_and_empty_state_hooks() -> None:
+    """Confirm Wave 15a HTML hooks exist for snapshot age, lens notices, and empty hotspots."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    assert 'id="snapshot-age-pill"' in html
+    assert "snapshot-age-pill" in html
+    assert 'id="lens-notice-banner"' in html
+    assert 'id="hotspot-empty"' in html
+    assert "reachable commits" in html
+
+
+def test_wave15a_js_human_dates_churn_unavailable_and_snapshot_age() -> None:
+    """Verify Wave 15a helpers, integer churn ticks, honest N/A churn, and safe DOM rules."""
+    js = _read_asset(JS_PATH)
+
+    assert "function formatHumanDate(" in js
+    assert "function renderSnapshotAgeBadge(" in js
+    assert "function getCommitChurnState(" in js
+    assert "function renderLensNoticeBanner(" in js
+    assert 'd3Lib.format("d")' in js
+    assert "Churn N/A" in js
+    assert "Churn unavailable:" in js
+    assert "Rebuild Index" in js
+    assert "data-blast-toggle" in js
+    assert "btn-blast-active" in js
+    assert "Blast Radius ON" in js
+    assert "innerHTML" not in js
+
+
+def test_wave15a_css_axis_bar_wrap_contrast_focus_and_hit_targets() -> None:
+    """Verify Wave 15a CSS fixes overflow, contrast, focus indicators, and target sizes."""
+    css = _read_asset(CSS_PATH)
+
+    assert "--text-muted: #475569;" in css
+    assert "flex-wrap: wrap;" in css
+    assert ".btn-blast-active" in css
+    assert '.btn[aria-pressed="true"]:hover:not(:disabled)' in css
+    assert "outline: 2.5px solid #1d4ed8;" in css
+    assert ".snapshot-age-pill" in css
+    assert ".lens-notice-banner" in css
+    assert ".hotspot-empty" in css
+    assert "max-width: 240px;" in css
+
+    tree_toggle_match = re.search(r"\.tree-toggle\s*\{[^}]*\}", css)
+    assert tree_toggle_match is not None
+    tree_toggle_block = tree_toggle_match.group(0)
+    assert "min-width: 24px;" in tree_toggle_block
+    assert "min-height: 24px;" in tree_toggle_block
+
+
+def test_wave15b_template_single_diff_pair_drawer_and_reader_button() -> None:
+    """Confirm Wave 15b template removes redundant branch presets and adds drawer/reader hooks."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    assert 'id="diff-branch-presets"' not in html
+    assert 'id="diff-branch-a"' not in html
+    assert 'id="diff-branch-b"' not in html
+    assert 'id="diff-base-select"' in html
+    assert 'id="btn-diff-swap"' in html
+    assert 'title="Swap Base A and Target B"' in html
+    assert 'id="diff-target-select"' in html
+    assert 'id="diff-summary-badge"' in html
+    assert 'id="diff-changes-drawer"' in html
+    assert 'id="btn-toggle-diff-drawer"' in html
+    assert 'id="btn-open-adr-reader"' in html
+
+
+def test_wave15b_js_unified_diff_and_drawer_contract() -> None:
+    """Verify Wave 15b unified diff counts, swap, identical notices, and drawer renderer."""
+    js = _read_asset(JS_PATH)
+
+    assert "syncBranchPresetSelects" not in js
+    assert "diff-branch-" not in js
+    assert "function renderDiffDrawer(" in js
+    assert "symbolCounts" in js
+    assert "identicalTree" in js
+    assert "sameCommit" in js
+    assert "Identical snapshots: Base A and Target B point to the same commit." in js
+    assert "Identical snapshots (Base and Target have the same tree)." in js
+    assert "Changes relative to commit parent[0]" in js
+    assert "innerHTML" not in js
+
+
+def test_wave15b_js_sanitized_doc_reader_and_navigation() -> None:
+    """Verify Wave 15b ADR/SPEC reader uses safe DOM construction and restores prior state."""
+    js = _read_asset(JS_PATH)
+
+    assert "documentsMap" in js
+    assert "function isSafeMarkdownHref(" in js
+    assert "function appendInlineMarkdown(" in js
+    assert "function renderSafeMarkdown(" in js
+    assert "function resolveDocRecord(" in js
+    assert "function openDocumentReader(" in js
+    assert "function closeDocumentReader(" in js
+    assert "function normalizeDocId(" in js
+    assert "btn-doc-back" in js
+    assert "btn-doc-highlight-lens" in js
+    assert "Document content unavailable for" in js
+    assert "Rebuild index to embed ADR/SPEC documents" in js
+    assert "innerHTML" not in js
+
+    # Confirm the href validator rejects dangerous schemes and allows safe schemes/relative URLs.
+    node_bin = shutil.which("node")
+    if node_bin is not None:
+        match = re.search(
+            r"function isSafeMarkdownHref\([^)]*\)\s*\{[^}]*\}",
+            js,
+        )
+        assert match is not None, "isSafeMarkdownHref function not found in atlas.js"
+        script = (
+            match.group(0)
+            + """
+const assert = require("assert");
+assert.strictEqual(isSafeMarkdownHref("https://example.com/a"), true);
+assert.strictEqual(isSafeMarkdownHref("http://example.com"), true);
+assert.strictEqual(isSafeMarkdownHref("./docs/adr/ADR-0011.md"), true);
+assert.strictEqual(isSafeMarkdownHref("../SPEC-0011.md"), true);
+assert.strictEqual(isSafeMarkdownHref("docs/adr/ADR-0011.md#context"), true);
+assert.strictEqual(isSafeMarkdownHref("#section"), true);
+assert.strictEqual(isSafeMarkdownHref("javascript:alert(1)"), false);
+assert.strictEqual(isSafeMarkdownHref("JAVASCRIPT:alert(1)"), false);
+assert.strictEqual(isSafeMarkdownHref("data:text/html,<script>alert(1)</script>"), false);
+assert.strictEqual(isSafeMarkdownHref("vbscript:msgbox(1)"), false);
+assert.strictEqual(isSafeMarkdownHref(""), false);
+assert.strictEqual(isSafeMarkdownHref("   "), false);
+"""
+        )
+        result = subprocess.run(
+            [node_bin, "-e", script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave15b_css_diff_drawer_and_doc_reader_styles() -> None:
+    """Verify Wave 15b CSS styles for diff changes drawer and ADR/SPEC reader panel."""
+    css = _read_asset(CSS_PATH)
+
+    assert ".diff-branch-presets" not in css
+    assert ".diff-changes-drawer" in css
+    assert ".diff-change-group" in css
+    assert ".diff-change-item" in css
+    assert ".diff-identical-banner" in css
+    assert ".doc-reader-header" in css
+    assert ".doc-reader-meta" in css
+    assert ".doc-reader-body" in css
+
+
+def test_wave15c_template_contains_generated_toggle_and_lineage_scope_summary() -> None:
+    """Confirm Wave 15c template hooks exist for asset toggle and lineage reconciliation."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    assert 'id="chk-include-generated"' in html
+    assert 'id="include-generated-label"' in html
+    assert 'id="include-generated-wrap"' in html
+    assert 'id="lineage-scope-summary"' in html
+
+
+def test_wave15c_js_view_state_coherence_generated_toggle_and_symbol_reconciliation() -> None:
+    """Verify Wave 15c viewport memory, blast scope, asset toggle, CC, and 3-scope symbols."""
+    js = _read_asset(JS_PATH)
+
+    assert "viewportMemory" in js
+    assert "function viewportKey(" in js
+    assert "blastScope" in js
+    assert "function isEntityPresentInCurrentView(" in js
+    assert "insp-context-notice" in js
+    assert "Blast Radius cleared after changing zoom level or selection." in js
+    assert "function isModuleGenerated(" in js
+    assert "function getVisibleModules(" in js
+    assert "function getExcludedAssetSummary(" in js
+    assert "function getEffectiveContexts(" in js
+    assert "function formatModuleCC(" in js
+    assert "Include assets/generated" in js
+    assert "Asset/Gen" in js
+    assert "snapshot sym" in js
+    assert "All branches:" in js
+    assert "Showing " in js
+    assert "innerHTML" not in js
+
+
+def test_wave15c_css_context_notice_toggle_and_lineage_summary_styles() -> None:
+    """Verify Wave 15c CSS styles for contextual selection notice and lineage summary pills."""
+    css = _read_asset(CSS_PATH)
+
+    assert ".insp-context-notice" in css
+    assert ".include-generated-wrap" in css
+    assert ".lineage-scope-summary" in css

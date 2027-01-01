@@ -12,6 +12,27 @@ _ROOT_SPECIAL_CONTEXTS: frozenset[str] = frozenset(
 _HEXAGONAL_LAYERS: frozenset[str] = frozenset(
     {"domain", "application", "infrastructure", "presentation"}
 )
+_GENERATED_PATH_SEGMENTS: frozenset[str] = frozenset(
+    {
+        "web_assets",
+        "vendor",
+        "dist",
+        "build",
+        "generated",
+        "__generated__",
+        "migrations",
+    }
+)
+_GENERATED_FILE_SUFFIXES: tuple[str, ...] = (
+    ".min.js",
+    ".min.css",
+    ".bundle.js",
+    ".generated.py",
+    ".generated.ts",
+    "_pb2.py",
+    "_pb2_grpc.py",
+    ".g.dart",
+)
 
 
 def classify_context_and_layer(
@@ -55,4 +76,27 @@ def classify_context_and_layer(
     return context, "module"
 
 
-__all__: list[str] = ["classify_context_and_layer"]
+def is_generated_or_asset_path(repo_path: str) -> bool:
+    """Report whether a repository path matches generated, vendor, or web asset rules.
+
+    Args:
+        repo_path: Repository-relative file path using POSIX or Windows separators.
+
+    Returns:
+        `True` when any normalized path segment matches known generated/asset
+        directories or when the filename ends with a recognized generated or
+        bundled suffix; `False` otherwise.
+    """
+
+    # Normalize separators and casing before segment and suffix inspection.
+    normalized = repo_path.replace("\\", "/").lower()
+    segments = [segment for segment in normalized.split("/") if segment]
+    if any(segment in _GENERATED_PATH_SEGMENTS for segment in segments):
+        return True
+
+    # Inspect leaf filename for generated, protobuf, or minified bundle suffixes.
+    filename = segments[-1] if segments else ""
+    return filename.endswith(_GENERATED_FILE_SUFFIXES)
+
+
+__all__: list[str] = ["classify_context_and_layer", "is_generated_or_asset_path"]

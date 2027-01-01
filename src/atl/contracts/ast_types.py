@@ -190,6 +190,7 @@ class ModuleSnapshot:
         constants: Tuple of module-level constants.
         imports: Tuple of imported module identifiers.
         re_exports: Tuple of symbols re-exported via `__all__` or imports.
+        is_generated: True when the module path matches generated, vendor, or web asset rules.
     """
 
     module: str
@@ -206,6 +207,7 @@ class ModuleSnapshot:
     loc: int = 0
     internal_imports: tuple[str, ...] = ()
     external_imports: tuple[str, ...] = ()
+    is_generated: bool = False
 
     @property
     def is_populated(self) -> bool:

@@ -1,5 +1,10 @@
 """Domain layer for the Atlas Synthesis bounded context."""
 
+from atl.atlas_synthesis.domain.documents import (
+    MAX_DOCUMENT_BODY_CHARS,
+    extract_doc_id_from_path,
+    parse_adr_spec_document,
+)
 from atl.atlas_synthesis.domain.errors import (
     AtlasSynthesisError,
     EmptyHistoryError,
@@ -16,6 +21,7 @@ from atl.atlas_synthesis.domain.metrics import (
 from atl.atlas_synthesis.domain.payload_builder import SourceLookup, build_atlas_payload
 
 __all__: list[str] = [
+    "MAX_DOCUMENT_BODY_CHARS",
     "AtlasSynthesisError",
     "CumulativeState",
     "EmptyHistoryError",
@@ -26,6 +32,8 @@ __all__: list[str] = [
     "classify_commit_category",
     "compute_docstring_coverage",
     "derive_brand_mark",
+    "extract_doc_id_from_path",
+    "parse_adr_spec_document",
     "slice_snippet",
     "update_cumulative_metrics",
 ]

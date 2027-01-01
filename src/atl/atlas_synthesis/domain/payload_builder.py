@@ -8,6 +8,10 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
+from atl.atlas_synthesis.domain.documents import (
+    extract_doc_id_from_path,
+    parse_adr_spec_document,
+)
 from atl.atlas_synthesis.domain.errors import SnapshotMismatchError
 from atl.atlas_synthesis.domain.graph_builder import build_edges, slice_snippet
 from atl.atlas_synthesis.domain.metrics import (
@@ -285,24 +289,42 @@ def _build_commit_entry(
     total_methods = 0
     total_functions = 0
     total_type_aliases = 0
+    total_fields = 0
+    total_constants = 0
     populated_modules = 0
+    generated_modules = 0
+    generated_loc = 0
+    authored_modules = 0
+    authored_loc = 0
 
     for mod in sorted(snapshot.modules, key=lambda m: m.module):
         zone = zone_policy.classify_zone(mod.module)
         all_fns = [*mod.functions]
         for cls in mod.classes:
             all_fns.extend(cls.methods)
-        complexity_sum = sum(fn.complexity for fn in all_fns)
-        complexity_max = max((fn.complexity for fn in all_fns), default=0)
+        complexity_sum = sum(fn.complexity for fn in all_fns) if all_fns else 0
+        complexity_max = max(fn.complexity for fn in all_fns) if all_fns else 0
+        has_callables = bool(all_fns)
         n_methods = sum(len(cls.methods) for cls in mod.classes)
+        n_fields = sum(len(cls.fields) for cls in mod.classes)
 
         total_loc += mod.loc
         total_classes += len(mod.classes)
         total_methods += n_methods
         total_functions += len(mod.functions)
         total_type_aliases += len(mod.type_aliases)
+        total_fields += n_fields
+        total_constants += len(mod.constants)
         if mod.is_populated:
             populated_modules += 1
+
+        # Partition module count and LOC between generated/asset and authored code.
+        if mod.is_generated:
+            generated_modules += 1
+            generated_loc += mod.loc
+        else:
+            authored_modules += 1
+            authored_loc += mod.loc
 
         ctx_name = mod.context or mod.module.split(".", 1)[0]
         acc = ctx_acc.setdefault(
@@ -362,6 +384,8 @@ def _build_commit_entry(
                 "layer": mod.layer,
                 "zone": zone,
                 "is_populated": mod.is_populated,
+                "is_generated": mod.is_generated,
+                "has_callables": has_callables,
                 "loc": mod.loc,
                 "doc": mod.doc.summary,
                 "exports": list(mod.re_exports),
@@ -414,6 +438,7 @@ def _build_commit_entry(
     modified = sum(1 for d in deltas if d.change == "modified")
     removed = sum(1 for d in deltas if d.change == "removed")
     total_symbols = total_classes + total_methods + total_functions + total_type_aliases
+    max_churn = max((int(m["churn"]) for m in modules_payload), default=0)
 
     return {
         "index": index,
@@ -428,6 +453,23 @@ def _build_commit_entry(
         "body": commit.body,
         "category": classify_commit_category(commit.sha, commit.subject),
         "refs": list(commit.refs),
+        "churn_available": max_churn > 0,
+        "max_churn": max_churn,
+        "asset_summary": {
+            "generated_modules": generated_modules,
+            "generated_loc": generated_loc,
+            "authored_modules": authored_modules,
+            "authored_loc": authored_loc,
+        },
+        "symbol_counts": {
+            "snapshot_callables_types": total_symbols,
+            "snapshot_classes": total_classes,
+            "snapshot_methods": total_methods,
+            "snapshot_functions": total_functions,
+            "snapshot_type_aliases": total_type_aliases,
+            "snapshot_fields": total_fields,
+            "snapshot_constants": total_constants,
+        },
         "changed_files": [
             {"status": ch.status, "path": ch.repo_path} for ch in commit.changed_files
         ],
@@ -518,19 +560,31 @@ def build_atlas_payload(
         target_branch_name=target_branch_name,
     )
 
-    # Walk timeline cloning each commit's state strictly from its parent.
+    # Walk timeline unioning all parent states while keeping sibling branches isolated.
     state_by_sha: dict[str, CumulativeState] = {}
     lineage_records: dict[str, dict[str, Any]] = {}
+    doc_latest_path_rev: dict[str, tuple[str, str]] = {}
     commits_payload: list[dict[str, Any]] = []
 
     for index, (commit, snapshot, deltas) in enumerate(
         zip(commits, snapshots, deltas_list, strict=True)
     ):
-        parent_state = state_by_sha.get(commit.parent) if commit.parent is not None else None
-        state = parent_state.copy() if parent_state is not None else CumulativeState.empty()
+        parent_shas = (
+            commit.parents if commit.parents else ((commit.parent,) if commit.parent else ())
+        )
+        parent_states = [state_by_sha[p] for p in parent_shas if p in state_by_sha]
+        state = (
+            CumulativeState.merge_from(parent_states) if parent_states else CumulativeState.empty()
+        )
         update_cumulative_metrics(state, commit, snapshot, deltas)
         state_by_sha[commit.sha] = state
         _update_lineage_history(lineage_records, index, commit, deltas)
+
+        # Record latest path and revision per canonical ADR/SPEC ID for single fetch.
+        for doc_path in (*snapshot.adr_files, *snapshot.spec_files):
+            doc_id = extract_doc_id_from_path(doc_path)
+            doc_latest_path_rev[doc_id] = (doc_path, commit.sha)
+
         entry = _build_commit_entry(
             index=index,
             commit=commit,
@@ -544,8 +598,22 @@ def build_atlas_payload(
         entry["branches"] = sorted(branch_names_by_index.get(index, []))
         commits_payload.append(entry)
 
+    # Fetch and parse each recognized ADR/SPEC document once at its latest commit.
+    documents: dict[str, dict[str, str]] = {}
+    if source_lookup is not None:
+        for doc_id, (doc_path, rev) in sorted(doc_latest_path_rev.items()):
+            raw = source_lookup(rev, doc_path)
+            if raw is not None:
+                documents[doc_id] = parse_adr_spec_document(doc_path, raw)
+
     if external_lineage:
         _merge_external_lineage(lineage_records, external_lineage)
+
+    # Summarize all-branches lineage record counts grouped by symbol kind.
+    lineage_by_kind: dict[str, int] = {}
+    for item in lineage_records.values():
+        kind = str(item.get("kind", ""))
+        lineage_by_kind[kind] = lineage_by_kind.get(kind, 0) + 1
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -559,6 +627,11 @@ def build_atlas_payload(
         "branches": branches_payload,
         "commits": commits_payload,
         "lineage": dict(sorted(lineage_records.items())),
+        "lineage_summary": {
+            "all_branches_total": len(lineage_records),
+            "by_kind": dict(sorted(lineage_by_kind.items())),
+        },
+        "documents": documents,
     }
 
 

@@ -34,7 +34,10 @@ import tree_sitter_typescript
 from tree_sitter import Language, Node, Parser
 
 from atl.code_analysis.application.ports import LanguageExtractorPort
-from atl.code_analysis.domain.classification import classify_context_and_layer
+from atl.code_analysis.domain.classification import (
+    classify_context_and_layer,
+    is_generated_or_asset_path,
+)
 from atl.code_analysis.infrastructure.python_ast_extractor import PythonAstExtractor
 from atl.contracts.ast_types import (
     EMPTY_DOC,
@@ -280,6 +283,45 @@ def _is_ts_test_path(repo_path: str) -> bool:
         return True
     name = posixpath.basename(norm).lower()
     return ".test." in name or ".spec." in name
+
+
+def _unwrap_iife_body_statements(node: Node) -> list[Node]:
+    """Unwrap top-level JS/TS IIFE expressions into their body statement nodes.
+
+    Args:
+        node: Top-level AST statement node from a parsed program root.
+
+    Returns:
+        Body statement nodes when `node` is a top-level immediately invoked
+        `function_expression` or `arrow_function` with a `statement_block` body;
+        otherwise `[node]`.
+    """
+
+    # Only inspect top-level expression statements that wrap an invoked callable.
+    if node.type != "expression_statement" or not node.named_children:
+        return [node]
+
+    # Unwrap surrounding parentheses or unary operators to reach a call_expression.
+    expr = node.named_children[0]
+    while expr.type in {"parenthesized_expression", "unary_expression"}:
+        if not expr.named_children:
+            return [node]
+        expr = expr.named_children[0]
+    if expr.type != "call_expression":
+        return [node]
+
+    # Unwrap parenthesized callee and extract body statements from function/arrow nodes.
+    callee = expr.child_by_field_name("function")
+    while callee is not None and callee.type == "parenthesized_expression":
+        callee = callee.named_children[0] if callee.named_children else None
+    if callee is None or callee.type not in {"function_expression", "arrow_function"}:
+        return [node]
+
+    body = callee.child_by_field_name("body")
+    if body is None or body.type != "statement_block":
+        return [node]
+
+    return list(body.named_children)
 
 
 class TypeScriptJsExtractor:
@@ -547,32 +589,33 @@ class TypeScriptJsExtractor:
         constants: list[ConstantInfo] = []
         exports: list[str] = []
 
-        # Traverse top-level statements and unwrap export declarations.
+        # Traverse top-level statements, unwrap top-level IIFEs, and handle exports.
         for child in root.named_children:
-            if child.type == "export_statement":
-                decl = child.child_by_field_name("declaration")
-                if decl is not None:
+            for stmt in _unwrap_iife_body_statements(child):
+                if stmt.type == "export_statement":
+                    decl = stmt.child_by_field_name("declaration")
+                    if decl is not None:
+                        self._collect_declaration(
+                            decl,
+                            source_bytes,
+                            True,
+                            classes,
+                            functions,
+                            type_aliases,
+                            constants,
+                            exports,
+                        )
+                else:
                     self._collect_declaration(
-                        decl,
+                        stmt,
                         source_bytes,
-                        True,
+                        False,
                         classes,
                         functions,
                         type_aliases,
                         constants,
                         exports,
                     )
-            else:
-                self._collect_declaration(
-                    child,
-                    source_bytes,
-                    False,
-                    classes,
-                    functions,
-                    type_aliases,
-                    constants,
-                    exports,
-                )
 
         return ModuleSnapshot(
             module=module_name,
@@ -589,6 +632,7 @@ class TypeScriptJsExtractor:
             loc=len(source.splitlines()),
             internal_imports=internal_imports,
             external_imports=external_imports,
+            is_generated=is_generated_or_asset_path(repo_path),
         )
 
     def extract_test_module(
@@ -907,6 +951,7 @@ class GoExtractor:
             loc=len(source.splitlines()),
             internal_imports=internal_imports,
             external_imports=external_imports,
+            is_generated=is_generated_or_asset_path(repo_path),
         )
 
     def extract_test_module(
@@ -1235,6 +1280,7 @@ class RustExtractor:
             loc=len(source.splitlines()),
             internal_imports=internal_imports,
             external_imports=external_imports,
+            is_generated=is_generated_or_asset_path(repo_path),
         )
 
     def extract_test_module(
