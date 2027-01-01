@@ -29,7 +29,10 @@ import posixpath
 import tokenize
 from dataclasses import dataclass
 
-from atl.code_analysis.domain.classification import classify_context_and_layer
+from atl.code_analysis.domain.classification import (
+    classify_context_and_layer,
+    is_generated_or_asset_path,
+)
 from atl.code_analysis.domain.docstring_parser import parse_docstring
 from atl.contracts.ast_types import (
     ClassInfo,
@@ -581,6 +584,7 @@ class PythonAstExtractor:
             loc=len(source.splitlines()),
             internal_imports=internal_imports,
             external_imports=external_imports,
+            is_generated=is_generated_or_asset_path(repo_path),
         )
 
     def extract_test_module(

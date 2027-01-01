@@ -289,24 +289,42 @@ def _build_commit_entry(
     total_methods = 0
     total_functions = 0
     total_type_aliases = 0
+    total_fields = 0
+    total_constants = 0
     populated_modules = 0
+    generated_modules = 0
+    generated_loc = 0
+    authored_modules = 0
+    authored_loc = 0
 
     for mod in sorted(snapshot.modules, key=lambda m: m.module):
         zone = zone_policy.classify_zone(mod.module)
         all_fns = [*mod.functions]
         for cls in mod.classes:
             all_fns.extend(cls.methods)
-        complexity_sum = sum(fn.complexity for fn in all_fns)
-        complexity_max = max((fn.complexity for fn in all_fns), default=0)
+        complexity_sum = sum(fn.complexity for fn in all_fns) if all_fns else 0
+        complexity_max = max(fn.complexity for fn in all_fns) if all_fns else 0
+        has_callables = bool(all_fns)
         n_methods = sum(len(cls.methods) for cls in mod.classes)
+        n_fields = sum(len(cls.fields) for cls in mod.classes)
 
         total_loc += mod.loc
         total_classes += len(mod.classes)
         total_methods += n_methods
         total_functions += len(mod.functions)
         total_type_aliases += len(mod.type_aliases)
+        total_fields += n_fields
+        total_constants += len(mod.constants)
         if mod.is_populated:
             populated_modules += 1
+
+        # Partition module count and LOC between generated/asset and authored code.
+        if mod.is_generated:
+            generated_modules += 1
+            generated_loc += mod.loc
+        else:
+            authored_modules += 1
+            authored_loc += mod.loc
 
         ctx_name = mod.context or mod.module.split(".", 1)[0]
         acc = ctx_acc.setdefault(
@@ -366,6 +384,8 @@ def _build_commit_entry(
                 "layer": mod.layer,
                 "zone": zone,
                 "is_populated": mod.is_populated,
+                "is_generated": mod.is_generated,
+                "has_callables": has_callables,
                 "loc": mod.loc,
                 "doc": mod.doc.summary,
                 "exports": list(mod.re_exports),
@@ -435,6 +455,21 @@ def _build_commit_entry(
         "refs": list(commit.refs),
         "churn_available": max_churn > 0,
         "max_churn": max_churn,
+        "asset_summary": {
+            "generated_modules": generated_modules,
+            "generated_loc": generated_loc,
+            "authored_modules": authored_modules,
+            "authored_loc": authored_loc,
+        },
+        "symbol_counts": {
+            "snapshot_callables_types": total_symbols,
+            "snapshot_classes": total_classes,
+            "snapshot_methods": total_methods,
+            "snapshot_functions": total_functions,
+            "snapshot_type_aliases": total_type_aliases,
+            "snapshot_fields": total_fields,
+            "snapshot_constants": total_constants,
+        },
         "changed_files": [
             {"status": ch.status, "path": ch.repo_path} for ch in commit.changed_files
         ],
@@ -574,6 +609,12 @@ def build_atlas_payload(
     if external_lineage:
         _merge_external_lineage(lineage_records, external_lineage)
 
+    # Summarize all-branches lineage record counts grouped by symbol kind.
+    lineage_by_kind: dict[str, int] = {}
+    for item in lineage_records.values():
+        kind = str(item.get("kind", ""))
+        lineage_by_kind[kind] = lineage_by_kind.get(kind, 0) + 1
+
     return {
         "schema_version": SCHEMA_VERSION,
         "repo_name": repo_name,
@@ -586,6 +627,10 @@ def build_atlas_payload(
         "branches": branches_payload,
         "commits": commits_payload,
         "lineage": dict(sorted(lineage_records.items())),
+        "lineage_summary": {
+            "all_branches_total": len(lineage_records),
+            "by_kind": dict(sorted(lineage_by_kind.items())),
+        },
         "documents": documents,
     }
 
