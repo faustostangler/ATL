@@ -466,3 +466,84 @@ def test_build_atlas_payload_reports_churn_unavailable_when_max_churn_is_zero() 
     entry = payload["commits"][0]
     assert entry["max_churn"] == 0
     assert entry["churn_available"] is False
+
+
+def test_build_atlas_payload_embeds_documents_from_latest_commit() -> None:
+    """Verify payload['documents'] reads each ADR/SPEC once at its latest commit."""
+    sha1 = "1" * 40
+    sha2 = "2" * 40
+    c1 = _commit(sha1, paths=("docs/adr/ADR-0001-init.md",))
+    c2 = _commit(sha2, parent=sha1, parents=(sha1,), paths=("docs/adr/ADR-0001-init.md",))
+
+    snap1 = RepoSnapshot(
+        rev=sha1,
+        commit_sha=sha1,
+        adr_files=("docs/adr/ADR-0001-init.md",),
+        spec_files=("docs/specs/SPEC-0001-init.md", "docs/specs/SPEC-0002-missing.md"),
+    )
+    snap2 = RepoSnapshot(
+        rev=sha2,
+        commit_sha=sha2,
+        adr_files=("docs/adr/ADR-0001-init.md",),
+        spec_files=("docs/specs/SPEC-0001-init.md",),
+    )
+
+    calls: list[tuple[str, str]] = []
+
+    def lookup(rev: str, path: str) -> str | None:
+        calls.append((rev, path))
+        if path == "docs/specs/SPEC-0002-missing.md":
+            return None
+        if path == "docs/adr/ADR-0001-init.md":
+            return (
+                "---\n"
+                f'title: "ADR at {rev[:7]}"\n'
+                "status: Accepted\n"
+                "date: 2027-01-01\n"
+                "---\n\n"
+                "# ADR Body\n"
+            )
+        return "# SPEC-0001: Initial\n\n**Status:** Approved\n**Date:** 2027-01-01\n"
+
+    payload = build_atlas_payload(
+        commits=(c1, c2),
+        snapshots=(snap1, snap2),
+        deltas_list=((), ()),
+        source_lookup=lookup,
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    docs = payload["documents"]
+    assert set(docs.keys()) == {"ADR-0001", "SPEC-0001"}
+    assert docs["ADR-0001"]["title"] == f"ADR at {sha2[:7]}"
+    assert docs["ADR-0001"]["status"] == "Accepted"
+    assert docs["ADR-0001"]["kind"] == "adr"
+    assert "---" not in docs["ADR-0001"]["body"]
+    assert docs["SPEC-0001"]["status"] == "Approved"
+    assert docs["SPEC-0001"]["kind"] == "spec"
+    assert calls == [
+        (sha2, "docs/adr/ADR-0001-init.md"),
+        (sha2, "docs/specs/SPEC-0001-init.md"),
+        (sha1, "docs/specs/SPEC-0002-missing.md"),
+    ]
+
+
+def test_build_atlas_payload_documents_empty_when_no_source_lookup() -> None:
+    """Verify payload['documents'] is an empty dict when source_lookup is None."""
+    sha1 = "a" * 40
+    c1 = _commit(sha1)
+    snap1 = RepoSnapshot(
+        rev=sha1,
+        commit_sha=sha1,
+        adr_files=("docs/adr/ADR-0001-init.md",),
+    )
+
+    payload = build_atlas_payload(
+        commits=(c1,),
+        snapshots=(snap1,),
+        deltas_list=((),),
+        source_lookup=None,
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    assert payload["documents"] == {}
