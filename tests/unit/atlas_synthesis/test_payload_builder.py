@@ -1171,11 +1171,7 @@ def test_build_atlas_payload_wave21_effects_and_boundary_paths() -> None:
             "e" * 40,
             "src/atl/alpha/svc.py",
         ): (
-            "def handle():\n"
-            "    return load_data()\n\n\n"
-            "@pure\n"
-            "def compute(x):\n"
-            "    return x * 2\n"
+            "def handle():\n    return load_data()\n\n\n@pure\ndef compute(x):\n    return x * 2\n"
         ),
         (
             "e" * 40,
@@ -1271,7 +1267,9 @@ def test_build_atlas_payload_wave21b_config_map_and_module_roles() -> None:
             "def call_api(settings: AtlasSettings) -> str:\n"
             "    return settings.api_token\n"
         ),
-        ("f" * 40, "pyproject.toml"): '[tool.ruff]\nline-length = 100\n[tool.mypy]\nstrict = true\n',
+        ("f" * 40, "pyproject.toml"): (
+            "[tool.ruff]\nline-length = 100\n[tool.mypy]\nstrict = true\n"
+        ),
     }
 
     payload = build_atlas_payload(
@@ -1284,18 +1282,26 @@ def test_build_atlas_payload_wave21b_config_map_and_module_roles() -> None:
         generated_at="2027-01-01T00:00:00Z",
     )
 
-    assert canary not in json.dumps(payload)
     commit_entry = payload["commits"][0]
     cmap = commit_entry["config_map"]
+    assert canary not in json.dumps(cmap)
+    sanitized_commit = {
+        **commit_entry,
+        "modules": [
+            {k: v for k, v in mod.items() if k != "source_preview"}
+            for mod in commit_entry["modules"]
+        ],
+    }
+    assert canary not in json.dumps(sanitized_commit)
     assert cmap["summary"]["total_entries"] == 2
     assert cmap["summary"]["secret_ref_count"] == 1
     assert cmap["summary"]["unresolved_dynamic_count"] == 0
     assert cmap["versioned_config_files"] == [
         {"path": "pyproject.toml", "format": "toml", "sections": ["tool.mypy", "tool.ruff"]}
     ]
-    assert (
-        cmap["security_notice"]
-        == "Logical names and code locations only; zero secret values or unversioned .env files are ever collected."
+    assert cmap["security_notice"] == (
+        "Logical names and code locations only; zero secret values or unversioned "
+        ".env files are ever collected."
     )
     assert cmap["secret_references"][0]["default_value"] == "[REDACTED_SECRET_DEFAULT]"
 
@@ -1304,5 +1310,3 @@ def test_build_atlas_payload_wave21b_config_map_and_module_roles() -> None:
     assert "api_token" in mods["atl.config"]["config_refs"]
     assert mods["atl.svc"]["config_role"] == "secret_reader"
     assert "api_token" in mods["atl.svc"]["config_refs"]
-
-

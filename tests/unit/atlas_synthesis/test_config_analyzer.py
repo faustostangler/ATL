@@ -135,7 +135,7 @@ def test_extracts_dataclass_config_and_legacy_inner_config_env_prefix() -> None:
         "@dataclass\n"
         "class WorkerConfig:\n"
         "    max_workers: int = 4\n"
-        '    queue_name: str\n'
+        "    queue_name: str\n"
         '    """Target queue name."""\n\n'
         "class LegacySettings(BaseSettings):\n"
         "    class Config:\n"
@@ -272,8 +272,8 @@ def test_parse_versioned_pyproject_extracts_tool_sections_only() -> None:
     """Extract only top-level [tool.*] section names from pyproject.toml."""
     toml_text = (
         '[project]\nname = "atl"\n\n'
-        '[tool.ruff]\nline-length = 100\n\n'
-        '[tool.mypy]\nstrict = true\n\n'
+        "[tool.ruff]\nline-length = 100\n\n"
+        "[tool.mypy]\nstrict = true\n\n"
         '[tool.pytest.ini_options]\naddopts = "-ra"\n'
     )
     records = parse_versioned_pyproject(toml_text)
@@ -315,7 +315,7 @@ def test_security_canary_never_leaks_secret_default_env_or_dotenv(
     )
     result = analyze_commit_config(
         [_snapshot_module("app.settings", "src/app/settings.py", source)],
-        pyproject_text='[tool.ruff]\nline-length = 100\n',
+        pyproject_text="[tool.ruff]\nline-length = 100\n",
     )
 
     dumped = json.dumps(result)

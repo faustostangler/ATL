@@ -13,6 +13,7 @@ from atl.atlas_synthesis.domain.architecture_rules import (
     evaluate_architecture_rules,
     parse_architecture_rules,
 )
+from atl.atlas_synthesis.domain.config_analyzer import analyze_commit_config
 from atl.atlas_synthesis.domain.coverage import (
     classify_module_quality,
     parse_coverage_report,
@@ -498,6 +499,7 @@ def _build_commit_entry(
                 test_files_by_ctx.setdefault(prod_mod.context, {})[test_mod.path] = test_count
 
     modules_payload: list[dict[str, Any]] = []
+    config_inputs: list[dict[str, Any]] = []
     ctx_acc: dict[str, dict[str, int]] = {}
     total_loc = 0
     total_classes = 0
@@ -568,6 +570,13 @@ def _build_commit_entry(
             source_lookup(snapshot.rev, mod.path)
             if (source_lookup is not None and mod.path.endswith(".py"))
             else None
+        )
+        config_inputs.append(
+            {
+                "module_name": mod.module,
+                "repo_path": mod.path,
+                "source": mod_source,
+            }
         )
         mod_effects = analyze_module_effects(mod_source, mod.path, mod.module)
 
@@ -739,6 +748,14 @@ def _build_commit_entry(
     for ctx_dict in contexts_payload:
         ctx_dict["effects"] = effects_summary["by_context"].get(ctx_dict["name"], empty_ctx_effects)
 
+    config_analysis = analyze_commit_config(config_inputs, pyproject_text=pyproject_text)
+    module_roles = config_analysis["module_roles"]
+    module_refs = config_analysis["module_refs"]
+    for mod_dict in modules_payload:
+        mod_name = str(mod_dict["module_name"])
+        mod_dict["config_role"] = module_roles.get(mod_name, "none")
+        mod_dict["config_refs"] = module_refs.get(mod_name, [])
+
     architecture_rules_payload = evaluate_architecture_rules(
         rule_set,
         contexts_payload,
@@ -817,6 +834,7 @@ def _build_commit_entry(
         "architecture_rules": architecture_rules_payload,
         "coverage_status": coverage_report.to_dict(),
         "effects_summary": effects_summary,
+        "config_map": config_analysis["config_map"],
     }
 
 
