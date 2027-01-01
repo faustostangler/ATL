@@ -149,9 +149,10 @@
     console.error("Failed to parse embedded atlas JSON:", err);
   }
 
-  let payload = { repo_name: "ATL", brand_mark: "ATL", root_pkg: "", repo_root: "", commits: [], lineage: {} };
+  let payload = { repo_name: "ATL", brand_mark: "ATL", root_pkg: "", repo_root: "", commits: [], lineage: {}, documents: {} };
   let commits = [];
   let lineageMap = {};
+  let documentsMap = {};
   let repoRoot = "";
   let branches = [];
   let defaultBranchObj = null;
@@ -209,6 +210,7 @@
       : { repo_name: "ATL", brand_mark: "ATL", root_pkg: "", repo_root: "", commits: [], lineage: {} };
     commits = Array.isArray(payload.commits) ? payload.commits : [];
     lineageMap = payload.lineage && typeof payload.lineage === "object" ? payload.lineage : {};
+    documentsMap = payload.documents && typeof payload.documents === "object" ? payload.documents : {};
     repoRoot = String(payload.repo_root || "");
     branches = normalizeBranchesForPayload(payload, commits);
     defaultBranchObj =
@@ -290,10 +292,13 @@
     lens: "architecture", // architecture | diff | hotspots | quality | adr
     adrRef: "",
 
-    // Axis F (Focus & Blast Radius)
+    // Axis F (Focus, Blast Radius & Document Reader)
     selected: null,
     blastRadius: false,
     inspectorOpen: true,
+    activeDocId: null,
+    docReturnState: null,
+    diffDrawerOpen: true,
 
     // Tab-specific state
     treemapMetric: "loc",
@@ -357,12 +362,32 @@
     let added = 0;
     let modified = 0;
     let removed = 0;
+    let symAdded = 0;
+    let symModified = 0;
+    let symRemoved = 0;
+    const items = { added: [], modified: [], removed: [] };
+
+    const collectModuleSymbolEntries = (mod) => {
+      const entries = new Map();
+      if (!mod) return entries;
+      for (const cls of mod.classes || []) {
+        entries.set(cls.id, { id: cls.id, name: cls.name, kind: "class", module: mod.id, context: mod.context, data: cls });
+        for (const meth of cls.methods || []) {
+          entries.set(meth.id, { id: meth.id, name: `${cls.name}.${meth.name}`, kind: "method", module: mod.id, context: mod.context, data: meth });
+        }
+      }
+      for (const fn of mod.functions || []) {
+        entries.set(fn.id, { id: fn.id, name: fn.name, kind: "function", module: mod.id, context: mod.context, data: fn });
+      }
+      return entries;
+    };
 
     for (const [id, tm] of targetMods.entries()) {
       const bm = baseMods.get(id);
       if (!bm) {
         moduleStatus.set(id, "added");
         added += 1;
+        items.added.push({ kind: "module", id: tm.id, name: tm.short_name || tm.module_name || tm.id, module: tm.id, context: tm.context, data: tm });
       } else if (
         bm.loc !== tm.loc ||
         bm.complexity_sum !== tm.complexity_sum ||
@@ -371,25 +396,49 @@
       ) {
         moduleStatus.set(id, "modified");
         modified += 1;
+        items.modified.push({ kind: "module", id: tm.id, name: tm.short_name || tm.module_name || tm.id, module: tm.id, context: tm.context, data: tm });
       } else {
         moduleStatus.set(id, "unchanged");
       }
 
       const bSyms = collectModuleSymbols(bm);
       const tSyms = collectModuleSymbols(tm);
+      const bSymEntries = collectModuleSymbolEntries(bm);
+      const tSymEntries = collectModuleSymbolEntries(tm);
       for (const [sid, tsig] of tSyms.entries()) {
-        if (!bSyms.has(sid)) symbolStatus.set(sid, "added");
-        else if (bSyms.get(sid) !== tsig) symbolStatus.set(sid, "modified");
+        if (!bSyms.has(sid)) {
+          symbolStatus.set(sid, "added");
+          symAdded += 1;
+          const entry = tSymEntries.get(sid);
+          if (entry) items.added.push(entry);
+        } else if (bSyms.get(sid) !== tsig) {
+          symbolStatus.set(sid, "modified");
+          symModified += 1;
+          const entry = tSymEntries.get(sid);
+          if (entry) items.modified.push(entry);
+        }
       }
       for (const sid of bSyms.keys()) {
-        if (!tSyms.has(sid)) symbolStatus.set(sid, "removed");
+        if (!tSyms.has(sid)) {
+          symbolStatus.set(sid, "removed");
+          symRemoved += 1;
+          const entry = bSymEntries.get(sid);
+          if (entry) items.removed.push(entry);
+        }
       }
     }
 
-    for (const id of baseMods.keys()) {
+    for (const [id, bm] of baseMods.entries()) {
       if (!targetMods.has(id)) {
         moduleStatus.set(id, "removed");
         removed += 1;
+        items.removed.push({ kind: "module", id: bm.id, name: bm.short_name || bm.module_name || bm.id, module: bm.id, context: bm.context, data: bm });
+        const bSymEntries = collectModuleSymbolEntries(bm);
+        for (const [sid, entry] of bSymEntries.entries()) {
+          symbolStatus.set(sid, "removed");
+          symRemoved += 1;
+          items.removed.push(entry);
+        }
       }
     }
 
@@ -414,6 +463,10 @@
       if (!bCtxEdges.has(k)) addedContextEdges.add(k);
     }
 
+    const sameCommit = Boolean(base && target && base.index === target.index);
+    const totalChanges = added + modified + removed + symAdded + symModified + symRemoved;
+    const identicalTree = totalChanges === 0 && addedModuleEdges.size === 0 && addedContextEdges.size === 0;
+
     const result = {
       moduleStatus,
       contextStatus,
@@ -421,6 +474,10 @@
       addedModuleEdges,
       addedContextEdges,
       counts: { added, modified, removed },
+      symbolCounts: { added: symAdded, modified: symModified, removed: symRemoved },
+      items,
+      sameCommit,
+      identicalTree,
     };
     state.diffCacheKey = key;
     state.diffCache = result;
@@ -478,8 +535,9 @@
       return entity.doc_summary ? PALETTE.green : PALETTE.amber;
     }
     if (lens === "adr" && state.adrRef) {
+      const targetDocId = normalizeDocId(state.adrRef);
       const refs = Array.isArray(entity.refs) ? entity.refs : [];
-      if (refs.includes(state.adrRef)) return PALETTE.hero;
+      if (refs.some((r) => normalizeDocId(r) === targetDocId)) return PALETTE.hero;
       return { fill: "#f8fafc", stroke: "#cbd5e1", text: "#94a3b8", style: "dashed" };
     }
     if (kind === "module" && !entity.is_populated) return PALETTE.slate;
@@ -575,32 +633,10 @@
     }
   }
 
-  function syncBranchPresetSelects() {
-    const presetA = document.getElementById("diff-branch-a");
-    const presetB = document.getElementById("diff-branch-b");
-    if (!presetA || !presetB) return;
-    const matchA = branches.find((b) => getBranchTipIndex(b) === state.baseIndex);
-    const matchB = branches.find((b) => getBranchTipIndex(b) === state.targetIndex);
-    if (matchA) presetA.value = matchA.name;
-    if (matchB) presetB.value = matchB.name;
-  }
-
   function populateDiffPickers() {
-    const presetsWrap = document.getElementById("diff-branch-presets");
-    const presetA = document.getElementById("diff-branch-a");
-    const presetB = document.getElementById("diff-branch-b");
     const baseSel = document.getElementById("diff-base-select");
     const targetSel = document.getElementById("diff-target-select");
-
-    if (presetsWrap && presetA && presetB) {
-      presetsWrap.hidden = branches.length <= 1;
-      clear(presetA);
-      clear(presetB);
-      for (const b of branches) {
-        presetA.appendChild(el("option", { value: b.name, text: b.name }));
-        presetB.appendChild(el("option", { value: b.name, text: b.name }));
-      }
-    }
+    if (!baseSel || !targetSel) return;
 
     const activeIndices = getActiveBranchIndices();
     const activeSet = new Set(activeIndices);
@@ -611,7 +647,6 @@
     state.targetIndex = clamp(state.targetIndex, 0, Math.max(0, commits.length - 1));
     baseSel.value = String(state.baseIndex);
     targetSel.value = String(state.targetIndex);
-    syncBranchPresetSelects();
   }
 
   function switchBranch(newBranchName) {
@@ -694,6 +729,9 @@
     state.adrRef = "";
     state.selected = null;
     state.blastRadius = false;
+    state.activeDocId = null;
+    state.docReturnState = null;
+    state.diffDrawerOpen = true;
     state.treemapMetric = "loc";
     state.treemapScope = { context: null, module: null };
     state.dsmScope = "contexts";
@@ -725,9 +763,11 @@
     const lensSel = document.getElementById("lens-select");
     const adrSel = document.getElementById("adr-select");
     const adrLabel = document.getElementById("adr-select-label");
+    const adrReaderBtn = document.getElementById("btn-open-adr-reader");
     if (lensSel) lensSel.value = "architecture";
     if (adrSel) adrSel.hidden = true;
     if (adrLabel) adrLabel.hidden = true;
+    if (adrReaderBtn) adrReaderBtn.hidden = true;
 
     document.querySelectorAll(".zoom-btn").forEach((btn) => {
       btn.setAttribute("aria-pressed", String(Number(btn.dataset.zoom) === 0));
@@ -768,8 +808,6 @@
     const slider = document.getElementById("time-slider");
     const baseSel = document.getElementById("diff-base-select");
     const targetSel = document.getElementById("diff-target-select");
-    const presetA = document.getElementById("diff-branch-a");
-    const presetB = document.getElementById("diff-branch-b");
     const swapBtn = document.getElementById("btn-diff-swap");
 
     if (branchSel) {
@@ -783,7 +821,6 @@
       if (state.mode === "diff") {
         state.targetIndex = state.commitIndex;
         targetSel.value = String(state.targetIndex);
-        syncBranchPresetSelects();
       }
       syncSliderProgress(slider);
       state.diffCache = null;
@@ -798,7 +835,6 @@
 
     baseSel.addEventListener("change", () => {
       state.baseIndex = Number(baseSel.value);
-      syncBranchPresetSelects();
       state.diffCache = null;
       renderAll();
     });
@@ -811,31 +847,10 @@
         slider.value = String(state.branchPos);
         syncSliderProgress(slider);
       }
-      syncBranchPresetSelects();
       state.diffCache = null;
       renderAll();
     });
 
-    if (presetA) {
-      presetA.addEventListener("change", () => {
-        const b = branches.find((br) => br.name === presetA.value);
-        if (!b) return;
-        state.baseIndex = getBranchTipIndex(b);
-        baseSel.value = String(state.baseIndex);
-        state.diffCache = null;
-        renderAll();
-      });
-    }
-    if (presetB) {
-      presetB.addEventListener("change", () => {
-        const b = branches.find((br) => br.name === presetB.value);
-        if (!b) return;
-        state.targetIndex = getBranchTipIndex(b);
-        targetSel.value = String(state.targetIndex);
-        state.diffCache = null;
-        renderAll();
-      });
-    }
     if (swapBtn) {
       swapBtn.addEventListener("click", () => {
         const tmp = state.baseIndex;
@@ -843,10 +858,17 @@
         state.targetIndex = tmp;
         baseSel.value = String(state.baseIndex);
         targetSel.value = String(state.targetIndex);
-        syncBranchPresetSelects();
         state.diffCache = null;
         renderAll();
-        announce("Swapped Diff A and B commits.");
+        announce("Swapped Base A and Target B commits.");
+      });
+    }
+
+    const diffDrawerToggle = document.getElementById("btn-toggle-diff-drawer");
+    if (diffDrawerToggle) {
+      diffDrawerToggle.addEventListener("click", () => {
+        state.diffDrawerOpen = !state.diffDrawerOpen;
+        renderDiffDrawer();
       });
     }
 
@@ -869,18 +891,26 @@
 
     const lensSel = document.getElementById("lens-select");
     const adrSel = document.getElementById("adr-select");
+    const adrReaderBtn = document.getElementById("btn-open-adr-reader");
     lensSel.addEventListener("change", () => {
       state.lens = lensSel.value;
       const showAdr = state.lens === "adr";
       adrSel.hidden = !showAdr;
       document.getElementById("adr-select-label").hidden = !showAdr;
       if (showAdr) populateAdrSelect();
+      if (adrReaderBtn) adrReaderBtn.hidden = !showAdr || !state.adrRef;
       renderAll();
     });
     adrSel.addEventListener("change", () => {
       state.adrRef = adrSel.value;
+      if (adrReaderBtn) adrReaderBtn.hidden = state.lens !== "adr" || !state.adrRef;
       renderAll();
     });
+    if (adrReaderBtn) {
+      adrReaderBtn.addEventListener("click", () => {
+        if (state.adrRef) openDocumentReader(state.adrRef);
+      });
+    }
 
     document.querySelectorAll(".zoom-btn").forEach((btn) => {
       btn.addEventListener("click", () => setSemanticZoom(Number(btn.dataset.zoom)));
@@ -1001,7 +1031,6 @@
     if (state.mode === "diff") {
       state.targetIndex = state.commitIndex;
       document.getElementById("diff-target-select").value = String(state.targetIndex);
-      syncBranchPresetSelects();
     }
     state.diffCache = null;
     renderAll();
@@ -1093,26 +1122,343 @@
     if (cyInstance) setTimeout(() => cyInstance.resize(), 60);
   }
 
+  // ── ADR / SPEC Canonicalization & Sanitized Reader Helpers ──────────────────
+  function normalizeDocId(refOrPath) {
+    const raw = String(refOrPath || "").trim();
+    if (!raw) return "";
+    const match = raw.match(/(ADR|SPEC)-\d+/i);
+    if (match) return match[0].toUpperCase();
+    return raw;
+  }
+
+  function isSafeMarkdownHref(rawHref) {
+    const trimmed = String(rawHref || "").trim();
+    if (!trimmed) return false;
+    if (/^https?:\/\//i.test(trimmed)) return true;
+    return !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed);
+  }
+
+  function isSafeRepoRelativePath(rawPath) {
+    const p = String(rawPath || "").trim();
+    if (!p || p.startsWith("/") || p.includes("\0")) return false;
+    if (/[\r\n\t]/.test(p)) return false;
+    const parts = p.split("/");
+    return !parts.some((seg) => seg === "..");
+  }
+
+  function appendInlineMarkdown(parent, text) {
+    const src = String(text || "");
+    const tokenRe = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\))/g;
+    let last = 0;
+    let match;
+    while ((match = tokenRe.exec(src)) !== null) {
+      if (match.index > last) {
+        parent.appendChild(document.createTextNode(src.slice(last, match.index)));
+      }
+      const tok = match[0];
+      if (tok.startsWith("`") && tok.endsWith("`")) {
+        parent.appendChild(el("code", { text: tok.slice(1, -1) }));
+      } else if (tok.startsWith("**") && tok.endsWith("**")) {
+        parent.appendChild(el("strong", { text: tok.slice(2, -2) }));
+      } else if (tok.startsWith("[")) {
+        const linkMatch = tok.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+        if (linkMatch) {
+          const label = linkMatch[1];
+          const href = linkMatch[2].trim();
+          if (isSafeMarkdownHref(href)) {
+            const attrs = { href, text: label };
+            if (/^https?:\/\//i.test(href)) {
+              attrs.rel = "noopener noreferrer";
+              attrs.target = "_blank";
+            }
+            parent.appendChild(el("a", attrs));
+          } else {
+            parent.appendChild(document.createTextNode(`${label} (blocked link)`));
+          }
+        } else {
+          parent.appendChild(document.createTextNode(tok));
+        }
+      }
+      last = tokenRe.lastIndex;
+    }
+    if (last < src.length) {
+      parent.appendChild(document.createTextNode(src.slice(last)));
+    }
+  }
+
+  function renderSafeMarkdown(markdownText) {
+    const root = el("article", { className: "doc-reader-body" });
+    const lines = String(markdownText || "").replace(/\r\n/g, "\n").split("\n");
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+
+      // Fenced code blocks.
+      if (line.trim().startsWith("```")) {
+        const codeLines = [];
+        i += 1;
+        while (i < lines.length && !lines[i].trim().startsWith("```")) {
+          codeLines.push(lines[i]);
+          i += 1;
+        }
+        i += 1;
+        root.appendChild(el("pre", { className: "code-block" }, el("code", { text: codeLines.join("\n") })));
+        continue;
+      }
+
+      // Skip blank lines between blocks.
+      if (!line.trim()) {
+        i += 1;
+        continue;
+      }
+
+      // Headings (# / ## / ###).
+      const headingMatch = line.match(/^(#{1,6})\s+(.*)$/);
+      if (headingMatch) {
+        const level = headingMatch[1].length;
+        const tag = level <= 1 ? "h4" : level === 2 ? "h5" : "h6";
+        const h = el(tag);
+        appendInlineMarkdown(h, headingMatch[2].trim());
+        root.appendChild(h);
+        i += 1;
+        continue;
+      }
+
+      // Blockquotes.
+      if (line.trim().startsWith(">")) {
+        const qLines = [];
+        while (i < lines.length && lines[i].trim().startsWith(">")) {
+          qLines.push(lines[i].trim().replace(/^>\s?/, ""));
+          i += 1;
+        }
+        const bq = el("blockquote");
+        appendInlineMarkdown(bq, qLines.join(" "));
+        root.appendChild(bq);
+        continue;
+      }
+
+      // Simple markdown pipe tables.
+      if (line.trim().startsWith("|") && i + 1 < lines.length && /^\s*\|?\s*[-:| ]+\|\s*$/.test(lines[i + 1])) {
+        const parseRow = (row) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+        const table = el("table");
+        const thead = el("thead");
+        const headTr = el("tr");
+        for (const cell of parseRow(line)) {
+          const th = el("th");
+          appendInlineMarkdown(th, cell);
+          headTr.appendChild(th);
+        }
+        thead.appendChild(headTr);
+        table.appendChild(thead);
+        const tbody = el("tbody");
+        i += 2;
+        while (i < lines.length && lines[i].trim().startsWith("|")) {
+          const tr = el("tr");
+          for (const cell of parseRow(lines[i])) {
+            const td = el("td");
+            appendInlineMarkdown(td, cell);
+            tr.appendChild(td);
+          }
+          tbody.appendChild(tr);
+          i += 1;
+        }
+        table.appendChild(tbody);
+        root.appendChild(table);
+        continue;
+      }
+
+      // Unordered lists.
+      if (/^\s*[-*]\s+/.test(line)) {
+        const ul = el("ul");
+        while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+          const li = el("li");
+          appendInlineMarkdown(li, lines[i].replace(/^\s*[-*]\s+/, ""));
+          ul.appendChild(li);
+          i += 1;
+        }
+        root.appendChild(ul);
+        continue;
+      }
+
+      // Ordered lists.
+      if (/^\s*\d+\.\s+/.test(line)) {
+        const ol = el("ol");
+        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+          const li = el("li");
+          appendInlineMarkdown(li, lines[i].replace(/^\s*\d+\.\s+/, ""));
+          ol.appendChild(li);
+          i += 1;
+        }
+        root.appendChild(ol);
+        continue;
+      }
+
+      // Paragraph accumulation.
+      const pLines = [];
+      while (
+        i < lines.length &&
+        lines[i].trim() &&
+        !lines[i].trim().startsWith("```") &&
+        !lines[i].trim().startsWith(">") &&
+        !/^(#{1,6})\s+/.test(lines[i]) &&
+        !/^\s*[-*]\s+/.test(lines[i]) &&
+        !/^\s*\d+\.\s+/.test(lines[i])
+      ) {
+        pLines.push(lines[i].trim());
+        i += 1;
+      }
+      const p = el("p");
+      appendInlineMarkdown(p, pLines.join(" "));
+      root.appendChild(p);
+    }
+    return root;
+  }
+
+  function resolveDocRecord(refOrPath) {
+    const docId = normalizeDocId(refOrPath);
+    const rawDoc = (documentsMap && docId && documentsMap[docId]) || null;
+    const commit = getActiveCommit();
+    const linkedContexts = [];
+    const linkedModules = [];
+    const linkedCommits = [];
+
+    if (commit) {
+      for (const ctx of commit.contexts || []) {
+        if ((ctx.refs || []).some((r) => normalizeDocId(r) === docId)) {
+          linkedContexts.push(ctx);
+        }
+      }
+      for (const mod of commit.modules || []) {
+        if ((mod.refs || []).some((r) => normalizeDocId(r) === docId)) {
+          linkedModules.push(mod);
+        }
+      }
+    }
+
+    const activeIndices = getActiveBranchIndices();
+    const candidateCommits = activeIndices.length ? activeIndices.map((idx) => commits[idx]).filter(Boolean) : commits;
+    const seenSha = new Set();
+    for (const c of candidateCommits) {
+      const refsMatch = (c.refs || []).some((r) => normalizeDocId(r) === docId);
+      const adrMatch = (c.adrs || []).some((p) => normalizeDocId(p) === docId);
+      const specMatch = (c.specs || []).some((p) => normalizeDocId(p) === docId);
+      if ((refsMatch || adrMatch || specMatch) && !seenSha.has(c.sha || c.index)) {
+        seenSha.add(c.sha || c.index);
+        linkedCommits.push(c);
+      }
+    }
+
+    return {
+      docId,
+      doc: rawDoc,
+      linkedContexts,
+      linkedModules,
+      linkedCommits,
+      expectedPath: (rawDoc && rawDoc.path) || (String(refOrPath || "").includes("/") ? String(refOrPath) : ""),
+    };
+  }
+
+  function openDocumentReader(refOrPath, { highlightInLens = false } = {}) {
+    const docId = normalizeDocId(refOrPath);
+    if (!docId) return;
+    if (!state.activeDocId) {
+      state.docReturnState = {
+        activeTab: state.activeTab,
+        lens: state.lens,
+        adrRef: state.adrRef,
+        selected: state.selected,
+      };
+    }
+    state.activeDocId = docId;
+
+    // Only change lens when explicitly requested by user action.
+    if (highlightInLens) {
+      state.lens = "adr";
+      state.adrRef = docId;
+      const lensSel = document.getElementById("lens-select");
+      const adrSel = document.getElementById("adr-select");
+      const adrLabel = document.getElementById("adr-select-label");
+      const adrReaderBtn = document.getElementById("btn-open-adr-reader");
+      if (lensSel) lensSel.value = "adr";
+      if (adrSel) adrSel.hidden = false;
+      if (adrLabel) adrLabel.hidden = false;
+      if (adrReaderBtn) adrReaderBtn.hidden = false;
+      populateAdrSelect();
+      renderActivePanel();
+    }
+
+    if (!state.inspectorOpen) toggleInspector(true);
+    renderInspector();
+    announce(`Opened document ${docId}`);
+  }
+
+  function closeDocumentReader() {
+    const ret = state.docReturnState;
+    state.activeDocId = null;
+    state.docReturnState = null;
+
+    if (ret) {
+      state.activeTab = ret.activeTab || "panel-graph";
+      state.lens = ret.lens || "architecture";
+      state.adrRef = ret.adrRef || "";
+      state.selected = ret.selected || null;
+
+      const lensSel = document.getElementById("lens-select");
+      const adrSel = document.getElementById("adr-select");
+      const adrLabel = document.getElementById("adr-select-label");
+      const adrReaderBtn = document.getElementById("btn-open-adr-reader");
+      const showAdr = state.lens === "adr";
+      if (lensSel) lensSel.value = state.lens;
+      if (adrSel) adrSel.hidden = !showAdr;
+      if (adrLabel) adrLabel.hidden = !showAdr;
+      if (adrReaderBtn) adrReaderBtn.hidden = !showAdr || !state.adrRef;
+      if (showAdr) populateAdrSelect();
+
+      const targetTab = document.querySelector(`[role="tab"][data-panel="${state.activeTab}"]`);
+      if (targetTab) {
+        document.querySelectorAll('[role="tab"]').forEach((t) => {
+          const isTarget = t === targetTab;
+          t.setAttribute("aria-selected", String(isTarget));
+          t.setAttribute("tabindex", isTarget ? "0" : "-1");
+          const panel = document.getElementById(t.dataset.panel);
+          if (panel) panel.hidden = !isTarget;
+        });
+      }
+    }
+
+    renderAll();
+    announce("Closed document reader");
+  }
+
   function populateAdrSelect() {
     const c = getActiveCommit();
     const sel = document.getElementById("adr-select");
+    const readerBtn = document.getElementById("btn-open-adr-reader");
     const refs = new Set();
     if (c) {
-      for (const r of c.adrs || []) refs.add(r);
-      for (const r of c.specs || []) refs.add(r);
-      for (const m of c.modules || []) for (const r of m.refs || []) refs.add(r);
-      for (const ctx of c.contexts || []) for (const r of ctx.refs || []) refs.add(r);
+      for (const r of c.adrs || []) { const id = normalizeDocId(r); if (id) refs.add(id); }
+      for (const r of c.specs || []) { const id = normalizeDocId(r); if (id) refs.add(id); }
+      for (const m of c.modules || []) for (const r of m.refs || []) { const id = normalizeDocId(r); if (id) refs.add(id); }
+      for (const ctx of c.contexts || []) for (const r of ctx.refs || []) { const id = normalizeDocId(r); if (id) refs.add(id); }
+    }
+    for (const k of Object.keys(documentsMap || {})) {
+      const id = normalizeDocId(k);
+      if (id) refs.add(id);
     }
     const sorted = Array.from(refs).sort();
     clear(sel);
     if (!sorted.length) {
       sel.appendChild(el("option", { value: "", text: "No ADR/SPEC refs" }));
       state.adrRef = "";
+      if (readerBtn) readerBtn.hidden = true;
       return;
     }
     for (const r of sorted) sel.appendChild(el("option", { value: r, text: r }));
-    if (!state.adrRef || !refs.has(state.adrRef)) state.adrRef = sorted[0];
+    const currentNorm = normalizeDocId(state.adrRef);
+    if (!currentNorm || !refs.has(currentNorm)) state.adrRef = sorted[0];
+    else state.adrRef = currentNorm;
     sel.value = state.adrRef;
+    if (readerBtn) readerBtn.hidden = state.lens !== "adr" || !state.adrRef;
   }
 
   // ── Master Render Dispatcher ────────────────────────────────────────────────
@@ -1165,9 +1511,95 @@
     banner.hidden = false;
   }
 
+  function renderDiffDrawer() {
+    const drawer = document.getElementById("diff-changes-drawer");
+    const body = document.getElementById("diff-drawer-body");
+    const countsPill = document.getElementById("diff-drawer-counts");
+    const toggleBtn = document.getElementById("btn-toggle-diff-drawer");
+    if (!drawer || !body || !countsPill || !toggleBtn) return;
+
+    if (state.mode !== "diff") {
+      drawer.hidden = true;
+      return;
+    }
+
+    drawer.hidden = false;
+    const diff = computeDiff(getBaseCommit(), getActiveCommit());
+    toggleBtn.textContent = state.diffDrawerOpen ? "Hide" : "Show";
+    toggleBtn.setAttribute("aria-expanded", String(state.diffDrawerOpen));
+    body.hidden = !state.diffDrawerOpen;
+
+    if (diff.sameCommit || diff.identicalTree) {
+      countsPill.className = "pill pill-slate";
+      countsPill.textContent = "Identical snapshots";
+    } else {
+      countsPill.className = "pill pill-amber";
+      countsPill.textContent = `+${diff.counts.added} / ~${diff.counts.modified} / -${diff.counts.removed} mod · +${diff.symbolCounts.added} / ~${diff.symbolCounts.modified} / -${diff.symbolCounts.removed} sym`;
+    }
+
+    clear(body);
+    if (diff.sameCommit) {
+      body.appendChild(el("div", {
+        className: "diff-identical-banner",
+        text: "Identical snapshots: Base A and Target B point to the same commit.",
+      }));
+      return;
+    }
+    if (diff.identicalTree) {
+      body.appendChild(el("div", {
+        className: "diff-identical-banner",
+        text: "Identical snapshots (Base and Target have the same tree).",
+      }));
+      return;
+    }
+
+    const groups = [
+      { key: "added", label: "Added (+)", cls: "is-added", items: diff.items.added },
+      { key: "modified", label: "Modified (~)", cls: "is-modified", items: diff.items.modified },
+      { key: "removed", label: "Removed (-)", cls: "is-removed", items: diff.items.removed },
+    ];
+    for (const grp of groups) {
+      if (!grp.items.length) continue;
+      const ul = el("ul", { className: "diff-change-list" });
+      for (const item of grp.items) {
+        const prefix = grp.key === "added" ? "+" : grp.key === "modified" ? "~" : "-";
+        const modShort = item.kind !== "module" && item.module ? String(item.module).split(".").pop() : "";
+        const btn = el("button", {
+          type: "button",
+          className: `diff-change-item ${grp.cls}`,
+          title: `${prefix} ${item.kind}: ${item.id}`,
+          onClick: () => {
+            selectEntity({
+              kind: item.kind,
+              id: item.id,
+              name: item.name,
+              module: item.module,
+              context: item.context,
+              data: item.data,
+            });
+            if (state.activeTab === "panel-graph" && cyInstance && !cyInstance.destroyed()) {
+              const node = cyInstance.getElementById(item.id);
+              if (node && node.length > 0) {
+                cyInstance.animate({ center: { eles: node } }, { duration: 220 });
+              }
+            }
+          },
+        },
+        el("span", { text: `${prefix} ${item.name}` }),
+        el("span", { className: "diff-change-item-sub", text: modShort ? `${item.kind} · ${modShort}` : item.kind }));
+        ul.appendChild(el("li", {}, btn));
+      }
+      body.appendChild(el("div", { className: "diff-change-group" },
+        el("h4", { className: "diff-change-group-title", text: `${grp.label} · ${grp.items.length}` }),
+        ul
+      ));
+    }
+  }
+
   function renderAll() {
     renderTimeBar();
     renderLensNoticeBanner();
+    renderDiffDrawer();
     if (state.lens === "adr") populateAdrSelect();
     renderActivePanel();
     renderInspector();
@@ -1206,18 +1638,35 @@
     const refsBox = document.getElementById("commit-refs");
     clear(refsBox);
     for (const r of (c.refs || []).slice(0, 4)) {
-      refsBox.appendChild(el("span", { className: "pill pill-purple", text: r }));
+      refsBox.appendChild(el("button", {
+        type: "button",
+        className: "pill pill-purple pill-btn",
+        title: "Open ADR/SPEC reader",
+        text: normalizeDocId(r),
+        onClick: () => openDocumentReader(r),
+      }));
     }
     const m = c.metrics || {};
-    document.getElementById("commit-delta").textContent =
+    const deltaEl = document.getElementById("commit-delta");
+    deltaEl.textContent =
       `+${m.added || 0}/~${m.modified || 0}/-${m.removed || 0} · ${m.total_symbols || 0} sym · ${m.total_tests || 0} tests`;
+    deltaEl.title = "Changes relative to commit parent[0]";
     if (state.mode === "diff") {
-      document.getElementById("diff-summary-badge").textContent =
-        `+${diff.counts.added} / ~${diff.counts.modified} / -${diff.counts.removed}`;
+      const diffBadge = document.getElementById("diff-summary-badge");
+      if (diff.sameCommit || diff.identicalTree) {
+        diffBadge.className = "pill pill-slate";
+        diffBadge.textContent = "Identical snapshots";
+      } else {
+        diffBadge.className = "pill pill-amber";
+        diffBadge.textContent =
+          `+${diff.counts.added} / ~${diff.counts.modified} / -${diff.counts.removed} mod · +${diff.symbolCounts.added} / ~${diff.symbolCounts.modified} / -${diff.symbolCounts.removed} sym`;
+      }
     }
   }
 
   function selectEntity(entity) {
+    state.activeDocId = null;
+    state.docReturnState = null;
     state.selected = entity;
     if (!state.inspectorOpen) toggleInspector(true);
     renderInspector();
@@ -2204,9 +2653,142 @@
     return { up, down };
   }
 
+  function renderDocumentReaderPanel(body, docId) {
+    const resolved = resolveDocRecord(docId);
+    const doc = resolved.doc;
+    const isHighlightingThis = state.lens === "adr" && normalizeDocId(state.adrRef) === resolved.docId;
+
+    const headerActions = el("div", { className: "doc-reader-header" },
+      el("button", {
+        type: "button",
+        id: "btn-doc-back",
+        className: "btn btn-sm",
+        text: "← Back",
+        onClick: () => closeDocumentReader(),
+      }),
+      el("button", {
+        type: "button",
+        id: "btn-doc-highlight-lens",
+        className: `btn btn-sm${isHighlightingThis ? " btn-active" : ""}`,
+        "aria-pressed": String(isHighlightingThis),
+        text: isHighlightingThis ? "Clear ADR Lens" : "Highlight on Graph (ADR Lens)",
+        onClick: () => {
+          if (isHighlightingThis) {
+            state.lens = (state.docReturnState && state.docReturnState.lens) || "architecture";
+            state.adrRef = (state.docReturnState && state.docReturnState.adrRef) || "";
+            const lensSel = document.getElementById("lens-select");
+            const adrSel = document.getElementById("adr-select");
+            const adrLabel = document.getElementById("adr-select-label");
+            const adrReaderBtn = document.getElementById("btn-open-adr-reader");
+            const showAdr = state.lens === "adr";
+            if (lensSel) lensSel.value = state.lens;
+            if (adrSel) adrSel.hidden = !showAdr;
+            if (adrLabel) adrLabel.hidden = !showAdr;
+            if (adrReaderBtn) adrReaderBtn.hidden = !showAdr || !state.adrRef;
+            renderActivePanel();
+            renderInspector();
+          } else {
+            openDocumentReader(resolved.docId, { highlightInLens: true });
+          }
+        },
+      })
+    );
+
+    if (repoRoot && doc && doc.path && isSafeRepoRelativePath(doc.path)) {
+      headerActions.appendChild(el("a", {
+        className: "btn btn-sm insp-link",
+        href: `vscode://file/${repoRoot.replace(/\/$/, "")}/${doc.path}:1`,
+        text: "Open Source",
+      }));
+    }
+    body.appendChild(headerActions);
+
+    const kindLabel = resolved.docId.startsWith("SPEC-") ? "SPEC" : "ADR";
+    body.appendChild(el("div", { className: "doc-reader-meta" },
+      el("div", { className: "pill-list" },
+        el("span", { className: "pill pill-purple", text: kindLabel }),
+        el("span", { className: "pill pill-dark mono", text: resolved.docId }),
+        doc && doc.status ? el("span", { className: "pill pill-green", text: String(doc.status) }) : null,
+        doc && doc.date ? el("span", { className: "pill pill-slate", text: formatHumanDate(doc.date, 0) || String(doc.date) }) : null
+      ),
+      doc && doc.title ? el("h3", { className: "doc-reader-meta-title", text: String(doc.title) }) : null,
+      resolved.expectedPath ? el("div", { className: "doc-reader-meta-path", text: resolved.expectedPath }) : null
+    ));
+
+    if (!doc || !doc.body) {
+      body.appendChild(el("div", { className: "doc-unavailable-card" },
+        el("strong", { text: `Document content unavailable for ${resolved.docId}` }),
+        resolved.expectedPath ? el("span", { className: "mono", text: `Expected path: ${resolved.expectedPath}` }) : null,
+        el("span", { text: "Rebuild index to embed ADR/SPEC documents in the atlas payload." })
+      ));
+    }
+
+    if (resolved.linkedContexts.length || resolved.linkedModules.length) {
+      const linksList = el("div", { className: "pill-list" });
+      for (const ctx of resolved.linkedContexts) {
+        linksList.appendChild(el("button", {
+          type: "button",
+          className: "pill pill-blue pill-btn",
+          text: `ctx: ${ctx.name || ctx.id}`,
+          onClick: () => selectEntity({ kind: "context", id: ctx.id, name: ctx.name || ctx.id, context: ctx.id, module: null, data: ctx }),
+        }));
+      }
+      for (const mod of resolved.linkedModules) {
+        linksList.appendChild(el("button", {
+          type: "button",
+          className: "pill pill-teal pill-btn",
+          text: `mod: ${mod.short_name || mod.module_name || mod.id}`,
+          onClick: () => selectEntity({ kind: "module", id: mod.id, name: mod.short_name || mod.module_name || mod.id, module: mod.id, context: mod.context, data: mod }),
+        }));
+      }
+      body.appendChild(el("div", { className: "insp-section" },
+        el("h4", { className: "insp-section-title", text: "Linked Contexts & Modules" }),
+        linksList
+      ));
+    }
+
+    if (resolved.linkedCommits.length) {
+      const commitUl = el("ul", { className: "history-list" });
+      for (const c of resolved.linkedCommits.slice().reverse().slice(0, 8)) {
+        commitUl.appendChild(el("li", {}, el("button", {
+          type: "button",
+          className: "btn history-btn",
+          onClick: () => {
+            const pos = getActiveBranchIndices().indexOf(c.index);
+            if (pos >= 0) {
+              state.branchPos = pos;
+              state.commitIndex = c.index;
+              const slider = document.getElementById("time-slider");
+              if (slider) {
+                slider.value = String(pos);
+                syncSliderProgress(slider);
+              }
+              state.diffCache = null;
+              renderAll();
+            }
+          },
+        },
+        el("span", { className: "pill pill-slate mono", text: c.short_sha || String(c.sha || "").slice(0, 7) }),
+        el("span", { className: "commit-subj", text: c.subject || "" }))));
+      }
+      body.appendChild(el("div", { className: "insp-section" },
+        el("h4", { className: "insp-section-title", text: "Linked Commits" }),
+        commitUl
+      ));
+    }
+
+    if (doc && doc.body) {
+      body.appendChild(renderSafeMarkdown(doc.body));
+    }
+  }
+
   function renderInspector() {
     const body = document.getElementById("inspector-body");
     clear(body);
+    if (state.activeDocId) {
+      renderDocumentReaderPanel(body, state.activeDocId);
+      return;
+    }
     const sel = state.selected;
     if (!sel) {
       body.appendChild(el("div", { className: "empty-state" },
@@ -2506,7 +3088,17 @@
       }
       for (const fn of m.functions || []) list.push({ label: fn.name, sub: `${m.short_name} · function`, kind: "function", id: fn.id, context: m.context, module: m.id, data: fn });
     }
-    for (const ref of [...(c.adrs || []), ...(c.specs || [])]) list.push({ label: ref, sub: "ADR / SPEC ref", kind: "ref", id: ref });
+    const seenRefs = new Set();
+    const pushRef = (raw) => {
+      const docId = normalizeDocId(raw);
+      if (!docId || seenRefs.has(docId)) return;
+      seenRefs.add(docId);
+      const doc = documentsMap && documentsMap[docId];
+      const sub = (doc && doc.path) || (String(raw).includes("/") ? String(raw) : "ADR / SPEC ref");
+      list.push({ label: docId, sub, kind: "ref", id: docId });
+    };
+    for (const ref of [...(c.adrs || []), ...(c.specs || [])]) pushRef(ref);
+    for (const docId of Object.keys(documentsMap || {})) pushRef(docId);
     return list;
   }
 
@@ -2539,13 +3131,7 @@
         onClick: () => {
           document.getElementById("search-dialog").close();
           if (it.kind === "ref") {
-            state.lens = "adr";
-            state.adrRef = it.id;
-            document.getElementById("lens-select").value = "adr";
-            document.getElementById("adr-select").hidden = false;
-            document.getElementById("adr-select-label").hidden = false;
-            populateAdrSelect();
-            renderAll();
+            openDocumentReader(it.id);
           } else {
             selectEntity({ kind: it.kind, id: it.id, name: it.label, module: it.module, context: it.context, data: it.data });
           }
