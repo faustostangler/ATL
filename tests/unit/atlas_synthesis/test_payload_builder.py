@@ -1907,3 +1907,97 @@ def test_build_atlas_payload_branch_tie_break_by_name_ascending() -> None:
         ("feat/beta", 1, "#b1"),
         ("feat/zeta", 2, "#b2"),
     ]
+
+
+def test_build_atlas_payload_project_docs_available_fallback_and_truncation() -> None:
+    """Verify project_docs extracts heading title, fallback path/name, and 12000-char cap."""
+    sha1 = "a" * 40
+    c1 = _commit(sha1)
+    s1 = RepoSnapshot(rev=sha1, commit_sha=sha1)
+    readme_text = "# Code Atlas (ATL)\n\nOverview body."
+    context_map_text = "No heading here, plain overview."
+    glossary_text = "# Glossary\n\n" + ("term " * 3000)
+    sources: dict[tuple[str, str], str] = {
+        (sha1, "README.md"): readme_text,
+        (sha1, "docs/CONTEXT-MAP.md"): context_map_text,
+        (sha1, "docs/GLOSSARY.md"): glossary_text,
+    }
+
+    payload = build_atlas_payload(
+        commits=(c1,),
+        snapshots=(s1,),
+        deltas_list=((),),
+        source_lookup=lambda rev, path: sources.get((rev, path)),
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    project_docs = payload["commits"][0]["project_docs"]
+    assert project_docs["readme"] == {
+        "status": "available",
+        "path": "README.md",
+        "commit_sha": sha1[:7],
+        "title": "Code Atlas (ATL)",
+        "body": readme_text,
+        "truncated": False,
+        "total_chars": len(readme_text),
+    }
+    assert project_docs["context_map"] == {
+        "status": "available",
+        "path": "docs/CONTEXT-MAP.md",
+        "commit_sha": sha1[:7],
+        "title": "CONTEXT-MAP.md",
+        "body": context_map_text,
+        "truncated": False,
+        "total_chars": len(context_map_text),
+    }
+    assert project_docs["glossary"]["status"] == "available"
+    assert project_docs["glossary"]["path"] == "docs/GLOSSARY.md"
+    assert project_docs["glossary"]["commit_sha"] == sha1[:7]
+    assert project_docs["glossary"]["title"] == "Glossary"
+    assert project_docs["glossary"]["truncated"] is True
+    assert project_docs["glossary"]["total_chars"] == len(glossary_text)
+    assert len(project_docs["glossary"]["body"]) == 12000
+    assert project_docs["glossary"]["body"] == glossary_text[:12000]
+
+
+def test_build_atlas_payload_project_docs_absent_when_missing_or_no_lookup() -> None:
+    """Verify project_docs emits explicit absent records when files or source_lookup are absent."""
+    sha1 = "b" * 40
+    c1 = _commit(sha1)
+    s1 = RepoSnapshot(rev=sha1, commit_sha=sha1)
+    expected_absent = {
+        "status": "absent",
+        "path": "",
+        "commit_sha": sha1[:7],
+        "title": "",
+        "body": "",
+        "truncated": False,
+        "total_chars": 0,
+    }
+
+    payload_no_lookup = build_atlas_payload(
+        commits=(c1,),
+        snapshots=(s1,),
+        deltas_list=((),),
+        source_lookup=None,
+        generated_at="2027-01-01T00:00:00Z",
+    )
+    assert payload_no_lookup["commits"][0]["project_docs"] == {
+        "readme": expected_absent,
+        "context_map": expected_absent,
+        "glossary": expected_absent,
+    }
+
+    sources: dict[tuple[str, str], str] = {}
+    payload_empty_repo = build_atlas_payload(
+        commits=(c1,),
+        snapshots=(s1,),
+        deltas_list=((),),
+        source_lookup=lambda rev, path: sources.get((rev, path)),
+        generated_at="2027-01-01T00:00:00Z",
+    )
+    assert payload_empty_repo["commits"][0]["project_docs"] == {
+        "readme": expected_absent,
+        "context_map": expected_absent,
+        "glossary": expected_absent,
+    }
