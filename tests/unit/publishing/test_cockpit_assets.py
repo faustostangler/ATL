@@ -119,3 +119,16 @@ def test_loading_overlay_markup_styles_and_js_hooks() -> None:
 
     assert "function showLoadingOverlay(" in js
     assert "function hideLoadingOverlay(" in js
+
+
+def test_repo_dialog_supports_local_path_or_remote_git_url() -> None:
+    """Modal copy, pill title tooltip, and loading label reflect local path or Git URL."""
+    html = _read_asset(TEMPLATE_PATH)
+    css = _read_asset(CSS_PATH)
+    js = _read_asset(JS_PATH)
+
+    assert "Local Path or Git URL" in html
+    assert "https://github.com/owner/repo" in html
+    assert "pill.title = text;" in js
+    assert "Cloning & analyzing" in js
+    assert "white-space: nowrap;" in css

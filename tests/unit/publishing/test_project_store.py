@@ -15,7 +15,9 @@ from atl.publishing.domain.errors import InvalidSlugError
 from atl.publishing.domain.project_store import (
     build_project_slug,
     compute_branch_tips_fingerprint,
+    derive_repo_name_from_url,
     is_cache_fresh,
+    is_remote_git_url,
     validate_project_slug,
 )
 
@@ -168,3 +170,52 @@ def test_is_cache_fresh_semantics() -> None:
     assert is_cache_fresh("abc", "abc", force_rebuild=True) is False
     assert is_cache_fresh("abc", "xyz") is False
     assert is_cache_fresh(None, "abc") is False
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com/faustostangler/FLY",
+        "https://github.com/faustostangler/FLY.git",
+        "http://example.com/org/repo.git",
+        "ssh://git@github.com/org/repo.git",
+        "git@github.com:faustostangler/FLY.git",
+    ],
+)
+def test_is_remote_git_url_accepts_valid_remotes(url: str) -> None:
+    """Valid https, http, ssh, and SCP-style git URLs are accepted."""
+    assert is_remote_git_url(url) is True
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "/home/user/repo",
+        "relative/path",
+        "file:///tmp/repo.git",
+        "ext::sh -c whoami",
+        "-u/tmp/evil",
+        "https://github.com/owner/repo with space",
+        "https://github.com/owner/repo\nnewline",
+        "https://",
+    ],
+)
+def test_is_remote_git_url_rejects_unsafe_or_local_inputs(value: str) -> None:
+    """Local paths, file/ext schemes, leading dashes, and whitespace are rejected."""
+    assert is_remote_git_url(value) is False
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://github.com/faustostangler/FLY", "FLY"),
+        ("https://github.com/faustostangler/FLY.git", "FLY"),
+        ("https://github.com/faustostangler/FLY/", "FLY"),
+        ("git@github.com:faustostangler/my-repo.git", "my-repo"),
+        ("ssh://git@host/org/sub/pkg.git", "pkg"),
+    ],
+)
+def test_derive_repo_name_from_url_extracts_clean_name(url: str, expected: str) -> None:
+    """Repository names are extracted cleanly without trailing slashes or `.git`."""
+    assert derive_repo_name_from_url(url) == expected
