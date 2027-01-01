@@ -18,6 +18,7 @@ _METADATA_FILE = "project.json"
 _PAYLOAD_FILE = "atlas_data.json"
 _STATE_FILE = ".atlas_state.json"
 _OFFLINE_HTML_FILE = "atlas.html"
+_REGISTRY_FILE = "registry.json"
 
 
 class FilesystemProjectCacheStore:
@@ -80,6 +81,12 @@ class FilesystemProjectCacheStore:
         has_offline = (project_dir / _OFFLINE_HTML_FILE).is_file() or bool(
             raw.get("has_offline_html", False)
         )
+        source_kind_raw = raw.get("source_kind", "local")
+        source_kind: Literal["local", "remote"] = (
+            cast(Literal["local", "remote"], source_kind_raw)
+            if source_kind_raw in ("local", "remote")
+            else "local"
+        )
         return ProjectMetadata(
             slug=str(raw.get("slug", slug)),
             repo_path=str(raw.get("repo_path", "")),
@@ -89,6 +96,8 @@ class FilesystemProjectCacheStore:
             updated_at=str(raw.get("updated_at", "")),
             status=status,
             has_offline_html=has_offline,
+            source_kind=source_kind,
+            source_url=str(raw.get("source_url", "")),
         )
 
     def load_payload(self, slug: str) -> dict[str, Any] | None:
@@ -150,6 +159,41 @@ class FilesystemProjectCacheStore:
                 raise ProjectStoreError(f"Failed updating metadata for {slug!r}: {exc}") from exc
 
         return html_path
+
+    def load_workspace_roots(self) -> list[str]:
+        """Load persisted tracked local workspace roots from `registry.json`."""
+        registry_path = self._data_dir / _REGISTRY_FILE
+        if not registry_path.is_file():
+            return []
+
+        try:
+            raw: Any = json.loads(registry_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return []
+
+        if not isinstance(raw, dict):
+            return []
+
+        roots = raw.get("workspace_roots", [])
+        if not isinstance(roots, list):
+            return []
+
+        return sorted({item for item in roots if isinstance(item, str) and item.strip()})
+
+    def add_workspace_root(self, root_path: str) -> list[str]:
+        """Persist a deduplicated workspace root path in `registry.json`."""
+        resolved = Path(root_path).expanduser().resolve().as_posix()
+        current = set(self.load_workspace_roots())
+        current.add(resolved)
+        updated = sorted(current)
+
+        self._data_dir.mkdir(parents=True, exist_ok=True)
+        registry_path = self._data_dir / _REGISTRY_FILE
+        registry_path.write_text(
+            json.dumps({"workspace_roots": updated}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        return updated
 
 
 __all__: list[str] = ["FilesystemProjectCacheStore"]

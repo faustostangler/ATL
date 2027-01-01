@@ -77,12 +77,28 @@ class ProjectCacheStorePort(Protocol):
         """Persist self-contained offline `atlas.html` and return its path."""
         ...
 
+    def load_workspace_roots(self) -> list[str]:
+        """Return sorted tracked local workspace root directories."""
+        ...
+
+    def add_workspace_root(self, root_path: str) -> list[str]:
+        """Persist and return updated sorted tracked local workspace roots."""
+        ...
+
 
 class WorkspaceServicePort(Protocol):
     """Port interface consumed by the Workspace Server HTTP layer."""
 
     def list_projects(self) -> list[ProjectMetadata]:
         """Return discovered and cached workspace repositories."""
+        ...
+
+    def list_workspace_roots(self) -> list[str]:
+        """Return tracked local workspace root directories."""
+        ...
+
+    def add_workspace_root(self, dir_path: str) -> list[ProjectMetadata]:
+        """Register a local workspace root directory and return updated projects."""
         ...
 
     def load_project(self, repo_path: str, *, force_rebuild: bool = False) -> dict[str, Any]:
