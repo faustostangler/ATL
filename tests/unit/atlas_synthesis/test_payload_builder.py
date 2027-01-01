@@ -846,7 +846,7 @@ def test_build_atlas_payload_emits_structured_and_undeclared_context_docs() -> N
         "outputs": "",
         "non_responsibilities": "",
         "see_also": [],
-        "source_path": "",
+        "source_path": "src/acme/beta/worker.py",
         "source_line": 0,
     }
     modules = {m["module_name"]: m for m in payload["commits"][0]["modules"]}

@@ -39,6 +39,7 @@ from atl.contracts.ast_types import (
     ConstantInfo,
     FieldInfo,
     FunctionInfo,
+    ImportEvidence,
     ModuleSnapshot,
     TestModuleInfo,
     TypeAliasInfo,
@@ -135,8 +136,8 @@ def _extract_imports(
     module_name: str,
     is_package: bool,
     root_pkg: str,
-) -> tuple[tuple[str, ...], tuple[str, ...], dict[str, str]]:
-    """Extract sorted internal imports, external roots, and local alias origins.
+) -> tuple[tuple[str, ...], tuple[str, ...], dict[str, str], tuple[ImportEvidence, ...]]:
+    """Extract internal imports, external roots, alias origins, and import evidences.
 
     Args:
         tree: Parsed `ast.Module` node.
@@ -145,13 +146,14 @@ def _extract_imports(
         root_pkg: Top-level package name separating internal from external imports.
 
     Returns:
-        Tuple `(internal_imports, external_imports, symbol_origin_map)`.
+        Tuple `(internal_imports, external_imports, symbol_origin_map, import_evidences)`.
     """
 
-    # Walk AST to separate internal and external imports and record local alias origins.
+    # Walk AST to separate internal/external imports and record exact import evidences.
     internal: set[str] = set()
     external: set[str] = set()
     symbol_map: dict[str, str] = {}
+    evidences: set[ImportEvidence] = set()
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -159,10 +161,20 @@ def _extract_imports(
                 name = alias.name
                 asname = alias.asname or name.split(".")[0]
                 symbol_map[asname] = name
-                if name == root_pkg or name.startswith(f"{root_pkg}."):
+                is_internal = name == root_pkg or name.startswith(f"{root_pkg}.")
+                if is_internal:
                     internal.add(name)
                 else:
                     external.add(name.split(".")[0])
+                evidences.add(
+                    ImportEvidence(
+                        target_module=name,
+                        symbols=(alias.asname or name.split(".")[-1],),
+                        lineno=max(1, node.lineno),
+                        kind="import",
+                        resolution="resolved" if is_internal else "external",
+                    )
+                )
         elif isinstance(node, ast.ImportFrom):
             resolved: str | None
             if node.level > 0:
@@ -180,13 +192,30 @@ def _extract_imports(
             else:
                 external.add(resolved.split(".")[0])
 
+            has_star = any(alias.name == "*" for alias in node.names)
+            syms = (
+                ("*",) if has_star else tuple(sorted(a.name for a in node.names if a.name != "*"))
+            )
+            evidences.add(
+                ImportEvidence(
+                    target_module=resolved,
+                    symbols=syms,
+                    lineno=max(1, node.lineno),
+                    kind="import_from",
+                    resolution="resolved" if is_internal else "external",
+                )
+            )
+
             for alias in node.names:
                 if alias.name == "*":
                     continue
                 asname = alias.asname or alias.name
                 symbol_map[asname] = alias.name if is_internal else f"{resolved}.{alias.name}"
 
-    return tuple(sorted(internal)), tuple(sorted(external)), symbol_map
+    sorted_evidences = tuple(
+        sorted(evidences, key=lambda e: (e.target_module, e.lineno, e.kind, e.symbols))
+    )
+    return tuple(sorted(internal)), tuple(sorted(external)), symbol_map, sorted_evidences
 
 
 def _cyclomatic_complexity(node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
@@ -516,7 +545,7 @@ class PythonAstExtractor:
         module_name = _path_to_module(repo_path, src_root)
         is_package = posixpath.basename(repo_path.replace("\\", "/")) == "__init__.py"
         context, layer = classify_context_and_layer(module_name, root_pkg, zone_policy)
-        internal_imports, external_imports, symbol_map = _extract_imports(
+        internal_imports, external_imports, symbol_map, import_evidences = _extract_imports(
             tree, module_name, is_package, root_pkg
         )
         comments_by_line = _extract_comments_by_line(source)
@@ -585,6 +614,7 @@ class PythonAstExtractor:
             internal_imports=internal_imports,
             external_imports=external_imports,
             is_generated=is_generated_or_asset_path(repo_path),
+            import_evidences=import_evidences,
         )
 
     def extract_test_module(
@@ -682,7 +712,7 @@ class PythonAstExtractor:
         except SyntaxError:
             return None
 
-        _, _, symbol_map = _extract_imports(tree, module_name, is_package, root_pkg)
+        _, _, symbol_map, _ = _extract_imports(tree, module_name, is_package, root_pkg)
         comments_by_line = _extract_comments_by_line(source)
         target: ast.FunctionDef | ast.AsyncFunctionDef | None = None
 

@@ -46,6 +46,7 @@ from atl.contracts.ast_types import (
     DocInfo,
     FieldInfo,
     FunctionInfo,
+    ImportEvidence,
     ModuleSnapshot,
     TestModuleInfo,
     TypeAliasInfo,
@@ -348,14 +349,16 @@ class TypeScriptJsExtractor:
         self,
         root: Node,
         source_bytes: bytes,
-    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-        """Extract relative `internal_imports` and bare `external_imports`."""
+    ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[ImportEvidence, ...]]:
+        """Extract relative `internal_imports`, bare `external_imports`, and import evidences."""
 
         # Inspect ES `import` statements and CommonJS `require(...)` calls.
         internal: set[str] = set()
         external: set[str] = set()
+        evidences: set[ImportEvidence] = set()
         for sub in _walk_nodes(root):
             specifier = ""
+            kind = "import"
             if sub.type == "import_statement":
                 src_node = sub.child_by_field_name("source")
                 specifier = _strip_quotes(_node_text(src_node, source_bytes))
@@ -367,13 +370,25 @@ class TypeScriptJsExtractor:
                         first = args.named_children[0]
                         if first.type == "string":
                             specifier = _strip_quotes(_node_text(first, source_bytes))
+                            kind = "require"
             if not specifier:
                 continue
-            if specifier.startswith("./") or specifier.startswith("../"):
+            is_internal = specifier.startswith("./") or specifier.startswith("../")
+            if is_internal:
                 internal.add(specifier)
             else:
                 external.add(specifier)
-        return tuple(sorted(internal)), tuple(sorted(external))
+            evidences.add(
+                ImportEvidence(
+                    target_module=specifier,
+                    symbols=(),
+                    lineno=sub.start_point[0] + 1,
+                    kind=kind,
+                    resolution="resolved" if is_internal else "external",
+                )
+            )
+        sorted_evidences = tuple(sorted(evidences, key=lambda e: (e.target_module, e.lineno)))
+        return tuple(sorted(internal)), tuple(sorted(external)), sorted_evidences
 
     def _extract_function_info(
         self,
@@ -580,7 +595,9 @@ class TypeScriptJsExtractor:
         # Derive module identity, architectural context/layer, and imports.
         module_name = _path_to_dotted_module(repo_path, src_root)
         context, layer = classify_context_and_layer(module_name, root_pkg, zone_policy)
-        internal_imports, external_imports = self._extract_imports_and_requires(root, source_bytes)
+        internal_imports, external_imports, import_evidences = self._extract_imports_and_requires(
+            root, source_bytes
+        )
         mod_doc = _first_doc_comment_in_file(root, source_bytes)
 
         classes: list[ClassInfo] = []
@@ -633,6 +650,7 @@ class TypeScriptJsExtractor:
             internal_imports=internal_imports,
             external_imports=external_imports,
             is_generated=is_generated_or_asset_path(repo_path),
+            import_evidences=import_evidences,
         )
 
     def extract_test_module(
@@ -648,7 +666,7 @@ class TypeScriptJsExtractor:
 
         source_bytes = source.encode("utf-8")
         root = self._parser_for_path(repo_path).parse(source_bytes).root_node
-        internal_imports, _ = self._extract_imports_and_requires(root, source_bytes)
+        internal_imports, _, _ = self._extract_imports_and_requires(root, source_bytes)
         test_names = sorted({match.group(2) for match in _TS_TEST_NAME_RE.finditer(source)})
         if not test_names:
             return None
@@ -721,21 +739,33 @@ class GoExtractor:
         self,
         root: Node,
         source_bytes: bytes,
-    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[ImportEvidence, ...]]:
         """Collect Go import paths separating relative paths from module/stdlib imports."""
         internal: set[str] = set()
         external: set[str] = set()
+        evidences: set[ImportEvidence] = set()
         for sub in _walk_nodes(root):
             if sub.type == "import_spec":
                 path_node = sub.child_by_field_name("path")
                 spec = _strip_quotes(_node_text(path_node, source_bytes))
                 if not spec:
                     continue
-                if spec.startswith("./") or spec.startswith("../"):
+                is_internal = spec.startswith("./") or spec.startswith("../")
+                if is_internal:
                     internal.add(spec)
                 else:
                     external.add(spec)
-        return tuple(sorted(internal)), tuple(sorted(external))
+                evidences.add(
+                    ImportEvidence(
+                        target_module=spec,
+                        symbols=(),
+                        lineno=sub.start_point[0] + 1,
+                        kind="import",
+                        resolution="resolved" if is_internal else "external",
+                    )
+                )
+        sorted_evidences = tuple(sorted(evidences, key=lambda e: (e.target_module, e.lineno)))
+        return tuple(sorted(internal)), tuple(sorted(external)), sorted_evidences
 
     def _extract_function_info(
         self,
@@ -785,7 +815,9 @@ class GoExtractor:
         root = _get_parser("go").parse(source_bytes).root_node
         module_name = _path_to_dotted_module(repo_path, src_root)
         context, layer = classify_context_and_layer(module_name, root_pkg, zone_policy)
-        internal_imports, external_imports = self._extract_imports(root, source_bytes)
+        internal_imports, external_imports, import_evidences = self._extract_imports(
+            root, source_bytes
+        )
         mod_doc = _first_doc_comment_in_file(root, source_bytes)
 
         structs: dict[str, ClassInfo] = {}
@@ -952,6 +984,7 @@ class GoExtractor:
             internal_imports=internal_imports,
             external_imports=external_imports,
             is_generated=is_generated_or_asset_path(repo_path),
+            import_evidences=import_evidences,
         )
 
     def extract_test_module(
@@ -977,7 +1010,7 @@ class GoExtractor:
         if not test_names:
             return None
 
-        internal_imports, _ = self._extract_imports(root, source_bytes)
+        internal_imports, _, _ = self._extract_imports(root, source_bytes)
         return TestModuleInfo(
             module=_path_to_dotted_module(repo_path, ""),
             path=repo_path.replace("\\", "/"),
@@ -1048,20 +1081,32 @@ class RustExtractor:
         self,
         root: Node,
         source_bytes: bytes,
-    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[ImportEvidence, ...]]:
         """Separate `crate::`/`super::`/`self::` imports from external crate imports."""
         internal: set[str] = set()
         external: set[str] = set()
+        evidences: set[ImportEvidence] = set()
         for sub in _walk_nodes(root):
             if sub.type == "use_declaration":
                 arg = _node_text(sub.child_by_field_name("argument"), source_bytes).strip()
                 if not arg:
                     continue
-                if arg.startswith(("crate::", "super::", "self::")):
+                is_internal = arg.startswith(("crate::", "super::", "self::"))
+                if is_internal:
                     internal.add(arg)
                 else:
                     external.add(arg)
-        return tuple(sorted(internal)), tuple(sorted(external))
+                evidences.add(
+                    ImportEvidence(
+                        target_module=arg,
+                        symbols=(),
+                        lineno=sub.start_point[0] + 1,
+                        kind="import",
+                        resolution="resolved" if is_internal else "external",
+                    )
+                )
+        sorted_evidences = tuple(sorted(evidences, key=lambda e: (e.target_module, e.lineno)))
+        return tuple(sorted(internal)), tuple(sorted(external)), sorted_evidences
 
     def _extract_function_info(
         self,
@@ -1111,7 +1156,9 @@ class RustExtractor:
         root = _get_parser("rust").parse(source_bytes).root_node
         module_name = _path_to_dotted_module(repo_path, src_root)
         context, layer = classify_context_and_layer(module_name, root_pkg, zone_policy)
-        internal_imports, external_imports = self._extract_imports(root, source_bytes)
+        internal_imports, external_imports, import_evidences = self._extract_imports(
+            root, source_bytes
+        )
         mod_doc = _first_doc_comment_in_file(root, source_bytes)
 
         items: dict[str, ClassInfo] = {}
@@ -1281,6 +1328,7 @@ class RustExtractor:
             internal_imports=internal_imports,
             external_imports=external_imports,
             is_generated=is_generated_or_asset_path(repo_path),
+            import_evidences=import_evidences,
         )
 
     def extract_test_module(
@@ -1306,7 +1354,7 @@ class RustExtractor:
         if not test_names:
             return None
 
-        internal_imports, _ = self._extract_imports(root, source_bytes)
+        internal_imports, _, _ = self._extract_imports(root, source_bytes)
         return TestModuleInfo(
             module=_path_to_dotted_module(repo_path, ""),
             path=repo_path.replace("\\", "/"),
