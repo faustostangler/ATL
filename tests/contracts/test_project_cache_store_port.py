@@ -24,6 +24,49 @@ class InMemoryProjectCacheStore:
         self._html: dict[str, str] = {}
         self._workspace_roots: set[str] = set()
         self._discovered_index: list[ProjectMetadata] = []
+        self._aliases: dict[str, str] = {}
+        self._hidden_paths: set[str] = set()
+
+    def load_project_aliases(self) -> dict[str, str]:
+        """Return persisted project display-name aliases keyed by slug."""
+        return dict(self._aliases)
+
+    def set_project_alias(self, slug: str, display_name: str) -> dict[str, str]:
+        """Set or remove a project display-name alias keyed by validated slug."""
+        from atl.publishing.domain.project_store import validate_project_slug
+
+        valid = validate_project_slug(slug)
+        cleaned = display_name.strip()
+        if cleaned:
+            self._aliases[valid] = cleaned
+        else:
+            self._aliases.pop(valid, None)
+        return dict(self._aliases)
+
+    def load_hidden_paths(self) -> list[str]:
+        """Return sorted hidden repository paths."""
+        return sorted(self._hidden_paths)
+
+    def hide_project_path(self, repo_path: str) -> list[str]:
+        """Hide a repository path from repertoire listing."""
+        self._hidden_paths.add(repo_path)
+        return sorted(self._hidden_paths)
+
+    def unhide_project_path(self, repo_path: str) -> list[str]:
+        """Unhide a repository path so it reappears in repertoire listing."""
+        self._hidden_paths.discard(repo_path)
+        return sorted(self._hidden_paths)
+
+    def delete_project_cache(self, slug: str) -> bool:
+        """Delete cached project artifacts for a validated slug."""
+        from atl.publishing.domain.project_store import validate_project_slug
+
+        valid = validate_project_slug(slug)
+        existed = valid in self._meta or valid in self._payloads or valid in self._html
+        self._meta.pop(valid, None)
+        self._payloads.pop(valid, None)
+        self._html.pop(valid, None)
+        return existed
 
     def load_discovered_index(self) -> list[ProjectMetadata]:
         """Return cached discovered workspace repository metadata."""
@@ -233,3 +276,47 @@ def test_project_cache_store_discovered_index_roundtrip(
     cache_store.save_discovered_index(first_batch[:1])
     replaced = cache_store.load_discovered_index()
     assert [p.slug for p in replaced] == ["alpha-1111aaaa"]
+
+
+def test_project_cache_store_aliases_hidden_paths_metadata_and_delete(
+    cache_store: ProjectCacheStorePort,
+) -> None:
+    """Store persists aliases, hidden paths, extended metadata, and safe cache deletion."""
+    meta = ProjectMetadata(
+        slug="meta-1234abcd",
+        repo_path="/repos/meta",
+        repo_name="meta",
+        brand_mark="MT",
+        branch_tips_fingerprint="fp-meta",
+        updated_at="2027-01-01T00:00:00+00:00",
+        display_name="Meta Atlas",
+        last_accessed_at="2027-01-01T01:00:00+00:00",
+    )
+    payload = {"repo_name": "meta", "commits": []}
+    cache_store.save_project(meta, payload)
+
+    loaded = cache_store.load_metadata(meta.slug)
+    assert loaded is not None
+    assert loaded.display_name == "Meta Atlas"
+    assert loaded.last_accessed_at == "2027-01-01T01:00:00+00:00"
+    assert loaded.payload_size_bytes >= 0
+
+    assert cache_store.load_project_aliases() == {}
+    aliases = cache_store.set_project_alias(meta.slug, "Renamed Meta")
+    assert aliases == {meta.slug: "Renamed Meta"}
+    assert cache_store.load_project_aliases() == {meta.slug: "Renamed Meta"}
+
+    assert cache_store.load_hidden_paths() == []
+    hidden = cache_store.hide_project_path("/repos/meta")
+    assert hidden == ["/repos/meta"]
+    assert cache_store.load_hidden_paths() == ["/repos/meta"]
+    unhidden = cache_store.unhide_project_path("/repos/meta")
+    assert unhidden == []
+
+    assert cache_store.delete_project_cache(meta.slug) is True
+    assert cache_store.delete_project_cache(meta.slug) is False
+    assert cache_store.load_metadata(meta.slug) is None
+    assert cache_store.load_payload(meta.slug) is None
+
+    with pytest.raises(InvalidSlugError):
+        cache_store.delete_project_cache("../escape")

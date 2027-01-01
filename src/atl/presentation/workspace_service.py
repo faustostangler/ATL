@@ -9,7 +9,7 @@ and optional GitHub REST API fallback. All cached artifacts live under
 
 import threading
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -60,6 +60,23 @@ _SKIP_SCAN_DIRS = frozenset(
         "data",
     }
 )
+
+
+_MAX_DISPLAY_NAME_LENGTH = 80
+
+
+def _validate_display_name(display_name: str) -> str:
+    """Validate and normalize a user-supplied repertoire display name."""
+    if not isinstance(display_name, str):
+        raise ValueError("display_name must be a string")
+    cleaned = display_name.strip()
+    if not cleaned:
+        raise ValueError("display_name must not be empty")
+    if len(cleaned) > _MAX_DISPLAY_NAME_LENGTH:
+        raise ValueError(f"display_name must be <= {_MAX_DISPLAY_NAME_LENGTH} characters")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise ValueError("display_name must not contain control characters")
+    return cleaned
 
 
 def discover_git_repositories(workspace_dir: Path, *, max_depth: int = 2) -> list[Path]:
@@ -335,6 +352,7 @@ class WorkspaceProjectService:
             raise
 
         now_iso = datetime.now(UTC).isoformat()
+        aliases = self._store.load_project_aliases()
         metadata = ProjectMetadata(
             slug=slug,
             repo_path=url,
@@ -346,11 +364,14 @@ class WorkspaceProjectService:
             has_offline_html=cached_meta.has_offline_html if cached_meta is not None else False,
             source_kind="remote",
             source_url=url,
+            display_name=aliases.get(slug, cached_meta.display_name if cached_meta else ""),
+            last_accessed_at=now_iso,
         )
         self._store.save_project(metadata, payload)
+        saved_meta = self._store.load_metadata(slug) or metadata
         self._finish_progress(slug)
         return {
-            "metadata": asdict(metadata),
+            "metadata": asdict(saved_meta),
             "payload": payload,
             "cache_hit": False,
             "refreshing": False,
@@ -383,6 +404,7 @@ class WorkspaceProjectService:
             raise
 
         now_iso = datetime.now(UTC).isoformat()
+        aliases = self._store.load_project_aliases()
         metadata = ProjectMetadata(
             slug=slug,
             repo_path=resolved.as_posix(),
@@ -394,11 +416,14 @@ class WorkspaceProjectService:
             has_offline_html=cached_meta.has_offline_html if cached_meta is not None else False,
             source_kind="local",
             source_url="",
+            display_name=aliases.get(slug, cached_meta.display_name if cached_meta else ""),
+            last_accessed_at=now_iso,
         )
         self._store.save_project(metadata, payload)
+        saved_meta = self._store.load_metadata(slug) or metadata
         self._finish_progress(slug)
         return {
-            "metadata": asdict(metadata),
+            "metadata": asdict(saved_meta),
             "payload": payload,
             "cache_hit": False,
             "refreshing": False,
@@ -474,6 +499,17 @@ class WorkspaceProjectService:
         thread.start()
         return True
 
+    def _touch_cached_metadata(self, meta: ProjectMetadata) -> ProjectMetadata:
+        """Persist updated `last_accessed_at` and apply persisted display alias."""
+        aliases = self._store.load_project_aliases()
+        updated = replace(
+            meta,
+            display_name=aliases.get(meta.slug, meta.display_name),
+            last_accessed_at=datetime.now(UTC).isoformat(),
+        )
+        self._store.save_metadata(updated)
+        return updated
+
     def _load_remote_project(
         self,
         url: str,
@@ -484,25 +520,27 @@ class WorkspaceProjectService:
         """Load remote repository via instant SWR cache or synchronous synthesis."""
         repo_name = derive_repo_name_from_url(url)
         slug = build_project_slug(url, repo_name)
+        self._store.unhide_project_path(url)
 
         # Serve cached remote payload immediately without running ls-remote on the request path.
         if not force_rebuild:
             cached_meta = self._store.load_metadata(slug)
             cached_payload = self._store.load_payload(slug)
             if cached_meta is not None and cached_payload is not None:
+                touched_meta = self._touch_cached_metadata(cached_meta)
                 refreshing = (
                     self._trigger_background_project_refresh(
                         slug=slug,
                         is_remote=True,
                         target=url,
                         repo_name=repo_name,
-                        cached_meta=cached_meta,
+                        cached_meta=touched_meta,
                     )
                     if background_refresh
                     else False
                 )
                 return {
-                    "metadata": asdict(cached_meta),
+                    "metadata": asdict(touched_meta),
                     "payload": cached_payload,
                     "cache_hit": True,
                     "refreshing": refreshing,
@@ -604,11 +642,22 @@ class WorkspaceProjectService:
             self._trigger_background_workspace_scan()
 
         by_path: dict[str, ProjectMetadata] = {}
+        hidden_paths = set(self._store.load_hidden_paths())
+        aliases = self._store.load_project_aliases()
         for cached in cached_projects:
-            by_path[cached.repo_path] = cached
+            if cached.repo_path in hidden_paths:
+                continue
+            by_path[cached.repo_path] = replace(
+                cached,
+                display_name=aliases.get(cached.slug, cached.display_name),
+            )
         for entry in discovered:
-            if entry.repo_path not in by_path:
-                by_path[entry.repo_path] = entry
+            if entry.repo_path in hidden_paths or entry.repo_path in by_path:
+                continue
+            by_path[entry.repo_path] = replace(
+                entry,
+                display_name=aliases.get(entry.slug, entry.display_name),
+            )
 
         return sorted(by_path.values(), key=lambda item: (item.repo_name.lower(), item.slug))
 
@@ -652,6 +701,7 @@ class WorkspaceProjectService:
         if not resolved.is_dir() or not (resolved / ".git").exists():
             raise ValueError(f"Not a valid git repository: {resolved}")
 
+        self._store.unhide_project_path(resolved.as_posix())
         layout = detect_repo_layout(resolved)
         slug = build_project_slug(resolved, layout.repo_name)
 
@@ -660,19 +710,20 @@ class WorkspaceProjectService:
             cached_meta = self._store.load_metadata(slug)
             cached_payload = self._store.load_payload(slug)
             if cached_meta is not None and cached_payload is not None:
+                touched_meta = self._touch_cached_metadata(cached_meta)
                 refreshing = (
                     self._trigger_background_project_refresh(
                         slug=slug,
                         is_remote=False,
                         target=resolved.as_posix(),
                         repo_name=layout.repo_name,
-                        cached_meta=cached_meta,
+                        cached_meta=touched_meta,
                     )
                     if background_refresh
                     else False
                 )
                 return {
-                    "metadata": asdict(cached_meta),
+                    "metadata": asdict(touched_meta),
                     "payload": cached_payload,
                     "cache_hit": True,
                     "refreshing": refreshing,
@@ -790,6 +841,55 @@ class WorkspaceProjectService:
             "slug": valid_slug,
             "path": str(html_path),
             "metadata": asdict(updated_meta),
+        }
+
+    def _find_project_metadata(self, slug: str) -> ProjectMetadata | None:
+        """Locate metadata for `slug` in cached projects or discovered workspace index."""
+        cached = self._store.load_metadata(slug)
+        if cached is not None:
+            return cached
+        for entry in self._store.load_discovered_index():
+            if entry.slug == slug:
+                return entry
+        return None
+
+    def rename_project(self, slug: str, display_name: str) -> ProjectMetadata:
+        """Persist a validated display-name alias and update cached metadata if present."""
+        valid_slug = validate_project_slug(slug)
+        cleaned_name = _validate_display_name(display_name)
+        meta = self._find_project_metadata(valid_slug)
+        if meta is None:
+            raise LookupError(f"Project not found: {valid_slug!r}")
+
+        self._store.set_project_alias(valid_slug, cleaned_name)
+        updated = replace(meta, display_name=cleaned_name)
+        if self._store.load_metadata(valid_slug) is not None:
+            self._store.save_metadata(updated)
+        return updated
+
+    def remove_project_from_list(self, slug: str) -> dict[str, Any]:
+        """Hide a project from repertoire and delete its cache dir without touching git repo."""
+        valid_slug = validate_project_slug(slug)
+        meta = self._find_project_metadata(valid_slug)
+        if meta is None:
+            raise LookupError(f"Project not found: {valid_slug!r}")
+
+        # Persist hidden path and prune discovered index so scans will not resurrect it.
+        self._store.hide_project_path(meta.repo_path)
+        remaining_index = [
+            entry
+            for entry in self._store.load_discovered_index()
+            if entry.slug != valid_slug and entry.repo_path != meta.repo_path
+        ]
+        self._store.save_discovered_index(remaining_index)
+
+        # Delete strictly <data_dir>/projects/<slug>; never touch meta.repo_path.
+        self._store.delete_project_cache(valid_slug)
+        return {
+            "removed": True,
+            "slug": valid_slug,
+            "repo_deleted": False,
+            "projects": [asdict(item) for item in self.list_projects()],
         }
 
 

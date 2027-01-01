@@ -7,6 +7,7 @@ exported offline Cockpits (`atlas.html`) under `<data_dir>/projects/<slug>/`.
 
 import json
 import os
+import shutil
 import tempfile
 from dataclasses import asdict
 from pathlib import Path
@@ -54,6 +55,11 @@ def _parse_project_metadata(raw: dict[str, Any], default_slug: str = "") -> Proj
         if source_kind_raw in ("local", "remote")
         else "local"
     )
+    raw_size = raw.get("payload_size_bytes", 0)
+    try:
+        payload_size_bytes = max(0, int(raw_size)) if not isinstance(raw_size, bool) else 0
+    except (TypeError, ValueError):
+        payload_size_bytes = 0
     return ProjectMetadata(
         slug=str(raw.get("slug", default_slug)),
         repo_path=str(raw.get("repo_path", "")),
@@ -65,6 +71,9 @@ def _parse_project_metadata(raw: dict[str, Any], default_slug: str = "") -> Proj
         has_offline_html=bool(raw.get("has_offline_html", False)),
         source_kind=source_kind,
         source_url=str(raw.get("source_url", "")),
+        display_name=str(raw.get("display_name", "")),
+        last_accessed_at=str(raw.get("last_accessed_at", "")),
+        payload_size_bytes=payload_size_bytes,
     )
 
 
@@ -121,6 +130,10 @@ class FilesystemProjectCacheStore:
 
         parsed = _parse_project_metadata(raw, default_slug=slug)
         has_offline = (project_dir / _OFFLINE_HTML_FILE).is_file() or parsed.has_offline_html
+        payload_path = project_dir / _PAYLOAD_FILE
+        payload_size = (
+            payload_path.stat().st_size if payload_path.is_file() else parsed.payload_size_bytes
+        )
         return ProjectMetadata(
             slug=parsed.slug,
             repo_path=parsed.repo_path,
@@ -132,6 +145,9 @@ class FilesystemProjectCacheStore:
             has_offline_html=has_offline,
             source_kind=parsed.source_kind,
             source_url=parsed.source_url,
+            display_name=parsed.display_name,
+            last_accessed_at=parsed.last_accessed_at,
+            payload_size_bytes=payload_size,
         )
 
     def load_payload(self, slug: str) -> dict[str, Any] | None:
@@ -170,8 +186,25 @@ class FilesystemProjectCacheStore:
         meta_dict["has_offline_html"] = (
             project_dir / _OFFLINE_HTML_FILE
         ).is_file() or metadata.has_offline_html
+        meta_dict["payload_size_bytes"] = (
+            payload_path.stat().st_size if payload_path.is_file() else 0
+        )
         meta_path = project_dir / _METADATA_FILE
         _atomic_write_text(meta_path, json.dumps(meta_dict, indent=2) + "\n")
+
+    def save_metadata(self, metadata: ProjectMetadata) -> None:
+        """Persist updated `project.json` without rewriting `atlas_data.json`."""
+        project_dir = self._project_dir(metadata.slug)
+        project_dir.mkdir(parents=True, exist_ok=True)
+        payload_path = project_dir / _PAYLOAD_FILE
+        meta_dict = asdict(metadata)
+        meta_dict["has_offline_html"] = (
+            project_dir / _OFFLINE_HTML_FILE
+        ).is_file() or metadata.has_offline_html
+        meta_dict["payload_size_bytes"] = (
+            payload_path.stat().st_size if payload_path.is_file() else metadata.payload_size_bytes
+        )
+        _atomic_write_text(project_dir / _METADATA_FILE, json.dumps(meta_dict, indent=2) + "\n")
 
     def save_offline_html(self, slug: str, html_content: str) -> Path:
         """Write offline `atlas.html` inside the project cache dir and update metadata."""
@@ -194,20 +227,27 @@ class FilesystemProjectCacheStore:
 
         return html_path
 
-    def load_workspace_roots(self) -> list[str]:
-        """Load persisted tracked local workspace roots from `registry.json`."""
+    def _load_registry(self) -> dict[str, Any]:
+        """Load the full `registry.json` dictionary, returning `{}` when absent or corrupt."""
         registry_path = self._data_dir / _REGISTRY_FILE
         if not registry_path.is_file():
-            return []
+            return {}
 
         try:
             raw: Any = json.loads(registry_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
-            return []
+            return {}
 
-        if not isinstance(raw, dict):
-            return []
+        return raw if isinstance(raw, dict) else {}
 
+    def _save_registry(self, registry: dict[str, Any]) -> None:
+        """Persist `registry.json` atomically under `data_dir`."""
+        self._data_dir.mkdir(parents=True, exist_ok=True)
+        _atomic_write_text(self._data_dir / _REGISTRY_FILE, json.dumps(registry, indent=2) + "\n")
+
+    def load_workspace_roots(self) -> list[str]:
+        """Load persisted tracked local workspace roots from `registry.json`."""
+        raw = self._load_registry()
         roots = raw.get("workspace_roots", [])
         if not isinstance(roots, list):
             return []
@@ -217,17 +257,81 @@ class FilesystemProjectCacheStore:
     def add_workspace_root(self, root_path: str) -> list[str]:
         """Persist a deduplicated workspace root path in `registry.json`."""
         resolved = Path(root_path).expanduser().resolve().as_posix()
+        registry = self._load_registry()
         current = set(self.load_workspace_roots())
         current.add(resolved)
         updated = sorted(current)
-
-        self._data_dir.mkdir(parents=True, exist_ok=True)
-        registry_path = self._data_dir / _REGISTRY_FILE
-        _atomic_write_text(
-            registry_path,
-            json.dumps({"workspace_roots": updated}, indent=2) + "\n",
-        )
+        registry["workspace_roots"] = updated
+        self._save_registry(registry)
         return updated
+
+    def load_project_aliases(self) -> dict[str, str]:
+        """Load persisted project display-name aliases from `registry.json`."""
+        raw = self._load_registry()
+        aliases = raw.get("display_names", {})
+        if not isinstance(aliases, dict):
+            return {}
+        return {
+            str(key): str(val)
+            for key, val in aliases.items()
+            if isinstance(key, str) and isinstance(val, str) and val.strip()
+        }
+
+    def set_project_alias(self, slug: str, display_name: str) -> dict[str, str]:
+        """Persist or clear a project display-name alias in `registry.json`."""
+        valid_slug = validate_project_slug(slug)
+        registry = self._load_registry()
+        aliases = self.load_project_aliases()
+        cleaned = display_name.strip()
+        if cleaned:
+            aliases[valid_slug] = cleaned
+        else:
+            aliases.pop(valid_slug, None)
+        registry["display_names"] = dict(sorted(aliases.items()))
+        self._save_registry(registry)
+        return dict(aliases)
+
+    def load_hidden_paths(self) -> list[str]:
+        """Load sorted hidden repository paths from `registry.json`."""
+        raw = self._load_registry()
+        hidden = raw.get("hidden_paths", [])
+        if not isinstance(hidden, list):
+            return []
+        return sorted({item for item in hidden if isinstance(item, str) and item.strip()})
+
+    def hide_project_path(self, repo_path: str) -> list[str]:
+        """Add a repository path to `hidden_paths` in `registry.json`."""
+        registry = self._load_registry()
+        hidden = set(self.load_hidden_paths())
+        if repo_path.strip():
+            hidden.add(repo_path.strip())
+        updated = sorted(hidden)
+        registry["hidden_paths"] = updated
+        self._save_registry(registry)
+        return updated
+
+    def unhide_project_path(self, repo_path: str) -> list[str]:
+        """Remove a repository path from `hidden_paths` in `registry.json`."""
+        registry = self._load_registry()
+        hidden = set(self.load_hidden_paths())
+        hidden.discard(repo_path.strip())
+        updated = sorted(hidden)
+        registry["hidden_paths"] = updated
+        self._save_registry(registry)
+        return updated
+
+    def delete_project_cache(self, slug: str) -> bool:
+        """Delete strictly `<data_dir>/projects/<slug>`, never touching any git repo."""
+        project_dir = self._project_dir(slug)
+        if (
+            not project_dir.is_relative_to(self._projects_root)
+            or project_dir == self._projects_root
+        ):
+            raise ProjectStoreError(f"Refusing to delete path outside projects root: {slug!r}")
+        if not project_dir.exists():
+            return False
+        shutil.rmtree(project_dir)
+        return True
 
     def load_discovered_index(self) -> list[ProjectMetadata]:
         """Load cached discovered local repositories from `workspace_index.json`."""

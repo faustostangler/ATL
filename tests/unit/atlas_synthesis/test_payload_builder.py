@@ -907,3 +907,89 @@ def test_atl_self_view_context_packages_are_structured_with_valid_entry_points()
         assert doc["status"] == "structured", f"{ctx_name} doc status is {doc['status']}"
         broken = [ep for ep in doc["entry_points"] if ep["status"] != "valid"]
         assert broken == [], f"{ctx_name} has broken entry points: {broken}"
+
+
+def test_build_atlas_payload_emits_recency_fields_on_modules_and_contexts() -> None:
+    """Verify modules and contexts carry complete merge-aware recency window fields."""
+    day = 86_400
+    base_ts = 1_700_000_000
+    c0 = CommitRecord(
+        sha="1" * 40,
+        short_sha="1111111",
+        parent=None,
+        parents=(),
+        iso_date="2026-01-01T00:00:00Z",
+        file_ts=base_ts,
+        author="Author",
+        subject="feat: initial",
+        body="",
+        refs=(),
+        changed_files=(FileChange(status="A", repo_path="src/atl/a.py"),),
+    )
+    c1 = CommitRecord(
+        sha="2" * 40,
+        short_sha="2222222",
+        parent="1" * 40,
+        parents=("1" * 40,),
+        iso_date="2026-01-11T00:00:00Z",
+        file_ts=base_ts + 10 * day,
+        author="Author",
+        subject="feat: second",
+        body="",
+        refs=(),
+        changed_files=(FileChange(status="M", repo_path="src/atl/b.py"),),
+    )
+    mod_a = ModuleSnapshot(module="atl.a", path="src/atl/a.py", context="alpha", loc=10)
+    mod_b = ModuleSnapshot(module="atl.b", path="src/atl/b.py", context="beta", loc=12)
+
+    payload = build_atlas_payload(
+        commits=(c0, c1),
+        snapshots=(
+            RepoSnapshot(rev=c0.sha, commit_sha=c0.sha, modules=(mod_a,)),
+            RepoSnapshot(rev=c1.sha, commit_sha=c1.sha, modules=(mod_a, mod_b)),
+        ),
+        deltas_list=((), ()),
+        repo_name="ATL",
+        root_pkg="atl",
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    latest = payload["commits"][1]
+    mods = {m["module_name"]: m for m in latest["modules"]}
+    ctxs = {c["name"]: c for c in latest["contexts"]}
+
+    expected_keys = {
+        "first_seen_sha",
+        "first_seen_ts",
+        "first_seen_index",
+        "last_touch_sha",
+        "last_touch_ts",
+        "last_touch_index",
+        "age_commits",
+        "age_days",
+        "commits_since_last_touch",
+        "days_since_last_touch",
+        "recent_churn_20",
+        "recent_churn_30d",
+        "touch_indices",
+        "touch_timestamps",
+    }
+    assert expected_keys.issubset(mods["atl.a"].keys())
+    assert expected_keys.issubset(ctxs["alpha"].keys())
+
+    assert mods["atl.a"]["first_seen_sha"] == "1111111"
+    assert mods["atl.a"]["first_seen_index"] == 0
+    assert mods["atl.a"]["last_touch_index"] == 0
+    assert mods["atl.a"]["age_commits"] == 1
+    assert mods["atl.a"]["age_days"] == 10
+    assert mods["atl.a"]["commits_since_last_touch"] == 1
+    assert mods["atl.a"]["days_since_last_touch"] == 10
+    assert mods["atl.a"]["recent_churn_20"] == 1
+    assert mods["atl.a"]["recent_churn_30d"] == 1
+    assert mods["atl.a"]["touch_indices"] == [0]
+
+    assert mods["atl.b"]["first_seen_sha"] == "2222222"
+    assert mods["atl.b"]["first_seen_index"] == 1
+    assert mods["atl.b"]["commits_since_last_touch"] == 0
+    assert ctxs["alpha"]["first_seen_index"] == 0
+    assert ctxs["beta"]["last_touch_index"] == 1
