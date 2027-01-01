@@ -523,7 +523,9 @@ def test_build_atlas_payload_embeds_documents_from_latest_commit() -> None:
     assert "---" not in docs["ADR-0001"]["body"]
     assert docs["SPEC-0001"]["status"] == "Approved"
     assert docs["SPEC-0001"]["kind"] == "spec"
-    doc_calls = [(rev, path) for rev, path in calls if path.startswith("docs/")]
+    doc_calls = [
+        (rev, path) for rev, path in calls if path.startswith(("docs/adr/", "docs/specs/"))
+    ]
     assert doc_calls == [
         (sha2, "docs/adr/ADR-0001-init.md"),
         (sha2, "docs/specs/SPEC-0001-init.md"),
@@ -1638,3 +1640,81 @@ def test_build_atlas_payload_populates_errors_and_concurrency_maps() -> None:
     assert mod["concurrency_summary"]["has_locks"] is True
     assert mod["concurrency_summary"]["has_shared_mutable_state"] is True
     assert mod["concurrency_summary"]["shared_state_count"] == 1
+
+
+def test_build_atlas_payload_emits_ownership_and_duplication_maps() -> None:
+    """Verify commit, context, and module payloads expose N9 ownership and N12 duplication."""
+    sha1 = "e" * 40
+    c1 = _commit(sha1, paths=("src/atl/a.py", "src/atl/b.py"))
+    mod_a = ModuleSnapshot(module="atl.a", path="src/atl/a.py", context="core", loc=12)
+    mod_b = ModuleSnapshot(module="atl.b", path="src/atl/b.py", context="core", loc=12)
+    snap1 = RepoSnapshot(rev=sha1, commit_sha=sha1, modules=(mod_a, mod_b))
+
+    clone_a = (
+        '"""Module A.\n\nOwner: @team-a\n"""\n'
+        "def alpha(items):\n"
+        "    total = 0\n"
+        "    for item in items:\n"
+        "        if item > 0:\n"
+        "            total += item * 2\n"
+        "        else:\n"
+        "            total += 1\n"
+        "    return total\n"
+    )
+    clone_b = (
+        "def beta(items):\n"
+        "    total = 0\n"
+        "    for item in items:\n"
+        "        if item > 0:\n"
+        "            total += item * 2\n"
+        "        else:\n"
+        "            total += 1\n"
+        "    return total\n"
+    )
+    sources: dict[tuple[str, str], str] = {
+        (sha1, ".github/CODEOWNERS"): "*.py @core\n",
+        (sha1, "pyproject.toml"): '[project]\nname = "atl"\nauthors = [{ name = "Maintainer" }]\n',
+        (sha1, "src/atl/a.py"): clone_a,
+        (sha1, "src/atl/b.py"): clone_b,
+    }
+
+    payload = build_atlas_payload(
+        [c1],
+        [snap1],
+        [[]],
+        repo_name="ATL",
+        root_pkg="atl",
+        source_lookup=lambda rev, path: sources.get((rev, path)),
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    commit_entry = payload["commits"][0]
+    omap = commit_entry["ownership_map"]
+    assert omap["rules_version"] == "1.0.0"
+    assert omap["codeowners_file"] == ".github/CODEOWNERS"
+    assert omap["codeowners_rule_count"] == 1
+    assert omap["package_maintainers"] == [
+        {
+            "source_kind": "pyproject_manifest",
+            "role": "author",
+            "name": "Maintainer",
+            "file": "pyproject.toml",
+        }
+    ]
+    ctx_core = commit_entry["contexts"][0]
+    assert ctx_core["ownership"]["declared_modules_count"] == 2
+    assert ctx_core["ownership"]["total_modules_count"] == 2
+
+    mods = {m["module_name"]: m for m in commit_entry["modules"]}
+    assert mods["atl.a"]["ownership"]["has_declared_owner"] is True
+    assert "@core" in mods["atl.a"]["ownership"]["declared_owners"]
+    assert "@team-a" in mods["atl.a"]["ownership"]["declared_owners"]
+    assert "Maintainer" not in mods["atl.a"]["ownership"]["declared_owners"]
+    assert mods["atl.a"]["ownership"]["authorship_recent_20"]["period_label"] == "Last 20 commits"
+    assert mods["atl.a"]["ownership"]["authorship_recent_90d"]["period_label"] == "Last 90 days"
+
+    dmap = commit_entry["duplication_map"]
+    assert dmap["rules_version"] == "1.0.0"
+    assert dmap["summary"]["exact_groups"] == 1
+    assert mods["atl.a"]["clone_summary"]["group_count"] == 1
+    assert mods["atl.b"]["clone_summary"]["occurrence_count"] == 1

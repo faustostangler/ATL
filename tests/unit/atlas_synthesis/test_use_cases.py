@@ -104,6 +104,9 @@ def test_synthesize_atlas_memoizes_source_reads_and_persists(tmp_path: Path) -> 
         (rev, "sbom.cdx.json"): 1,
         (rev, "sbom.spdx.json"): 1,
         (rev, "vulns.json"): 1,
+        (rev, "CODEOWNERS"): 1,
+        (rev, ".github/CODEOWNERS"): 1,
+        (rev, "docs/CODEOWNERS"): 1,
     }
     assert len(store.saved) == 1
     assert store.saved[0][0] == out_path
