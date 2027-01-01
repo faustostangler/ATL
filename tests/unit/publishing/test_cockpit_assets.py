@@ -1564,3 +1564,279 @@ def test_wave18a_css_selectors() -> None:
     )
     for sel in required_selectors:
         assert sel in css, f"Missing required Wave 18a CSS selector: {sel}"
+
+
+def test_wave18b_template_size_metric_lenses_repertoire_disclosure_and_play() -> None:
+    """Confirm Wave 18b template hooks for A5, ATLAS-C12, C14, C15, C16, and C17."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    a5_tokens = (
+        'id="graph-size-metric"',
+        'aria-label="Blueprint node size metric"',
+        'value="uniform"',
+        'value="loc"',
+        'value="complexity_max"',
+        'value="churn"',
+        'value="recent_churn"',
+        'value="symbols"',
+        'value="fan_in"',
+        'value="fan_out"',
+        'value="doc_coverage"',
+        'value="mapped_tests"',
+    )
+    for token in a5_tokens:
+        assert token in html, f"Missing Wave 18b A5 template hook: {token}"
+
+    assert "Hotspots &amp; Dormancy" in html
+
+    c15_tokens = (
+        "/path/to/local/repo",
+        "https://github.com/owner/repo",
+        "git@github.com:owner/repo.git",
+        'id="repertoire-clone-disclosure"',
+        "never stores credentials",
+    )
+    for token in c15_tokens:
+        assert token in html, f"Missing Wave 18b ATLAS-C15 template hook: {token}"
+
+    c17_tokens = (
+        "Rebuild: re-walk Git history and re-parse AST snapshots from scratch",
+        'id="play-speed-select"',
+        'value="0.5"',
+        'value="1"',
+        'value="2"',
+        'id="btn-return-latest"',
+        "Latest",
+    )
+    for token in c17_tokens:
+        assert token in html, f"Missing Wave 18b ATLAS-C17 template hook: {token}"
+
+
+def test_wave18b_js_contracts_and_zero_innerhtml() -> None:
+    """Verify Wave 18b JS helper names, API endpoints, labels, and zero innerHTML."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "function computeNodeSizeScale(",
+        "function validateRepoInput(",
+        "function formatByteSize(",
+        "function collectExportLegendEntries(",
+        "metric-unavailable",
+        "graphSizeMetric",
+        "playSpeed",
+        "Symbols (",
+        "Files / Modules (",
+        "ADRs / SPECs (",
+        "search-match",
+        "Home",
+        "End",
+        "ACTIVE",
+        "Cached snapshot ready",
+        "Not built yet — click to analyze",
+        "Remote repo cached locally",
+        "/rename",
+        "/remove",
+        "Your Git repository files at",
+        "will NOT be deleted.",
+        "Hotspots & Dormancy",
+        "Self-view",
+        "Size =",
+        "btn-return-latest",
+        "play-speed-select",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 18b JS token: {token}"
+
+    assert "innerHTML" not in js
+
+
+def test_wave18b_js_compute_node_size_scale_unit() -> None:
+    """Execute `computeNodeSizeScale` via Node.js verifying bounds and unavailable handling."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    fn_match = re.search(
+        r"function computeNodeSizeScale\(items, metric, commit, edges\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert fn_match is not None, "computeNodeSizeScale not found in atlas.js"
+
+    script = (
+        fn_match.group(0)
+        + """
+const assert = require("assert");
+
+const items = [
+  { id: "a", loc: 100, complexity_max: 2, churn: 5, docstring_coverage: 0.2 },
+  { id: "b", loc: 500, complexity_max: 14, churn: 20, docstring_coverage: 0.8 },
+  { id: "c", loc: 300, complexity_max: 8 },
+];
+
+// Uniform mode returns fixed legible dimensions.
+const uniform = computeNodeSizeScale(items, "uniform", {}, []);
+assert.strictEqual(uniform.metric, "uniform");
+assert.strictEqual(uniform.available, true);
+assert.strictEqual(uniform.valuesById.get("a").unavailable, false);
+assert.strictEqual(uniform.valuesById.get("a").width, 215);
+assert.strictEqual(uniform.valuesById.get("a").height, 68);
+
+// LOC scales smoothly within 195..310 x 62..112.
+const locScale = computeNodeSizeScale(items, "loc", {}, []);
+assert.strictEqual(locScale.available, true);
+assert.strictEqual(locScale.min, 100);
+assert.strictEqual(locScale.max, 500);
+assert.strictEqual(locScale.unit, "LOC");
+const aLoc = locScale.valuesById.get("a");
+const bLoc = locScale.valuesById.get("b");
+const cLoc = locScale.valuesById.get("c");
+assert.strictEqual(aLoc.width, 195);
+assert.strictEqual(aLoc.height, 62);
+assert.strictEqual(bLoc.width, 310);
+assert.strictEqual(bLoc.height, 112);
+assert.ok(cLoc.width > aLoc.width && cLoc.width < bLoc.width);
+assert.ok(cLoc.height > aLoc.height && cLoc.height < bLoc.height);
+
+// Missing churn on "c" MUST be marked unavailable, never coerced to 0!
+const churnScale = computeNodeSizeScale(items, "churn", {}, []);
+assert.strictEqual(churnScale.available, true);
+assert.strictEqual(churnScale.min, 5);
+assert.strictEqual(churnScale.max, 20);
+assert.strictEqual(churnScale.valuesById.get("c").value, null);
+assert.strictEqual(churnScale.valuesById.get("c").unavailable, true);
+assert.strictEqual(churnScale.valuesById.get("c").width, 215);
+assert.strictEqual(churnScale.valuesById.get("c").height, 68);
+
+// Fan-in / Fan-out derive counts from edges.
+const edges = [
+  { source: "a", target: "b" },
+  { source: "c", target: "b" },
+  { source: "b", target: "a" },
+];
+const fanIn = computeNodeSizeScale(items, "fan_in", {}, edges);
+assert.strictEqual(fanIn.valuesById.get("b").value, 2);
+assert.strictEqual(fanIn.valuesById.get("a").value, 1);
+assert.strictEqual(fanIn.valuesById.get("c").value, 0);
+
+const fanOut = computeNodeSizeScale(items, "fan_out", {}, edges);
+assert.strictEqual(fanOut.valuesById.get("a").value, 1);
+assert.strictEqual(fanOut.valuesById.get("b").value, 1);
+assert.strictEqual(fanOut.valuesById.get("c").value, 1);
+
+// Doc coverage missing on "c" is unavailable.
+const docScale = computeNodeSizeScale(items, "doc_coverage", {}, []);
+assert.strictEqual(docScale.valuesById.get("c").unavailable, true);
+assert.strictEqual(docScale.valuesById.get("a").value, 20);
+assert.strictEqual(docScale.valuesById.get("b").value, 80);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave18b_js_validate_repo_input_unit() -> None:
+    """Execute `validateRepoInput` via Node.js verifying valid and rejected inputs."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    fn_match = re.search(
+        r"function validateRepoInput\(raw\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert fn_match is not None, "validateRepoInput not found in atlas.js"
+
+    script = (
+        fn_match.group(0)
+        + """
+const assert = require("assert");
+
+assert.strictEqual(validateRepoInput("/home/user/repo").ok, true);
+assert.strictEqual(validateRepoInput("./relative/repo").ok, true);
+assert.strictEqual(validateRepoInput("https://github.com/owner/repo").ok, true);
+assert.strictEqual(validateRepoInput("https://github.com/owner/repo.git").ok, true);
+assert.strictEqual(validateRepoInput("git@github.com:owner/repo.git").ok, true);
+assert.strictEqual(validateRepoInput("ssh://git@github.com/owner/repo.git").ok, true);
+
+assert.strictEqual(validateRepoInput("").ok, false);
+assert.strictEqual(validateRepoInput("   ").ok, false);
+assert.strictEqual(validateRepoInput("--upload-pack=evil").ok, false);
+assert.strictEqual(validateRepoInput("-flag").ok, false);
+assert.strictEqual(validateRepoInput("file:///etc/passwd").ok, false);
+assert.strictEqual(validateRepoInput("ext::sh -c id").ok, false);
+assert.strictEqual(validateRepoInput("https://github.com/owner/repo\\nfoo").ok, false);
+assert.strictEqual(validateRepoInput("https://github.com/only-owner").ok, false);
+assert.strictEqual(validateRepoInput("http://").ok, false);
+assert.strictEqual(validateRepoInput("repo with\\x00null").ok, false);
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave18b_js_format_byte_size_unit() -> None:
+    """Execute `formatByteSize` via Node.js verifying deterministic formatting."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    fn_match = re.search(
+        r"function formatByteSize\(bytes\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert fn_match is not None, "formatByteSize not found in atlas.js"
+
+    script = (
+        fn_match.group(0)
+        + """
+const assert = require("assert");
+
+assert.strictEqual(formatByteSize(0), "0 B");
+assert.strictEqual(formatByteSize(null), "0 B");
+assert.strictEqual(formatByteSize(512), "512 B");
+assert.strictEqual(formatByteSize(1024), "1.0 KB");
+assert.strictEqual(formatByteSize(1536), "1.5 KB");
+assert.strictEqual(formatByteSize(2 * 1024 * 1024), "2.0 MB");
+"""
+    )
+    result = subprocess.run(
+        [node_bin, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_wave18b_css_selectors() -> None:
+    """Verify Wave 18b CSS selectors for sizing, search, repertoire, and play controls."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".metric-unavailable",
+        ".search-group-header",
+        ".search-match",
+        ".repertoire-examples",
+        ".repertoire-disclosure",
+        ".repertoire-validation-msg",
+        ".project-card-rename-form",
+        ".play-speed-select",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 18b CSS selector: {sel}"
