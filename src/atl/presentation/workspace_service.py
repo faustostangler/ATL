@@ -6,6 +6,9 @@ and exported HTML artifacts live under `data_dir`, leaving target repositories
 completely untouched.
 """
 
+import os
+import re
+import subprocess
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,11 +22,30 @@ from atl.publishing.domain.html_escaping import assemble_atlas_document
 from atl.publishing.domain.project_store import (
     build_project_slug,
     compute_branch_tips_fingerprint,
+    derive_repo_name_from_url,
     is_cache_fresh,
+    is_remote_git_url,
     validate_project_slug,
 )
 from atl.publishing.infrastructure.assets import PackageAssetLoader
 from atl.publishing.infrastructure.project_store import FilesystemProjectCacheStore
+
+_SKIP_SCAN_DIRS = frozenset(
+    {
+        "node_modules",
+        "__pycache__",
+        ".venv",
+        "venv",
+        "env",
+        "dist",
+        "build",
+        "_site",
+        "mutants",
+        "datasets",
+        "datasets_original",
+        "data",
+    }
+)
 
 
 def discover_git_repositories(workspace_dir: Path, *, max_depth: int = 2) -> list[Path]:
@@ -55,7 +77,7 @@ def discover_git_repositories(workspace_dir: Path, *, max_depth: int = 2) -> lis
         for child in children:
             if not child.is_dir() or child.name.startswith("."):
                 continue
-            if child.name in {"node_modules", "__pycache__", ".venv", "dist", "build"}:
+            if child.name in _SKIP_SCAN_DIRS:
                 continue
             _walk(child, depth + 1)
 
@@ -75,9 +97,77 @@ class WorkspaceProjectService:
     ) -> None:
         """Initialize the workspace service with cache directory and optional scan root."""
         self._store = FilesystemProjectCacheStore(data_dir)
+        self._clones_root = (data_dir / "clones").resolve()
         self._workspace_dir = workspace_dir.resolve() if workspace_dir is not None else None
         self._default_repo = default_repo.resolve() if default_repo is not None else None
         self._asset_loader = PackageAssetLoader()
+
+    def _run_git(
+        self, args: list[str], *, cwd: Path | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        """Run a non-interactive git command failing fast on auth prompts."""
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+        return subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+
+    def _materialize_remote_branches(self, clone_dir: Path) -> None:
+        """Create or update local branch refs for every `origin/*` branch."""
+        head_res = self._run_git(["symbolic-ref", "--short", "-q", "HEAD"], cwd=clone_dir)
+        current_branch = head_res.stdout.strip() if head_res.returncode == 0 else ""
+
+        refs_res = self._run_git(
+            ["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/remotes/origin"],
+            cwd=clone_dir,
+        )
+        if refs_res.returncode != 0:
+            return
+
+        for line in refs_res.stdout.splitlines():
+            parts = line.strip().split(maxsplit=1)
+            if len(parts) != 2:
+                continue
+            ref_name, sha = parts
+            if ref_name == "origin" or not ref_name.startswith("origin/"):
+                continue
+            branch = ref_name.removeprefix("origin/")
+            if branch in {"HEAD", current_branch}:
+                continue
+            self._run_git(["branch", "-f", branch, sha], cwd=clone_dir)
+
+    def _sync_remote_repo(self, url: str) -> Path:
+        """Clone or fetch a remote Git URL into the isolated `data_dir/clones` area."""
+        repo_name = derive_repo_name_from_url(url)
+        clone_slug = validate_project_slug(build_project_slug(url, repo_name))
+        safe_folder = re.sub(r"[^A-Za-z0-9._-]+", "-", repo_name).strip(".-") or "repo"
+        clone_dir = (self._clones_root / clone_slug / safe_folder).resolve()
+
+        # Enforce strict containment inside the managed clones directory.
+        if not clone_dir.is_relative_to(self._clones_root):
+            raise ValueError(f"Unsafe clone destination for {url}")
+
+        if (clone_dir / ".git").exists():
+            res = self._run_git(["fetch", "--all", "--prune", "--no-tags"], cwd=clone_dir)
+        else:
+            clone_dir.parent.mkdir(parents=True, exist_ok=True)
+            res = self._run_git(
+                ["clone", "--no-single-branch", "--", url, str(clone_dir)],
+            )
+
+        if res.returncode != 0:
+            detail = (res.stderr or res.stdout).strip().splitlines()
+            summary = detail[-1] if detail else f"exit code {res.returncode}"
+            raise ValueError(f"Failed to clone or fetch {url}: {summary}")
+
+        self._materialize_remote_branches(clone_dir)
+        return clone_dir
 
     def _branch_tips(self, repo_path: Path) -> dict[str, str]:
         """Collect branch tip SHAs for fingerprint computation."""
@@ -140,7 +230,23 @@ class WorkspaceProjectService:
         Raises:
             ValueError: If `repo_path` does not point to a valid git repository.
         """
-        resolved = Path(repo_path).expanduser().resolve()
+        cleaned = repo_path.strip()
+        if is_remote_git_url(cleaned):
+            resolved = self._sync_remote_repo(cleaned)
+        else:
+            resolved = Path(cleaned).expanduser().resolve()
+            if (
+                force_rebuild
+                and resolved.is_relative_to(self._clones_root)
+                and (resolved / ".git").exists()
+            ):
+                res = self._run_git(["fetch", "--all", "--prune", "--no-tags"], cwd=resolved)
+                if res.returncode != 0:
+                    detail = (res.stderr or res.stdout).strip().splitlines()
+                    summary = detail[-1] if detail else f"exit code {res.returncode}"
+                    raise ValueError(f"Failed to fetch remote updates for {resolved}: {summary}")
+                self._materialize_remote_branches(resolved)
+
         if not resolved.is_dir() or not (resolved / ".git").exists():
             raise ValueError(f"Not a valid git repository: {resolved}")
 

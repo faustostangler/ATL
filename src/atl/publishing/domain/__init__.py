@@ -37,7 +37,9 @@ from atl.publishing.domain.project_store import (
     PROJECT_SLUG_PATTERN,
     build_project_slug,
     compute_branch_tips_fingerprint,
+    derive_repo_name_from_url,
     is_cache_fresh,
+    is_remote_git_url,
     validate_project_slug,
 )
 
@@ -60,9 +62,11 @@ __all__: list[str] = [
     "build_project_slug",
     "build_strategic_contexts_diagram",
     "compute_branch_tips_fingerprint",
+    "derive_repo_name_from_url",
     "escape_js_for_inline_script",
     "escape_json_for_script",
     "is_cache_fresh",
+    "is_remote_git_url",
     "render_commit_dossier",
     "render_history_index",
     "render_latest_atlas",

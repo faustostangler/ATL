@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import Any
+from unittest.mock import patch
 
+from atl.presentation.composition import AtlasOrchestrator, detect_repo_layout
 from atl.presentation.workspace_service import (
     WorkspaceProjectService,
     discover_git_repositories,
@@ -68,3 +71,85 @@ def test_workspace_project_service_caches_without_writing_into_target_repo(tmp_p
     assert exported_path.is_relative_to(data_dir.resolve())
     assert not (repo / "_site").exists()
     assert not (repo / ".atlas_state.json").exists()
+
+
+def test_detect_repo_layout_tolerates_corrupt_pyproject(tmp_path: Path) -> None:
+    """Corrupt pyproject.toml in a sibling repo falls back cleanly without raising."""
+    repo = tmp_path / "broken_toml_repo"
+    (repo / "src" / "broken_pkg").mkdir(parents=True)
+    (repo / "src" / "broken_pkg" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "pyproject.toml").write_text("[project\ninvalid = ", encoding="utf-8")
+
+    layout = detect_repo_layout(repo)
+
+    assert layout.repo_name == "broken_toml_repo"
+    assert layout.src_root == "src"
+    assert layout.root_pkg == "broken_pkg"
+
+
+def test_run_workspace_serve_defaults_workspace_to_repo_parent(tmp_path: Path) -> None:
+    """When workspace_dir is None inside a git repo, default to repo_root.parent."""
+    repo_a = _init_sample_repo(tmp_path / "repo_a", "repo_a")
+    _init_sample_repo(tmp_path / "repo_b", "repo_b")
+    data_dir = tmp_path / "cache"
+    captured: dict[str, object] = {}
+
+    class _FakeServer:
+        server_address = ("127.0.0.1", 8765)
+
+        def serve_forever(self) -> None:
+            return None
+
+        def server_close(self) -> None:
+            return None
+
+    def _fake_create_server(**kwargs: object) -> _FakeServer:
+        captured.update(kwargs)
+        return _FakeServer()
+
+    with patch(
+        "atl.presentation.composition.create_workspace_server",
+        side_effect=_fake_create_server,
+    ):
+        AtlasOrchestrator(repo_a).run_workspace_serve(
+            data_dir=data_dir,
+            workspace_dir=None,
+            open_browser=False,
+        )
+
+    service = captured["workspace_service"]
+    assert isinstance(service, WorkspaceProjectService)
+    names = [item.repo_name for item in service.list_projects()]
+    assert names == ["repo_a", "repo_b"]
+
+
+def test_workspace_project_service_clones_remote_url_into_cache(tmp_path: Path) -> None:
+    """Remote Git URLs clone into data_dir/clones/<slug>/ without touching ATL or workspace."""
+    upstream = _init_sample_repo(tmp_path / "upstream_repo", "upstream_repo")
+    data_dir = tmp_path / "cache"
+    service = WorkspaceProjectService(data_dir=data_dir)
+    remote_url = "https://github.com/example/upstream_repo.git"
+
+    real_run = subprocess.run
+
+    def _clone_local_upstream(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+        rewritten = [str(upstream) if arg == remote_url else arg for arg in cmd]
+        return real_run(rewritten, **kwargs)
+
+    with (
+        patch(
+            "atl.presentation.workspace_service.is_remote_git_url",
+            return_value=True,
+        ),
+        patch(
+            "atl.presentation.workspace_service.subprocess.run",
+            side_effect=_clone_local_upstream,
+        ),
+    ):
+        loaded = service.load_project(remote_url)
+
+    assert loaded["cache_hit"] is False
+    assert loaded["payload"]["repo_name"] == "upstream_repo"
+    clones_dir = data_dir.resolve() / "clones"
+    assert clones_dir.is_dir()
+    assert any((p / "upstream_repo" / ".git").exists() for p in clones_dir.iterdir() if p.is_dir())
