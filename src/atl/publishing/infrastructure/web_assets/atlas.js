@@ -14276,7 +14276,9 @@
     }
     if (cyInstance && !(typeof cyInstance.destroyed === "function" && cyInstance.destroyed())) {
       const commit = getActiveCommit();
-      const diff = getActiveDiff();
+      const diff = state.mode === "diff"
+        ? computeDiff(commits[state.baseIndex], commits[state.targetIndex])
+        : null;
       if (!savedLensNodeStyles) {
         savedLensNodeStyles = new Map();
         cyInstance.nodes("[!isGroup]").forEach((n) => {

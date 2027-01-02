@@ -6313,7 +6313,7 @@ mark.tree-match,
 .lens-guide-popover {
   min-width: min(860px, 94vw);
   max-width: 96vw;
-  max-height: 70vh;
+  max-height: min(65vh, 420px);
   overflow: auto;
   padding: 12px;
   gap: 8px;
@@ -6767,6 +6767,11 @@ mark.tree-match,
   border: 1px solid var(--border-strong, #64748b);
   background: var(--surface, #ffffff);
   box-shadow: 0 12px 28px rgba(15, 23, 42, 0.24);
+}
+
+.config-preview-popover:not([hidden]) {
+  display: flex;
+  flex-direction: column;
 }
 
 .config-preview-popover[hidden] {
