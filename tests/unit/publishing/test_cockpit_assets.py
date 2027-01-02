@@ -7056,9 +7056,139 @@ def test_relation_hue_invariant_hover_selection_and_url_sel_sync() -> None:
 
     # Node tap selection syncs URL hash so sel=<id> reflects committed selection.
     tap_block = re.search(
+        r"state\.selectedIds = \[entity\.id\];\s*"
+        r"state\.blastRadius = true;\s*"
         r"state\.blastScope = \{ entityId: entity\.id, zoomLevel: state\.zoomLevel \};"
         r"[\s\S]{0,220}applyBlastRadiusToCy\(\);[\s\S]{0,120}",
         js,
     )
     assert tap_block is not None
     assert "syncAtlasHashState()" in tap_block.group(0)
+
+
+def test_wave35_frontend_tokens_legend_and_safe_dom() -> None:
+    """Verify Wave 35 Inspector sections, Global Legend entries, and safe DOM invariants."""
+    js = _read_asset(JS_PATH)
+    css = _read_asset(CSS_PATH)
+
+    assert "innerHTML" not in js
+    assert "eval(" not in js
+    assert "new Function(" not in js
+
+    for token in (
+        "function formatMaxCcOwnerDetail(",
+        "function formatCcBucketsSummary(",
+        "function formatInstability(",
+        "function formatCohesionStatusLabel(",
+        "function formatTemporalInterval(",
+        "function formatSnapshotDays(",
+        "function formatHistoryCompleteness(",
+        "CC Distribution & Top Functions",
+        "Movement, Time & Fan",
+        "Age at snapshot",
+        "Median change interval",
+        "Max silence",
+        "History completeness",
+        "Partial history: dormancy badges are blocked until backfill completes.",
+        "Dependents (Fan-In)",
+        "Dependencies (Fan-Out)",
+        "Instability",
+        "Resolved Calls",
+        "Call occurrences",
+        "Distinct call targets",
+        "CC Distribution Buckets",
+        "Class Cohesion (Z2)",
+        "insp-cohesion-badge-neutral",
+        "insp-owner-link",
+        "insp-top-cc-row",
+    ):
+        assert token in js, f"Missing Wave 35 JS token: {token}"
+
+    for css_token in (
+        ".insp-owner-link",
+        ".insp-cc-buckets",
+        ".insp-top-cc-row",
+        ".insp-history-notice",
+        ".insp-cohesion-badge-neutral",
+        ".insp-cohesion-group",
+    ):
+        assert css_token in css, f"Missing Wave 35 CSS token: {css_token}"
+
+
+def test_wave35_format_helpers_node() -> None:
+    """Verify Wave 35 formatting helpers via Node.js."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    helpers = []
+    for name in (
+        "formatMaxCcOwnerDetail",
+        "formatCcBucketsSummary",
+        "formatInstability",
+        "formatCohesionStatusLabel",
+        "formatTemporalInterval",
+    ):
+        match = re.search(rf"function {name}\([^)]*\)\s*\{{[\s\S]*?\n  \}}", js)
+        assert match is not None, f"{name} not found in atlas.js"
+        helpers.append(match.group(0))
+
+    script = "\n".join(
+        [
+            'const assert = require("node:assert/strict");',
+            *helpers,
+            """
+// formatCcBucketsSummary
+assert.equal(formatCcBucketsSummary(null), "N/A");
+assert.equal(formatCcBucketsSummary({}), "N/A");
+assert.equal(
+  formatCcBucketsSummary({ "1_5": 4, "6_10": 2, "11_20": 1, "21_30": 0, gt_30: 3 }),
+  "1\u20135: 4 · 6\u201310: 2 · 11\u201320: 1 · 21\u201330: 0 · >30: 3"
+);
+
+// formatInstability
+assert.equal(formatInstability(null), "N/A");
+assert.equal(formatInstability(undefined), "N/A");
+assert.equal(formatInstability(Number.NaN), "N/A");
+assert.equal(formatInstability(0), "0.00");
+assert.equal(formatInstability(1), "1.00");
+assert.equal(formatInstability(0.625), "0.63");
+
+// formatCohesionStatusLabel (neutral labels, never error)
+assert.equal(formatCohesionStatusLabel("measured"), "Measured");
+assert.equal(formatCohesionStatusLabel("na_dataclass"), "N/A · Dataclass / data container");
+assert.equal(formatCohesionStatusLabel("na_protocol_or_abc"), "N/A · Protocol / ABC");
+assert.equal(formatCohesionStatusLabel("na_enum"), "N/A · Enum");
+assert.equal(
+  formatCohesionStatusLabel("na_insufficient_methods"),
+  "N/A · Insufficient methods (< 2)"
+);
+assert.equal(formatCohesionStatusLabel("na_stub_or_generated"), "N/A · Stub / generated");
+assert.equal(formatCohesionStatusLabel("partial_dynamic"), "N/A · Dynamic attribute access");
+assert.ok(!/error|alert|bad|fail/i.test(formatCohesionStatusLabel("na_dataclass")));
+
+// formatTemporalInterval (< 2 touches -> N/A)
+assert.equal(formatTemporalInterval(null, 0), "N/A (< 2 touches)");
+assert.equal(formatTemporalInterval(5.2, 0), "N/A (< 2 touches)");
+assert.equal(formatTemporalInterval(undefined, 3), "N/A (< 2 touches)");
+assert.equal(formatTemporalInterval(1, 1), "1.0 d (1 interval)");
+assert.equal(formatTemporalInterval(4.56, 7), "4.6 d (7 intervals)");
+
+// formatMaxCcOwnerDetail
+assert.equal(formatMaxCcOwnerDetail(null), "");
+assert.equal(
+  formatMaxCcOwnerDetail({
+    symbol: "run",
+    max_nesting_depth: 3,
+    loc: 42,
+    churn: 5,
+    last_touch_date: "2027-01-01",
+  }),
+  "run · nesting 3 · LOC 42 · churn 5 · 2027-01-01"
+);
+""",
+        ]
+    )
+    res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr or res.stdout

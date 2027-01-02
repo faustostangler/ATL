@@ -511,3 +511,19 @@ _Avoid_: Silent truncation, hairball dump
 **Hide-Edges-On-Move Guard**:
 The Cytoscape performance safeguard (`hideEdgesOnMove: true`) enabled automatically above density thresholds (`>= 200` nodes or `>= 500` edges) to hide edge geometry during active pan/zoom gestures and preserve smooth frame rates.
 _Avoid_: Always-on heavy edge redraw, manual perf mode
+
+**Max Nesting Depth**:
+The deepest level of nested control-flow statements (`If`, `For`, `AsyncFor`, `While`, `Try`, `With`, `AsyncWith`, `Match`) inside a single callable body, treating `elif` chains at sibling depth and excluding nested `def` and `class` definitions.
+_Avoid_: Indentation depth, total branch count, nested closure depth
+
+**Median Time Between Changes**:
+The median elapsed duration in days (`median_days_between_changes`) across consecutive distinct commit timestamps touching an entity up to the snapshot commit, returning `None` when fewer than two touches exist.
+_Avoid_: Wall-clock age, mean-only cadence, zero-filled single-touch interval
+
+**Class Structural Cohesion Components**:
+The deterministic connected components formed by linking eligible instance methods of a Z2 class that access shared `self.<attr>` instance attributes (`class["cohesion"]["components"]`), paired with explicit non-applicable status guards (`na_dataclass`, `na_protocol_or_abc`, `na_enum`, `na_insufficient_methods`, `na_stub_or_generated`, `partial_dynamic`).
+_Avoid_: Bare LCOM score, quality grade, assumed cohesion on DTOs
+
+**Declared Instability**:
+The neutral structural dependency balance ratio `fan_out_direct / (fan_in_direct + fan_out_direct)` computed over collision-free scoped entity identifiers (`None` when the denominator is zero), expressing outgoing versus incoming change-propagation exposure without ever representing code quality.
+_Avoid_: Quality score, health metric, badness ratio

@@ -1001,6 +1001,108 @@
     return parts.join(" · ");
   }
 
+  // Wave 35: Format enriched Max CC owner summary for clickable Inspector row.
+  function formatMaxCcOwnerDetail(owner) {
+    if (!owner || typeof owner !== "object") return "";
+    const parts = [];
+    if (owner.symbol) parts.push(String(owner.symbol));
+    if (typeof owner.max_nesting_depth === "number" && Number.isFinite(owner.max_nesting_depth)) {
+      parts.push(`nesting ${owner.max_nesting_depth}`);
+    }
+    if (typeof owner.loc === "number" && Number.isFinite(owner.loc)) {
+      parts.push(`LOC ${owner.loc}`);
+    }
+    if (typeof owner.churn === "number" && Number.isFinite(owner.churn)) {
+      parts.push(`churn ${owner.churn}`);
+    }
+    if (owner.last_touch_date) {
+      parts.push(String(owner.last_touch_date));
+    }
+    return parts.join(" · ");
+  }
+
+  // Wave 35: Format cyclomatic complexity bucket counts into compact summary.
+  function formatCcBucketsSummary(buckets) {
+    if (!buckets || typeof buckets !== "object") return "N/A";
+    const defs = [
+      ["1_5", "1–5"],
+      ["6_10", "6–10"],
+      ["11_20", "11–20"],
+      ["21_30", "21–30"],
+      ["gt_30", ">30"],
+    ];
+    const parts = [];
+    let hasAny = false;
+    for (const [key, label] of defs) {
+      const raw = buckets[key];
+      const count = typeof raw === "number" && Number.isFinite(raw) ? raw : 0;
+      if (raw !== undefined && raw !== null) hasAny = true;
+      parts.push(`${label}: ${count}`);
+    }
+    return hasAny ? parts.join(" · ") : "N/A";
+  }
+
+  // Wave 35: Format neutral structural instability ratio Ce / (Ca + Ce).
+  function formatInstability(value) {
+    if (value === null || value === undefined) return "N/A";
+    const num = Number(value);
+    if (!Number.isFinite(num)) return "N/A";
+    return num.toFixed(2);
+  }
+
+  // Wave 35: Map Z2 class cohesion status code to neutral human label.
+  function formatCohesionStatusLabel(status) {
+    const key = String(status || "").trim();
+    switch (key) {
+      case "measured":
+        return "Measured";
+      case "na_dataclass":
+        return "N/A · Dataclass / data container";
+      case "na_protocol_or_abc":
+        return "N/A · Protocol / ABC";
+      case "na_enum":
+        return "N/A · Enum";
+      case "na_insufficient_methods":
+        return "N/A · Insufficient methods (< 2)";
+      case "na_stub_or_generated":
+        return "N/A · Stub / generated";
+      case "partial_dynamic":
+        return "N/A · Dynamic attribute access";
+      default:
+        return "N/A";
+    }
+  }
+
+  // Wave 35: Format median inter-change interval anchored to snapshot history.
+  function formatTemporalInterval(medianDays, intervalCount) {
+    const count = typeof intervalCount === "number" && Number.isFinite(intervalCount) ? Math.max(0, Math.floor(intervalCount)) : 0;
+    if (count < 1 || medianDays === null || medianDays === undefined) {
+      return "N/A (< 2 touches)";
+    }
+    const med = Number(medianDays);
+    if (!Number.isFinite(med)) {
+      return "N/A (< 2 touches)";
+    }
+    return `${med.toFixed(1)} d (${count} ${count === 1 ? "interval" : "intervals"})`;
+  }
+
+  // Wave 35: Format integer day counts anchored to snapshot commit timestamp.
+  function formatSnapshotDays(days) {
+    if (days === null || days === undefined) return "N/A";
+    const num = Number(days);
+    if (!Number.isFinite(num)) return "N/A";
+    return `${Math.max(0, Math.round(num))} d`;
+  }
+
+  // Wave 35: Format history completeness flag for neutral Inspector display.
+  function formatHistoryCompleteness(status) {
+    const key = String(status || "").trim().toLowerCase();
+    if (key === "complete") return "Complete";
+    if (key === "partial") return "Partial";
+    if (key === "unavailable") return "Unavailable";
+    return "N/A";
+  }
+
   function classifyHotspotBand(churn, maxCc, loc, isStub, maxScore) {
     const c = Number(churn || 0);
     const cc = Number(maxCc || 0);
@@ -6584,6 +6686,19 @@
       { color: "#14b8a6", label: "Populated / Total files (n / m)", glyph: "●" },
       { color: "#94a3b8", label: "N/A = unmeasured (distinct from 0)", dashed: true, glyph: "○" },
     ], "Zero-CC, stubs, and low-mass modules (LOC < 10) never receive Critical hotspot classification."));
+
+    body.appendChild(makeSection("CC Distribution Buckets", [
+      { color: "#10b981", label: "1–5 (low branching)", glyph: "■" },
+      { color: "#3b82f6", label: "6–10 (moderate branching)", glyph: "■" },
+      { color: "#f59e0b", label: "11–20 (elevated branching)", glyph: "■" },
+      { color: "#f97316", label: "21–30 (high branching)", glyph: "■" },
+      { color: "#dc2626", label: ">30 (very high branching)", glyph: "■" },
+    ], "Bucket counts sum to callable_count for each Context and Module. Instability = Ce / (Ca + Ce) is a neutral dependency balance ratio, never a quality grade."));
+
+    body.appendChild(makeSection("Class Cohesion (Z2)", [
+      { color: "#3b82f6", label: "Measured: connected method components sharing self.<attr>", glyph: "◇" },
+      { color: "#94a3b8", label: "N/A: dataclass, Protocol/ABC, Enum, < 2 methods, stub, or dynamic self", dashed: true, glyph: "○" },
+    ], "Each component groups eligible instance methods connected by shared attribute reads, writes, or deletes. N/A states are neutral and never quality alerts."));
 
     body.appendChild(makeSection("Effects, Config, Concurrency & Errors", [
       { color: "#10b981", label: "Pure / no observed effects", glyph: "●" },
@@ -12635,12 +12750,230 @@
         const rowAttrs = cleanDetail
           ? { "data-hover-detail": cleanDetail, tabindex: "0" }
           : {};
+        const valCell = value && typeof value === "object" && value.nodeType
+          ? el("td", {}, value)
+          : el("td", { text: String(value) });
         tbody.appendChild(el("tr", rowAttrs,
           el("th", { scope: "row", text: label }),
-          el("td", { text: String(value) })
+          valCell
         ));
       }
       return el("table", { className: "insp-metrics-table" }, tbody);
+    };
+
+    // Wave 35: Resolve callable owner dict to live entity and navigate preserving history.
+    const navigateToCallableOwner = (owner) => {
+      if (!owner || !commit) return;
+      const targetModKey = owner.module || "";
+      const targetFile = owner.file || "";
+      const targetSym = String(owner.symbol || "");
+      const targetShort = targetSym.split(".").pop();
+      const targetLine = typeof owner.line === "number" ? owner.line : null;
+      const modules = commit.modules || [];
+      const mod = modules.find((m) =>
+        (targetModKey && (m.id === targetModKey || m.module_name === targetModKey))
+        || (targetFile && m.repo_path === targetFile)
+      ) || null;
+      if (mod) {
+        for (const cls of mod.classes || []) {
+          if (cls.name === targetSym || cls.qualified_name === targetSym) {
+            selectEntity({ kind: "class", id: cls.id, name: cls.name, module: mod.id, context: mod.context, data: cls });
+            return;
+          }
+          for (const meth of cls.methods || []) {
+            const matchesName = meth.qualified_name === targetSym
+              || `${cls.name}.${meth.name}` === targetSym
+              || meth.name === targetShort;
+            if (matchesName && (targetLine === null || meth.lineno === targetLine || !targetLine)) {
+              selectEntity({ kind: "method", id: meth.id, name: meth.name, module: mod.id, context: mod.context, data: meth });
+              return;
+            }
+          }
+        }
+        for (const fn of mod.functions || []) {
+          const matchesFn = fn.qualified_name === targetSym || fn.name === targetShort;
+          if (matchesFn && (targetLine === null || fn.lineno === targetLine || !targetLine)) {
+            selectEntity({ kind: "function", id: fn.id, name: fn.name, module: mod.id, context: mod.context, data: fn });
+            return;
+          }
+        }
+        selectEntity({
+          kind: "module",
+          id: mod.id,
+          name: mod.short_name || mod.module_name || mod.id,
+          module: mod.id,
+          context: mod.context,
+          data: mod,
+        });
+        return;
+      }
+      if (targetSym) jumpBySymbolName(targetSym);
+    };
+
+    // Wave 35: Build clickable Max CC owner control preserving return path in nav history.
+    const buildOwnerLink = (owner) => {
+      const label = formatMaxCcOwnerDetail(owner) || formatMaxCcOwner(owner);
+      if (!label) return null;
+      return el("button", {
+        type: "button",
+        className: "insp-owner-link",
+        text: label,
+        onClick: () => navigateToCallableOwner(owner),
+      });
+    };
+
+    // Wave 35: Build neutral Movement & Time metric rows anchored to snapshot timestamp.
+    const buildMovementRows = (entityData) => {
+      const rows = [];
+      const hasTemporal = entityData.age_days_at_snapshot !== undefined
+        || entityData.last_touch_days_at_snapshot !== undefined
+        || entityData.median_days_between_changes !== undefined
+        || entityData.max_silence_days !== undefined
+        || entityData.history_completeness !== undefined;
+      if (!hasTemporal) return rows;
+
+      rows.push([
+        "Age at snapshot",
+        formatSnapshotDays(entityData.age_days_at_snapshot),
+        entityData.birth_date
+          ? `Elapsed days from first touch (${entityData.birth_date}) to snapshot commit timestamp`
+          : "Elapsed days from earliest touch to snapshot commit timestamp (never wall-clock now)",
+      ]);
+
+      const lastTouchDays = formatSnapshotDays(entityData.last_touch_days_at_snapshot);
+      const lastTouchText = entityData.last_touch_date && lastTouchDays !== "N/A"
+        ? `${lastTouchDays} (${entityData.last_touch_date})`
+        : (entityData.last_touch_date ? String(entityData.last_touch_date) : lastTouchDays);
+      rows.push([
+        "Last touch",
+        lastTouchText,
+        "Days between the most recent touch and snapshot commit timestamp",
+      ]);
+
+      rows.push([
+        "Median change interval",
+        formatTemporalInterval(entityData.median_days_between_changes, entityData.change_interval_count),
+        "Median elapsed days between consecutive commits touching this entity (requires >= 2 touches)",
+      ]);
+
+      const maxSilenceText = (entityData.change_interval_count || 0) < 1 && (entityData.max_silence_days === null || entityData.max_silence_days === undefined)
+        ? "N/A (< 2 touches)"
+        : formatSnapshotDays(entityData.max_silence_days);
+      rows.push([
+        "Max silence",
+        maxSilenceText,
+        "Longest gap in days between consecutive commits touching this entity",
+      ]);
+
+      rows.push([
+        "History completeness",
+        formatHistoryCompleteness(entityData.history_completeness),
+        entityData.history_completeness === "partial"
+          ? "Partial history: dormancy badges are blocked until backfill finishes"
+          : "Indicates whether full ancestor commit history is available for temporal intervals",
+      ]);
+      return rows;
+    };
+
+    // Wave 35: Build neutral direct/transitive Fan and Instability metric rows.
+    const buildFanRows = (entityData) => {
+      const rows = [];
+      const hasFan = entityData.fan_in_direct !== undefined
+        || entityData.fan_out_direct !== undefined
+        || entityData.instability !== undefined;
+      if (!hasFan) return rows;
+
+      const fiD = Number(entityData.fan_in_direct || 0);
+      const fiT = Number(entityData.fan_in_transitive || 0);
+      const foD = Number(entityData.fan_out_direct || 0);
+      const foT = Number(entityData.fan_out_transitive || 0);
+      rows.push([
+        "Dependents (Fan-In)",
+        `${fiD} direct · ${fiT} transitive`,
+        "Distinct entities depending on this entity directly or transitively (reverse reach)",
+      ]);
+      rows.push([
+        "Dependencies (Fan-Out)",
+        `${foD} direct · ${foT} transitive`,
+        "Distinct entities this entity depends on directly or transitively (forward reach)",
+      ]);
+      rows.push([
+        "Instability",
+        formatInstability(entityData.instability),
+        "Structural ratio fan_out_direct / (fan_in_direct + fan_out_direct). Neutral dependency balance metric, never a quality score.",
+      ]);
+      return rows;
+    };
+
+    // Wave 35: Render CC buckets and clickable Top CC Functions list inside Inspector.
+    const renderCcDistributionSection = (parent, entityData) => {
+      const hasBuckets = entityData.cc_buckets && typeof entityData.cc_buckets === "object";
+      const topList = Array.isArray(entityData.top_cc_functions) ? entityData.top_cc_functions.slice(0, 5) : [];
+      if (!hasBuckets && !topList.length) return;
+
+      const sec = el("div", { className: "insp-section" },
+        el("h4", { className: "insp-section-title", text: "CC Distribution & Top Functions" })
+      );
+
+      if (hasBuckets) {
+        const defs = [
+          ["1_5", "1–5"],
+          ["6_10", "6–10"],
+          ["11_20", "11–20"],
+          ["21_30", "21–30"],
+          ["gt_30", ">30"],
+        ];
+        sec.appendChild(el("div", {
+          className: "insp-cc-buckets",
+          "data-hover-detail": formatCcBucketsSummary(entityData.cc_buckets),
+          tabindex: "0",
+        }, defs.map(([key, label]) => {
+          const val = Number(entityData.cc_buckets[key] || 0);
+          return el("span", {
+            className: "insp-cc-bucket-chip",
+            text: `${label}: ${val}`,
+          });
+        })));
+      }
+
+      if (topList.length) {
+        sec.appendChild(el("div", { className: "insp-top-cc-list" }, topList.map((item) => {
+          const metaParts = [`CC ${item.cc ?? "N/A"}`];
+          if (typeof item.max_nesting_depth === "number") metaParts.push(`nesting ${item.max_nesting_depth}`);
+          if (typeof item.loc === "number") metaParts.push(`LOC ${item.loc}`);
+          if (typeof item.churn === "number") metaParts.push(`churn ${item.churn}`);
+          if (item.last_touch_date) metaParts.push(String(item.last_touch_date));
+          return el("button", {
+            type: "button",
+            className: "insp-top-cc-row",
+            "data-hover-detail": `${item.module || ""} · ${item.file || ""}:${item.line || 1}`,
+            onClick: () => navigateToCallableOwner(item),
+          },
+          el("span", { className: "insp-top-cc-symbol mono", text: String(item.symbol || "unknown") }),
+          el("span", { className: "insp-top-cc-meta", text: metaParts.join(" · ") }));
+        })));
+      }
+
+      parent.appendChild(sec);
+    };
+
+    // Wave 35: Render Movement & Time + Fan/Instability section with partial-history guard.
+    const renderMovementAndFanSection = (parent, entityData) => {
+      const mRows = buildMovementRows(entityData);
+      const fRows = buildFanRows(entityData);
+      if (!mRows.length && !fRows.length) return;
+      const isPartial = String(entityData.history_completeness || "").toLowerCase() === "partial";
+      parent.appendChild(el("div", { className: "insp-section" },
+        el("h4", { className: "insp-section-title", text: "Movement, Time & Fan" }),
+        buildMetricsTable([...mRows, ...fRows]),
+        isPartial
+          ? el("div", {
+              className: "insp-history-notice",
+              role: "note",
+              text: "Partial history: dormancy badges are blocked until backfill completes.",
+            })
+          : null
+      ));
     };
 
     const churnState = getCommitChurnState(commit);
@@ -12660,17 +12993,30 @@
         : ctxMods.reduce((acc, m) => acc + ((m.mapped_tests || []).length || 0), 0);
 
       const ctxMaxCc = getHotspotMaxCc(data, "context");
-      const ctxOwnerText = formatMaxCcOwner(data.max_cc_owner);
+      const ctxOwnerLink = buildOwnerLink(data.max_cc_owner);
+      const ctxCallableCount = typeof data.callable_count === "number" && Number.isFinite(data.callable_count)
+        ? data.callable_count
+        : null;
+      const ctxCcMeanText = data.cc_mean !== undefined && data.cc_mean !== null && Number.isFinite(Number(data.cc_mean))
+        ? (ctxCallableCount !== null ? `${Number(data.cc_mean).toFixed(2)} (${ctxCallableCount} callables)` : Number(data.cc_mean).toFixed(2))
+        : (ctxCallableCount !== null ? `N/A (${ctxCallableCount} callables)` : null);
       const ctxMetricRows = [
         ["Populated files", ctxFilesLabel, `${populatedFiles} files with extracted symbols out of ${totalFiles} total files`],
         ["LOC", String(data.loc || 0), "Lines of code"],
         ["Max CC", String(ctxMaxCc), "True maximum single-callable cyclomatic complexity in this territory"],
         ["CC sum", String(data.complexity_sum || 0), "Sum of cyclomatic complexity across modules"],
+      ];
+      if (ctxCcMeanText !== null) {
+        ctxMetricRows.push(["CC mean", ctxCcMeanText, "Mean cyclomatic complexity across callables in this territory"]);
+      }
+      ctxMetricRows.push(
         ["Churn", churnState.available ? String(data.churn || 0) : "N/A", churnState.available ? "Distinct reachable commits touching this territory" : churnState.reason],
         ["Tests", String(testCount), "Mapped tests"],
-        ["Docstring coverage", ctxDocLabel, `Docstring coverage across ${ctxMods.length} visible modules`],
-      ];
-      if (ctxOwnerText) ctxMetricRows.push(["Max CC owner", ctxOwnerText, "Single callable owning peak cyclomatic complexity"]);
+        ["Docstring coverage", ctxDocLabel, `Docstring coverage across ${ctxMods.length} visible modules`]
+      );
+      if (ctxOwnerLink) {
+        ctxMetricRows.push(["Max CC owner", ctxOwnerLink, "Click to navigate to callable owning peak cyclomatic complexity"]);
+      }
       const ctxBucketBadges = [];
       if (populatedFiles < 2) {
         ctxBucketBadges.push(el("span", { className: "pill pill-slate", text: "Insufficient mass (< 2 populated modules)" }));
@@ -12680,6 +13026,8 @@
         buildMetricsTable(ctxMetricRows),
         ctxBucketBadges.length ? el("div", { className: "pill-list" }, ctxBucketBadges) : null
       ));
+      renderCcDistributionSection(body, data);
+      renderMovementAndFanSection(body, data);
 
       const ctxById = new Map((commit.contexts || []).map((c) => [c.id, c]));
       const outgoing = [];
@@ -12823,14 +13171,7 @@
         title: `Window: ${hs.windowLabel} · Min-mass rule: LOC >= 10, Max CC >= 1 (zero-CC/low-mass/stubs never Critical)`,
         text: `Hotspot Score = ${hs.churn} × ${hs.maxCc} = ${hs.score}${hs.isFallback ? " [all-time fallback]" : ""}${hBand === "zero_cc_or_low_mass" ? " (zero_cc_or_low_mass)" : ""}`,
       }));
-      const modOwnerText = formatMaxCcOwner(data.max_cc_owner);
-      if (modOwnerText) {
-        metricPills.push(el("span", {
-          className: "pill pill-blue mono",
-          title: "Single callable owning the peak cyclomatic complexity in this module",
-          text: `Max CC owner: ${modOwnerText}`,
-        }));
-      }
+      const modOwnerLink = buildOwnerLink(data.max_cc_owner);
       const rawLineCov = getModuleCoveragePct(data, rules);
       if (rawLineCov !== null && Number.isFinite(rawLineCov)) {
         const pct = Math.round(rawLineCov);
@@ -12838,9 +13179,26 @@
       } else {
         metricPills.push(el("span", { className: "pill pill-slate", title: covMeta.noteText, text: "Coverage: not measured" }));
       }
+      if (data.cc_mean !== undefined || data.callable_count !== undefined) {
+        const modCallables = typeof data.callable_count === "number" && Number.isFinite(data.callable_count)
+          ? data.callable_count
+          : null;
+        const modCcMeanText = data.cc_mean !== undefined && data.cc_mean !== null && Number.isFinite(Number(data.cc_mean))
+          ? (modCallables !== null ? `${Number(data.cc_mean).toFixed(2)} (${modCallables} callables)` : Number(data.cc_mean).toFixed(2))
+          : (modCallables !== null ? `N/A (${modCallables} callables)` : "N/A");
+        metricPills.push(el("span", {
+          className: "pill pill-blue",
+          title: "Mean cyclomatic complexity across callables in this module",
+          text: `CC mean: ${modCcMeanText}`,
+        }));
+      }
+      if (modOwnerLink) {
+        metricPills.push({ __w35Row: ["Max CC owner", modOwnerLink, "Click to navigate to callable owning peak cyclomatic complexity"] });
+      }
     }
     if (metricPills.length) {
       const mRows = metricPills.map((p) => {
+        if (p && p.__w35Row) return p.__w35Row;
         const txt = String((p && p.textContent) || "").trim();
         const sepIdx = txt.indexOf(":");
         if (sepIdx > 0) return [txt.slice(0, sepIdx).trim(), txt.slice(sepIdx + 1).trim(), p.title || ""];
@@ -12851,6 +13209,79 @@
         return ["Status", txt, p.title || ""];
       });
       body.appendChild(el("div", { className: "insp-section" }, el("h4", { className: "insp-section-title", text: "Metrics" }), buildMetricsTable(mRows)));
+    }
+    if (sel.kind === "module") {
+      renderCcDistributionSection(body, data);
+    }
+    if (sel.kind === "module" || sel.kind === "class" || sel.kind === "function" || sel.kind === "method") {
+      renderMovementAndFanSection(body, data);
+    }
+
+    // Wave 35: Z2 Class Structural Cohesion connected components with neutral N/A guards.
+    if (sel.kind === "class" && data.cohesion && typeof data.cohesion === "object") {
+      const coh = data.cohesion;
+      const cohStatus = String(coh.status || "");
+      const statusLabel = formatCohesionStatusLabel(cohStatus);
+      const isMeasured = cohStatus === "measured";
+      const isPartialDynamic = cohStatus === "partial_dynamic";
+      const isNa = cohStatus.startsWith("na_") || (!isMeasured && !isPartialDynamic);
+      const cohSec = el("div", { className: "insp-section insp-cohesion-section" },
+        el("h4", { className: "insp-section-title", text: "Cohesion" })
+      );
+      if (isNa || isPartialDynamic) {
+        cohSec.appendChild(el("div", { className: "pill-list" },
+          el("span", {
+            className: "pill pill-slate insp-cohesion-badge-neutral",
+            "data-hover-detail": isPartialDynamic
+              ? "Dynamic self attribute access (getattr/setattr/delattr) detected; static components shown below when observed."
+              : "Attribute-sharing cohesion is structurally not applicable for this class. Neutral indicator, never a quality alert.",
+            tabindex: "0",
+            text: statusLabel,
+          })
+        ));
+      } else {
+        const cohRows = [
+          ["Status", statusLabel, "Connected components of eligible instance methods sharing self.<attr>"],
+          ["Components", coh.component_count !== null && coh.component_count !== undefined ? String(coh.component_count) : "N/A", "Number of connected method groups"],
+          ["Methods counted", String(coh.methods_counted ?? 0), "Eligible instance methods analyzed"],
+          ["Attributes counted", String(coh.attributes_counted ?? 0), "Distinct self.<attr> attributes accessed"],
+          ["Methods without attrs", String(coh.methods_without_attributes ?? 0), "Eligible instance methods accessing zero instance attributes"],
+        ];
+        cohSec.appendChild(buildMetricsTable(cohRows));
+      }
+      const comps = Array.isArray(coh.components) ? coh.components : [];
+      if ((isMeasured || isPartialDynamic) && comps.length) {
+        const methodByName = new Map((Array.isArray(data.methods) ? data.methods : []).map((m) => [m.name, m]));
+        cohSec.appendChild(el("div", { className: "insp-cohesion-groups" }, comps.map((comp, idx) => {
+          const methods = Array.isArray(comp.methods) ? comp.methods : [];
+          const attrs = Array.isArray(comp.shared_attributes) ? comp.shared_attributes : [];
+          return el("div", { className: "insp-cohesion-group" },
+            el("div", { className: "insp-cohesion-group-head", text: `Component ${idx + 1} (${methods.length} ${methods.length === 1 ? "method" : "methods"})` }),
+            el("div", { className: "pill-list" }, methods.map((mName) => {
+              const target = methodByName.get(mName);
+              return target
+                ? el("button", {
+                    type: "button",
+                    className: "pill pill-blue pill-btn mono",
+                    text: `${mName}()`,
+                    onClick: () => selectEntity({
+                      kind: "method",
+                      id: target.id,
+                      name: target.name,
+                      module: sel.module,
+                      context: sel.context,
+                      data: target,
+                    }),
+                  })
+                : el("span", { className: "pill pill-slate mono", text: `${mName}()` });
+            })),
+            attrs.length
+              ? el("div", { className: "insp-cohesion-attrs", text: `Shared attributes: ${attrs.join(", ")}` })
+              : el("div", { className: "insp-cohesion-attrs", text: "Shared attributes: none" })
+          );
+        })));
+      }
+      body.appendChild(cohSec);
     }
 
     if ((sel.kind === "module" || sel.kind === "function" || sel.kind === "method") && commit) {
@@ -12965,6 +13396,46 @@
     }
 
     if ((sel.kind === "class" || sel.kind === "method" || sel.kind === "function") && commit) {
+      // Wave 35: Display categorized calls_resolved and occurrence/distinct counts for Z3 callables.
+      if ((sel.kind === "method" || sel.kind === "function") && data.calls_resolved && typeof data.calls_resolved === "object") {
+        const cr = data.calls_resolved;
+        const projCalls = Array.isArray(cr.project) ? cr.project : [];
+        const extCalls = Array.isArray(cr.external) ? cr.external : [];
+        const biCalls = Array.isArray(cr.builtin) ? cr.builtin : [];
+        const dynCalls = Array.isArray(cr.dynamic) ? cr.dynamic : [];
+        const occ = typeof data.call_occurrences === "number" ? data.call_occurrences : null;
+        const dist = typeof data.distinct_call_targets === "number"
+          ? data.distinct_call_targets
+          : (projCalls.length + extCalls.length + biCalls.length + dynCalls.length);
+        const crSummaryRows = [];
+        if (occ !== null) {
+          crSummaryRows.push(["Call occurrences", String(occ), "Total static call sites inside callable body"]);
+        }
+        crSummaryRows.push(["Distinct call targets", String(dist), "Unique resolved call targets across project, external, builtin, and dynamic buckets"]);
+        if (typeof data.fan_in_callers === "number") {
+          crSummaryRows.push(["Fan-in callers", String(data.fan_in_callers), "Distinct project callables whose resolved project calls target this callable"]);
+        }
+        const crSec = el("div", { className: "insp-section" },
+          el("h4", { className: "insp-section-title", text: "Resolved Calls" }),
+          buildMetricsTable(crSummaryRows)
+        );
+        const appendBucket = (label, items, clsName, clickable) => {
+          if (!items.length) return;
+          crSec.appendChild(el("details", { className: "insp-details", open: clickable ? true : undefined },
+            el("summary", { text: `${label} (${items.length})` }),
+            el("div", { className: "pill-list" }, items.slice(0, 32).map((item) => clickable
+              ? el("button", { type: "button", className: `pill ${clsName} pill-btn mono`, text: String(item), onClick: () => jumpBySymbolName(String(item)) })
+              : el("span", { className: `pill ${clsName} mono`, text: String(item) })
+            ))
+          ));
+        };
+        appendBucket("Project", projCalls, "pill-blue", true);
+        appendBucket("External", extCalls, "pill-slate", false);
+        appendBucket("Builtin", biCalls, "pill-teal", false);
+        appendBucket("Dynamic", dynCalls, "pill-amber", false);
+        body.appendChild(crSec);
+      }
+
       const callers = collectCallersForSymbol(commit, sel);
       if (callers.length) {
         body.appendChild(el("div", { className: "insp-section" },
