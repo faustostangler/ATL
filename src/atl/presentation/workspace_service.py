@@ -835,9 +835,7 @@ class WorkspaceProjectService:
         payload["last_checked_at"] = last_checked_at
         payload["last_error"] = last_error
         payload["parent_dir"] = _derive_parent_dir(meta)
-        payload["payload_size_bytes"] = (
-            meta.payload_size_bytes if meta.payload_size_bytes else 0
-        )
+        payload["payload_size_bytes"] = meta.payload_size_bytes if meta.payload_size_bytes else 0
         return payload
 
     def load_project(
