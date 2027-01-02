@@ -1586,7 +1586,8 @@ def test_wave18b_template_size_metric_lenses_repertoire_disclosure_and_play() ->
     for token in a5_tokens:
         assert token in html, f"Missing Wave 18b A5 template hook: {token}"
 
-    assert "Hotspots &amp; Dormancy" in html
+    assert '<option value="hotspots">Hotspots</option>' in html
+    assert "Hotspots &amp; Operational Dormancy Map" in html
 
     c15_tokens = (
         "/path/to/local/repo",
@@ -1637,7 +1638,7 @@ def test_wave18b_js_contracts_and_zero_innerhtml() -> None:
         "/remove",
         "Your Git repository files at",
         "will NOT be deleted.",
-        "Hotspots & Dormancy",
+        "Hotspots · Where do change frequency and complexity collide?",
         "Self-view",
         "Size =",
         "btn-timeline-last",
@@ -1883,7 +1884,7 @@ def test_wave19a_js_contracts_and_zero_innerhtml() -> None:
         "Missing tests",
         "Missing docs",
         "Missing both",
-        "Not applicable",
+        "N/A (Stub / Generated)",
         "No coverage report — static test mapping only",
         "Line Coverage:",
         "Coverage: not measured",
@@ -4294,6 +4295,11 @@ def test_wave23a_js_persistence_visual_and_summaries_unit() -> None:
         js,
         re.DOTALL,
     )
+    scope_match = re.search(
+        r"function normalizeAnalysisScope\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
     pers_match = re.search(
         r"function collectPersistenceMapSummary\([^)]*\)\s*\{.*?\n  \}",
         js,
@@ -4306,6 +4312,7 @@ def test_wave23a_js_persistence_visual_and_summaries_unit() -> None:
     )
     assert meta_match is not None, "PERSISTENCE_ROLE_META not found in atlas.js"
     assert vis_match is not None, "classifyEntityPersistenceVisual not found in atlas.js"
+    assert scope_match is not None, "normalizeAnalysisScope not found in atlas.js"
     assert pers_match is not None, "collectPersistenceMapSummary not found in atlas.js"
     assert ev_match is not None, "collectEventsMapSummary not found in atlas.js"
 
@@ -4313,6 +4320,8 @@ def test_wave23a_js_persistence_visual_and_summaries_unit() -> None:
         meta_match.group(0)
         + "\n"
         + vis_match.group(0)
+        + "\n"
+        + scope_match.group(0)
         + "\n"
         + pers_match.group(0)
         + "\n"
@@ -4578,6 +4587,11 @@ def test_wave23b_js_visual_and_summary_helpers_unit() -> None:
         js,
         re.DOTALL,
     )
+    scope_match = re.search(
+        r"function normalizeAnalysisScope\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
     err_sum = re.search(
         r"function collectErrorsMapSummary\([^)]*\)\s*\{.*?\n  \}",
         js,
@@ -4592,6 +4606,7 @@ def test_wave23b_js_visual_and_summary_helpers_unit() -> None:
     assert conc_meta is not None, "CONCURRENCY_VISUAL_META not found in atlas.js"
     assert err_vis is not None, "classifyEntityErrorVisual not found in atlas.js"
     assert conc_vis is not None, "classifyEntityConcurrencyVisual not found in atlas.js"
+    assert scope_match is not None, "normalizeAnalysisScope not found in atlas.js"
     assert err_sum is not None, "collectErrorsMapSummary not found in atlas.js"
     assert conc_sum is not None, "collectConcurrencyMapSummary not found in atlas.js"
 
@@ -4603,6 +4618,8 @@ def test_wave23b_js_visual_and_summary_helpers_unit() -> None:
         + err_vis.group(0)
         + "\n"
         + conc_vis.group(0)
+        + "\n"
+        + scope_match.group(0)
         + "\n"
         + err_sum.group(0)
         + "\n"
@@ -5566,3 +5583,112 @@ def test_wave26_css_config_content_stage_and_permanent_inspector_styles() -> Non
     )
     for sel in required_selectors:
         assert sel in css, f"Missing required Wave 26 CSS selector: {sel}"
+
+
+def test_wave27_template_lens_labels_filter_ref_and_settings_table() -> None:
+    """Verify Wave 27 template renames Hotspots lens, labels Filter by Ref, and adds Settings table."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    assert '<option value="hotspots">Hotspots</option>' in html
+    assert '<option value="hotspots">Hotspots &amp; Dormancy</option>' not in html
+    assert "Hotspots &amp; Operational Dormancy Map" in html
+    assert 'id="adr-select-label" hidden>Filter by Ref</label>' in html
+    assert 'id="config-settings-table"' in html
+    assert 'id="config-settings-tbody"' in html
+    assert 'id="config-settings-count-pill"' in html
+    assert 'id="config-scope-summary"' in html
+
+
+def test_wave27_js_lens_truth_ref_evidences_and_natural_levels() -> None:
+    """Verify Wave 27 JS contracts, zero-CC guard, natural levels, and hard invariants."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "function classifyHotspotBand(",
+        "function normalizeAnalysisScope(",
+        "function formatAnalysisScopeText(",
+        "function renderRefEvidencesSection(",
+        "Base structural lens · Zones from declared ZonePolicy / architecture rules (undeclared contexts remain Undeclared; names never infer layers)",
+        "No comparison base (root commit)",
+        "Base: parent[0]",
+        "zero_cc_or_low_mass",
+        "Hotspot Score =",
+        "Min-mass rule: LOC >= 10, Max CC >= 1",
+        "Complete: mapped tests > 0 AND docstring coverage >= 80%",
+        "N/A (Stub / Generated)",
+        "Insufficient mass (< 2 populated modules)",
+        "Document body unavailable in this cached snapshot",
+        "0 known effects collected across",
+        "definition_stub",
+        "Natural level:",
+        "modules analyzed",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 27 JS token: {token}"
+
+    assert "Cohesion 100%" not in js
+    assert "Stable Healthy" not in js
+    assert "innerHTML" not in js
+    assert "eval(" not in js
+    assert "new Function(" not in js
+
+
+def test_wave27_js_classify_hotspot_band_unit() -> None:
+    """Execute `classifyHotspotBand` via Node.js verifying zero-CC and low-mass never return critical."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    clamp_fn = re.search(r"function clamp\([^)]*\)\s*\{.*?\n  \}", js, re.DOTALL)
+    band_fn = re.search(r"function classifyHotspotBand\([^)]*\)\s*\{.*?\n  \}", js, re.DOTALL)
+    assert clamp_fn is not None, "clamp not found in atlas.js"
+    assert band_fn is not None, "classifyHotspotBand not found in atlas.js"
+
+    script = (
+        clamp_fn.group(0)
+        + "\n"
+        + band_fn.group(0)
+        + """
+const assert = require("assert");
+// Stub with zero CC and low LOC: never critical.
+assert.strictEqual(classifyHotspotBand(2, 0, 3, true), "zero_cc_or_low_mass");
+assert.notStrictEqual(classifyHotspotBand(2, 0, 3, true), "critical");
+
+// Non-stub with zero CC and sufficient LOC: never critical.
+assert.strictEqual(classifyHotspotBand(2, 0, 50, false), "zero_cc_or_low_mass");
+assert.notStrictEqual(classifyHotspotBand(2, 0, 50, false), "critical");
+
+// High churn with zero CC: never critical.
+assert.strictEqual(classifyHotspotBand(25, 0, 40, false, 100), "zero_cc_or_low_mass");
+
+// Low LOC (< 10) with positive CC: guarded as zero_cc_or_low_mass.
+assert.strictEqual(classifyHotspotBand(10, 5, 9, false, 50), "zero_cc_or_low_mass");
+
+// Stub with positive CC and LOC >= 10: guarded as zero_cc_or_low_mass.
+assert.strictEqual(classifyHotspotBand(10, 5, 50, true, 50), "zero_cc_or_low_mass");
+
+// Populated non-stub meeting min-mass guard scales into cool/warm/hot/critical.
+assert.strictEqual(classifyHotspotBand(1, 1, 50, false, 100), "cool");
+assert.strictEqual(classifyHotspotBand(4, 10, 50, false, 100), "warm");
+assert.strictEqual(classifyHotspotBand(6, 10, 50, false, 100), "hot");
+assert.strictEqual(classifyHotspotBand(10, 10, 100, false, 100), "critical");
+"""
+    )
+    res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr or res.stdout
+
+
+def test_wave27_css_status_wrapping_and_ref_evidence_styles() -> None:
+    """Verify Wave 27 CSS selectors for status wrapping, ref evidences, and definition stubs."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".config-group-status .config-group-body",
+        ".ref-evidence-list",
+        ".ref-evidence-card",
+        ".ref-evidence-excerpt",
+        ".config-role-definition-stub",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 27 CSS selector: {sel}"

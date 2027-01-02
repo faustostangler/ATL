@@ -583,12 +583,37 @@
     return PALETTE.blue;
   }
 
+  const HOTSPOT_BAND_PALETTE = {
+    zero_cc_or_low_mass: { fill: "#f1f5f9", stroke: "#94a3b8", text: "#475569", style: "dashed" },
+    cool: { fill: "#dbeafe", stroke: "#3b82f6", text: "#1e3a8a", style: "solid" },
+    warm: { fill: "#fef3c7", stroke: "#f59e0b", text: "#451a03", style: "solid" },
+    hot: { fill: "#fed7aa", stroke: "#ea580c", text: "#7c2d12", style: "solid" },
+    critical: { fill: "#ffe4e6", stroke: "#e11d48", text: "#881337", style: "solid" },
+  };
+
+  function classifyHotspotBand(churn, maxCc, loc, isStub, maxScore) {
+    const c = Number(churn || 0);
+    const cc = Number(maxCc || 0);
+    const lines = Number(loc || 0);
+    const stub = Boolean(isStub);
+    if (cc <= 0 || lines < 10 || stub) {
+      return "zero_cc_or_low_mass";
+    }
+    const score = c * cc;
+    const denom = Number(maxScore || 0);
+    const ratio = denom > 0 ? clamp(score / denom, 0, 1) : 0;
+    if (ratio < 0.25) return "cool";
+    if (ratio < 0.55) return "warm";
+    if (ratio < 0.8) return "hot";
+    return "critical";
+  }
+
   function heatColor(score, maxScore) {
     const ratio = maxScore > 0 ? clamp(score / maxScore, 0, 1) : 0;
-    if (ratio < 0.25) return { fill: "#dbeafe", stroke: "#3b82f6", text: "#1e3a8a", style: "solid" };
-    if (ratio < 0.55) return { fill: "#fef3c7", stroke: "#f59e0b", text: "#451a03", style: "solid" };
-    if (ratio < 0.8) return { fill: "#fed7aa", stroke: "#ea580c", text: "#7c2d12", style: "solid" };
-    return { fill: "#ffe4e6", stroke: "#e11d48", text: "#881337", style: "solid" };
+    if (ratio < 0.25) return HOTSPOT_BAND_PALETTE.cool;
+    if (ratio < 0.55) return HOTSPOT_BAND_PALETTE.warm;
+    if (ratio < 0.8) return HOTSPOT_BAND_PALETTE.hot;
+    return HOTSPOT_BAND_PALETTE.critical;
   }
 
   // ── Wave 19a: Architecture Rules, 5-State Quality/Coverage & Commits ───────
@@ -793,10 +818,10 @@
   }
 
   function classifyModuleQualityState(mod) {
-    if (!mod || !mod.is_populated || mod.is_generated) {
+    if (!mod || !mod.is_populated || mod.is_generated || mod.is_stub) {
       return {
         state: "not_applicable",
-        label: "Not applicable",
+        label: "N/A (Stub / Generated)",
         pillClass: "pill-slate",
         palette: { fill: "#f8fafc", stroke: "#94a3b8", text: "#475569", style: "dashed" },
       };
@@ -828,7 +853,7 @@
       },
       not_applicable: {
         state: "not_applicable",
-        label: "Not applicable",
+        label: "N/A (Stub / Generated)",
         pillClass: "pill-slate",
         palette: { fill: "#f8fafc", stroke: "#94a3b8", text: "#475569", style: "dashed" },
       },
@@ -841,7 +866,7 @@
       (typeof mod.line_coverage === "number" && mod.line_coverage > 0) ||
       (typeof mod.coverage_percent === "number" && mod.coverage_percent > 0);
     const doc = Number(mod.docstring_coverage || 0);
-    if (hasTests && doc >= 0.7) return paletteMap.complete;
+    if (hasTests && doc >= 0.8) return paletteMap.complete;
     if (!hasTests && doc >= 0.4) return paletteMap.missing_tests;
     if (hasTests && doc < 0.4) return paletteMap.missing_docs;
     return paletteMap.missing_both;
@@ -1616,6 +1641,18 @@
       borderWidth: 2.0,
       priority: 3,
     },
+    definition_stub: {
+      icon: "◇",
+      label: "Config Stub (0 fields)",
+      shortLabel: "Config Stub",
+      cssClass: "config-role-definition-stub",
+      fill: "#f1f5f9",
+      stroke: "#94a3b8",
+      text: "#475569",
+      borderStyle: "dashed",
+      borderWidth: 1.8,
+      priority: 2.5,
+    },
     secret_reader: {
       icon: "🔑",
       label: "Secret Reference",
@@ -1726,6 +1763,8 @@
     const entries = cfg && Array.isArray(cfg.entries) ? cfg.entries : [];
     const unresolvedDynamic = cfg && Array.isArray(cfg.unresolved_dynamic) ? cfg.unresolved_dynamic : [];
     const versionedFiles = cfg && Array.isArray(cfg.versioned_config_files) ? cfg.versioned_config_files : [];
+    const settingsClasses = cfg && Array.isArray(cfg.settings_classes) ? cfg.settings_classes : [];
+    const markersSearched = cfg && Array.isArray(cfg.markers_searched) ? cfg.markers_searched.map(String) : [];
     const rawSum = cfg && cfg.summary && typeof cfg.summary === "object" ? cfg.summary : {};
 
     return {
@@ -1733,6 +1772,10 @@
       entries,
       unresolvedDynamic,
       versionedFiles,
+      settingsClasses,
+      markersSearched,
+      analyzed_modules: Number((cfg && cfg.analyzed_modules) ?? 0),
+      analyzed_classes: Number((cfg && cfg.analyzed_classes) ?? 0),
       securityNotice: cfg && cfg.security_notice
         ? String(cfg.security_notice)
         : "Secret References show logical names and code locations only. No secret values or local .env files are ever collected.",
@@ -1742,6 +1785,7 @@
         doc_gap_count: Number(rawSum.doc_gap_count ?? entries.filter((e) => Boolean(e && e.doc_gap)).length),
         secret_ref_count: Number(rawSum.secret_ref_count ?? entries.filter((e) => Boolean(e && e.is_secret_ref)).length),
         unresolved_dynamic_count: Number(rawSum.unresolved_dynamic_count ?? unresolvedDynamic.length),
+        settings_class_count: Number(rawSum.settings_class_count ?? settingsClasses.length),
       },
     };
   }
@@ -1844,6 +1888,28 @@
     };
   }
 
+  function normalizeAnalysisScope(rawScope, fallbackLevel, commit) {
+    const s = rawScope && typeof rawScope === "object" ? rawScope : null;
+    const totalMods = (commit && Array.isArray(commit.modules)) ? commit.modules.length : 0;
+    return {
+      available: Boolean(s),
+      natural_level: (s && s.natural_level) ? String(s.natural_level) : String(fallbackLevel || "Z1"),
+      analyzed_modules: Number((s && s.analyzed_modules) ?? totalMods),
+      total_modules: Number((s && s.total_modules) ?? totalMods),
+      analyzed_classes: Number((s && s.analyzed_classes) ?? 0),
+      analyzed_functions: Number((s && s.analyzed_functions) ?? 0),
+      markers_searched: (s && Array.isArray(s.markers_searched)) ? s.markers_searched.map(String) : [],
+    };
+  }
+
+  function formatAnalysisScopeText(scope) {
+    const s = scope || {};
+    const markers = Array.isArray(s.markers_searched) && s.markers_searched.length
+      ? ` · Markers: ${s.markers_searched.join(", ")}`
+      : "";
+    return `Natural level: ${s.natural_level || "Z1"} · ${s.analyzed_modules ?? 0}/${s.total_modules ?? 0} modules analyzed · ${s.analyzed_functions ?? 0} functions${markers}`;
+  }
+
   function collectPersistenceMapSummary(commit) {
     const pm = commit && commit.persistence_map && typeof commit.persistence_map === "object"
       ? commit.persistence_map
@@ -1858,6 +1924,7 @@
       stores,
       unresolvedDynamic,
       schemaDiffs,
+      analysisScope: normalizeAnalysisScope(pm && pm.analysis_scope, "Z1/Z3", commit),
       securityNotice: pm && pm.security_notice
         ? String(pm.security_notice)
         : "Static AST and schema metadata only. Zero persisted user data or live database records are read.",
@@ -2199,6 +2266,7 @@
       exceptionHierarchy,
       broadCatches,
       unresolvedExternal,
+      analysisScope: normalizeAnalysisScope(em && em.analysis_scope, "Z3", commit),
       caveat: em && em.caveat
         ? String(em.caveat)
         : "Static analysis observes only explicit raises, structured docstrings, and resolvable internal calls. External libraries and dynamic dispatch may raise additional undeclared exceptions.",
@@ -2227,6 +2295,7 @@
     return {
       available: Boolean(cm),
       byModule,
+      analysisScope: normalizeAnalysisScope(cm && cm.analysis_scope, "Z1/Z3", commit),
       caveat: cm && cm.caveat
         ? String(cm.caveat)
         : "Static concurrency markers are observational only. The presence of locks does not guarantee race-freedom, and the absence of markers never proves code is race-free.",
@@ -2774,6 +2843,9 @@
       return classifyEntityRuntimeVisual(entity, kind, commit);
     }
     if (lens === "diff") {
+      if (state.mode !== "diff" && (!commit || !Array.isArray(commit.parents) || !commit.parents.length)) {
+        return PALETTE.slate;
+      }
       let st = "unchanged";
       if (kind === "context") st = diff.contextStatus.get(normCtx(entity.id)) || "unchanged";
       else if (kind === "module") st = diff.moduleStatus.get(entity.id) || "unchanged";
@@ -2788,18 +2860,36 @@
       if (!churnState.available) return PALETTE.slate;
       const mods = getVisibleModules(commit);
       let maxHeat = 1;
-      for (const m of mods) maxHeat = Math.max(maxHeat, (m.churn || 0) * (m.complexity_max || 1));
-      if (kind === "context") {
-        const score = ((entity.churn || 0) * (entity.complexity_sum || 1)) / Math.max(1, entity.files || 1);
-        return heatColor(score, maxHeat);
+      for (const m of mods) {
+        const mCc = Number(m.complexity_max || 0);
+        const mLoc = Number(m.loc || 0);
+        if (mCc > 0 && mLoc >= 10 && !m.is_stub && m.is_populated) {
+          maxHeat = Math.max(maxHeat, (m.churn || 0) * mCc);
+        }
       }
-      if (kind === "module") return heatColor((entity.churn || 0) * (entity.complexity_max || 1), maxHeat);
-      return heatColor(entity.complexity || entity.churn || 1, 15);
+      if (kind === "context") {
+        const popFiles = Number(entity.populated_files || 0);
+        const ccSum = Number(entity.complexity_sum || 0);
+        const loc = Number(entity.loc || 0);
+        const band = classifyHotspotBand(entity.churn || 0, ccSum, loc, popFiles === 0, maxHeat * Math.max(1, popFiles));
+        return HOTSPOT_BAND_PALETTE[band] || PALETTE.slate;
+      }
+      if (kind === "module") {
+        const isStub = Boolean(entity.is_stub) || !entity.is_populated;
+        const band = classifyHotspotBand(entity.churn || 0, entity.complexity_max || 0, entity.loc || 0, isStub, maxHeat);
+        return HOTSPOT_BAND_PALETTE[band] || PALETTE.slate;
+      }
+      const symBand = classifyHotspotBand(entity.churn || 0, entity.complexity || 0, entity.loc || 10, false, 15);
+      return HOTSPOT_BAND_PALETTE[symBand] || PALETTE.slate;
     }
     if (lens === "quality") {
       if (kind === "module") return qualityColor(entity);
       if (kind === "context") {
-        const ratio = entity.files ? (entity.populated_files || 0) / entity.files : 0;
+        const popFiles = Number(entity.populated_files || 0);
+        if (popFiles < 2) {
+          return { fill: "#f1f5f9", stroke: "#94a3b8", text: "#475569", style: "dashed" };
+        }
+        const ratio = entity.files ? popFiles / entity.files : 0;
         if ((entity.test_count || 0) > 0 && ratio >= 0.6) return PALETTE.green;
         if ((entity.test_count || 0) > 0 || ratio >= 0.3) return PALETTE.amber;
         return PALETTE.rose;
@@ -5292,38 +5382,64 @@
       add("#e2e8f0", "Self (diagonal)", false);
       subtitle = "Row imports Column · Out / In totals shown on margins";
     } else if (lens === "diff") {
-      title = "Diff Lens · What changed between Base A and Target B?";
-      add("#dcfce7", "Added (+)", false);
-      add("#fef3c7", "Modified (~)", false);
-      add("#ffe4e6", "Removed (-)", false);
-      add("#f8fafc", "Unchanged", true);
-      subtitle = "Color = structural change status relative to Base A";
+      if (state.mode === "diff") {
+        title = "Diff Lens · What changed between Base A and Target B?";
+        add("#dcfce7", "Added (+)", false);
+        add("#fef3c7", "Modified (~)", false);
+        add("#ffe4e6", "Removed (-)", false);
+        add("#f8fafc", "Unchanged", true);
+        subtitle = "Color = structural change status relative to Base A";
+      } else {
+        const parents = (commit && Array.isArray(commit.parents)) ? commit.parents : [];
+        const activeSha = String((commit && (commit.short_sha || commit.sha)) || "").slice(0, 7) || "HEAD";
+        if (parents.length > 0) {
+          const parentSha = String(parents[0] || "").slice(0, 7);
+          title = `Diff Lens (Snapshot) · Base: parent[0] (${parentSha}) → active commit (${activeSha})`;
+          add("#dcfce7", "Added (+)", false);
+          add("#fef3c7", "Modified (~)", false);
+          add("#ffe4e6", "Removed (-)", false);
+          add("#f8fafc", "Unchanged", true);
+          subtitle = `Base: parent[0] (${parentSha}) → active commit (${activeSha})`;
+        } else {
+          title = "Diff Lens (Snapshot) · No comparison base (root commit)";
+          add("#f8fafc", "Unbased (root commit)", true);
+          subtitle = "No comparison base (root commit)";
+        }
+      }
     } else if (lens === "hotspots") {
       const churnState = getCommitChurnState(commit);
-      title = "Hotspots & Dormancy · Where do change frequency and complexity collide?";
+      title = "Hotspots · Where do change frequency and complexity collide?";
       if (!churnState.available) {
         add("#f8fafc", "Unavailable (no churn data)", true);
         subtitle = "Hotspot scale unavailable (no churn data) · Rebuild index to populate history";
       } else {
         let maxHeat = 1;
         for (const m of getVisibleModules(commit)) {
-          maxHeat = Math.max(maxHeat, (m.churn || 0) * (m.complexity_max || 1));
+          const mCc = Number(m.complexity_max || 0);
+          const mLoc = Number(m.loc || 0);
+          if (mCc > 0 && mLoc >= 10 && !m.is_stub && m.is_populated) {
+            maxHeat = Math.max(maxHeat, (m.churn || 0) * mCc);
+          }
         }
+        add("#f1f5f9", "Zero-CC / Low mass (LOC < 10 or stub)", true);
         add("#dbeafe", "Cool (0–25%)", false);
         add("#fef3c7", "Warm (25–55%)", false);
         add("#fed7aa", "Hot (55–80%)", false);
         add("#ffe4e6", "Critical (80–100%)", false);
-        subtitle = `Formula: Churn × Max CC · Scale: 0 → ${maxHeat} commits×CC`;
+        subtitle = `Hotspot Score = Churn × Max CC · Min-mass rule: LOC >= 10, Max CC >= 1 · Scale: 0 → ${maxHeat} commits×CC`;
       }
     } else if (lens === "quality") {
       const covMeta = getCoverageMetadata(commit);
+      const visMods = getVisibleModules(commit);
+      const popMods = visMods.filter((m) => m.is_populated && !m.is_stub && !m.is_generated);
+      const completeMods = popMods.filter((m) => classifyModuleQualityState(m).state === "complete");
       title = "Quality Lens · 5-state test/coverage and documentation health";
-      add("#dcfce7", "Complete (tests/cov + >=70% docs)", false);
-      add("#fef3c7", "Missing tests (no tests, >=40% docs)", false);
-      add("#e0f2fe", "Missing docs (tests/cov, <40% docs)", false);
-      add("#ffe4e6", "Missing both (no tests, <40% docs)", false);
-      add("#f8fafc", "Not applicable (stub/generated)", true);
-      subtitle = covMeta.noteText;
+      add("#dcfce7", "Complete (tests > 0 & docs >= 80%)", false);
+      add("#fef3c7", "Missing tests", false);
+      add("#e0f2fe", "Missing docs", false);
+      add("#ffe4e6", "Missing both", false);
+      add("#f8fafc", "N/A (Stub / Generated)", true);
+      subtitle = `Complete: mapped tests > 0 AND docstring coverage >= 80% (or coverage artifact >= threshold) · ${completeMods.length}/${popMods.length} complete (${popMods.length}/${visMods.length} populated) · ${covMeta.noteText}`;
     } else if (lens === "adr") {
       title = `ADR / SPEC Lens · Which components trace to ${state.adrRef || "selected ref"}?`;
       add("#1e293b", `Linked to ${state.adrRef || "selected ref"}`, false);
@@ -5331,44 +5447,50 @@
       subtitle = "Match derived from explicit ADR/SPEC references in docstrings and metadata";
     } else if (lens === "effects") {
       const tableVer = getEffectsTableVersion(commit);
+      const effSum = (commit && commit.effects_summary) || {};
+      const aMod = Number(effSum.analyzed_modules ?? getVisibleModules(commit).length);
+      const tMod = Number(effSum.total_modules ?? (commit && Array.isArray(commit.modules) ? commit.modules.length : aMod));
+      const aFn = Number(effSum.analyzed_functions ?? 0);
+      const tFn = Number(effSum.total_functions ?? aFn);
       title = `Effects & Purity Lens · Effects Table v${tableVer}`;
       add("#dcfce7", "✓ Declared Pure", false);
-      add("#f8fafc", "○ No known effect collected", false);
-      add("#dbeafe", "● Has known effects", false);
-      add("#f5f3ff", "? Unknown dynamic effect", true);
-      add("#ffe4e6", "⚠ Purity conflict", false);
+      add("#f8fafc", "○ No Known Effect Collected", false);
+      add("#dbeafe", "● Has Known Effects", false);
+      add("#f5f3ff", "? Unknown Dynamic", true);
+      add("#ffe4e6", "⚠ Conflict", false);
       for (const meta of Object.values(EFFECT_CATEGORY_META)) {
         add(meta.fill, `${meta.icon} ${meta.label}`, false);
       }
-      subtitle = `Effects Table v${tableVer} · Non-color icons + borders distinguish purity states; absence of evidence never labeled "Pure"`;
+      subtitle = `Effects Table v${tableVer} · Analyzed: ${aMod}/${tMod} modules · ${aFn}/${tFn} functions · Non-color icons + borders distinguish purity states; absence of evidence never labeled "Pure"`;
     } else if (lens === "config") {
       title = "Which modules define or read configuration and secret references?";
       const cfgInfo = collectConfigMapSummary(commit);
       for (const meta of Object.values(CONFIG_ROLE_META)) {
-        add(meta.fill, `${meta.icon} ${meta.label}`, false);
+        add(meta.fill, `${meta.icon} ${meta.label}`, meta.borderStyle === "dashed");
       }
-      subtitle = `Configs: ${cfgInfo.summary.total_entries} · Required: ${cfgInfo.summary.required_count} · Doc gaps: ${cfgInfo.summary.doc_gap_count} · Secret refs: ${cfgInfo.summary.secret_ref_count} · Dynamic: ${cfgInfo.summary.unresolved_dynamic_count}`;
+      const markersPart = cfgInfo.markersSearched.length ? ` · Markers: ${cfgInfo.markersSearched.join(", ")}` : "";
+      subtitle = `Configs: ${cfgInfo.summary.total_entries} · Settings classes: ${cfgInfo.settingsClasses.length} · Analyzed: ${cfgInfo.analyzed_modules} modules, ${cfgInfo.analyzed_classes} classes${markersPart} · Secret refs: ${cfgInfo.summary.secret_ref_count} · Dynamic: ${cfgInfo.summary.unresolved_dynamic_count}`;
     } else if (lens === "persistence") {
       title = "Which modules write, read, or both read and write persistence stores?";
       const persInfo = collectPersistenceMapSummary(commit);
       for (const meta of Object.values(PERSISTENCE_ROLE_META)) {
         add(meta.fill, `${meta.icon} ${meta.label}`, false);
       }
-      subtitle = `Stores: ${persInfo.summary.total_stores} · Balanced: ${persInfo.summary.balanced_count} · Write-only: ${persInfo.summary.write_only_count} · Read-only: ${persInfo.summary.read_only_count} · Schema diffs: ${persInfo.summary.schema_diff_count} · Dynamic: ${persInfo.summary.unresolved_dynamic_count}`;
+      subtitle = `Stores: ${persInfo.summary.total_stores} · Balanced: ${persInfo.summary.balanced_count} · Write-only: ${persInfo.summary.write_only_count} · Read-only: ${persInfo.summary.read_only_count} · ${formatAnalysisScopeText(persInfo.analysisScope)}`;
     } else if (lens === "errors") {
       title = "Where are exceptions raised, caught, or captured broadly?";
       const errInfo = collectErrorsMapSummary(commit);
       for (const meta of Object.values(ERROR_VISUAL_META)) {
         add(meta.fill, `${meta.icon} ${meta.label}`, false);
       }
-      subtitle = `Raises: ${errInfo.summary.functions_with_raises} · Catches: ${errInfo.summary.functions_with_catches} · Broad: ${errInfo.summary.broad_catch_count} · Unresolved ext: ${errInfo.summary.unresolved_external_count} · External/dynamic calls may raise additional exceptions.`;
+      subtitle = `Raises: ${errInfo.summary.functions_with_raises} · Catches: ${errInfo.summary.functions_with_catches} · Broad: ${errInfo.summary.broad_catch_count} · ${formatAnalysisScopeText(errInfo.analysisScope)}`;
     } else if (lens === "concurrency") {
       title = "Which modules contain async, threads, processes, locks, or shared mutable state?";
       const concInfo = collectConcurrencyMapSummary(commit);
       for (const meta of Object.values(CONCURRENCY_VISUAL_META)) {
         add(meta.fill, `${meta.icon} ${meta.label}`, false);
       }
-      subtitle = `Async: ${concInfo.summary.async_modules} · Threads: ${concInfo.summary.thread_modules} · Processes: ${concInfo.summary.process_modules} · Locks: ${concInfo.summary.lock_modules} · Shared states: ${concInfo.summary.total_shared_states} · Never proves race-freedom.`;
+      subtitle = `Async: ${concInfo.summary.async_modules} · Threads: ${concInfo.summary.thread_modules} · Locks: ${concInfo.summary.lock_modules} · Shared states: ${concInfo.summary.total_shared_states} · ${formatAnalysisScopeText(concInfo.analysisScope)} · Never proves race-freedom.`;
     } else if (lens === "ownership") {
       title = "Which contexts and modules have declared owners vs undeclared ownership?";
       const ownInfo = collectOwnershipMapSummary(commit);
@@ -5385,14 +5507,14 @@
         ? `Observed: ${rt.summary.static_and_observed_count} · Unobserved: ${rt.summary.static_only_unobserved_count} · Unmatched: ${rt.summary.observed_only_count} · Unobserved != dead.`
         : "No runtime artifact loaded. Load a .json artifact in Investigate -> Runtime.";
     } else {
-      title = "Architecture Lens · How are responsibilities grouped by architectural layer?";
+      title = "Architecture Lens · Base structural lens (declared zones only)";
       add("#fef3c7", "Core / Kernel", false);
       add("#f3e8ff", "Contracts", false);
       add("#ccfbf1", "Infra / Adapters", false);
       add("#e0f2fe", "Services / Layers", false);
       add("#dcfce7", "Domain / Tests", false);
-      add("#f8fafc", "Stub", true);
-      subtitle = "Color = declared architectural zone/layer";
+      add("#f8fafc", "Stub / Undeclared", true);
+      subtitle = "Base structural lens · Zones from declared ZonePolicy / architecture rules (undeclared contexts remain Undeclared; names never infer layers)";
     }
 
     if (viewKind === "panel-treemap") {
@@ -5405,7 +5527,7 @@
       const lensNames = {
         architecture: "Architecture layer",
         diff: "Diff change",
-        hotspots: "Hotspots & Dormancy",
+        hotspots: "Hotspots",
         quality: "Test & doc health",
         adr: `ADR link (${state.adrRef || "ref"})`,
         effects: `Effects & Purity (Table v${getEffectsTableVersion(commit)})`,
@@ -5799,17 +5921,42 @@
     if (!banner) return;
     clear(banner);
     banner.classList.remove("is-warning", "is-info");
+    if (state.lens === "persistence") {
+      const persInfo = collectPersistenceMapSummary(getActiveCommit());
+      banner.classList.add("is-info");
+      banner.appendChild(el("span", {
+        text: `Persistence · ${formatAnalysisScopeText(persInfo.analysisScope)}`,
+      }));
+      banner.hidden = false;
+      return;
+    }
     if (state.lens === "errors") {
       const errInfo = collectErrorsMapSummary(getActiveCommit());
       banner.classList.add("is-warning");
-      banner.appendChild(el("span", { text: `⚠ ${errInfo.caveat}` }));
+      banner.appendChild(el("span", { text: `⚠ ${errInfo.caveat} · ${formatAnalysisScopeText(errInfo.analysisScope)}` }));
       banner.hidden = false;
       return;
     }
     if (state.lens === "concurrency") {
       const concInfo = collectConcurrencyMapSummary(getActiveCommit());
       banner.classList.add("is-warning");
-      banner.appendChild(el("span", { text: `⚠ ${concInfo.caveat}` }));
+      banner.appendChild(el("span", { text: `⚠ ${concInfo.caveat} · ${formatAnalysisScopeText(concInfo.analysisScope)}` }));
+      banner.hidden = false;
+      return;
+    }
+    if (state.lens === "diff" && state.mode !== "diff") {
+      const activeCommit = getActiveCommit();
+      const parents = (activeCommit && Array.isArray(activeCommit.parents)) ? activeCommit.parents : [];
+      const activeSha = String((activeCommit && (activeCommit.short_sha || activeCommit.sha)) || "").slice(0, 7) || "HEAD";
+      if (parents.length > 0) {
+        banner.classList.add("is-info");
+        banner.appendChild(el("span", {
+          text: `Base: parent[0] (${String(parents[0]).slice(0, 7)}) → active commit (${activeSha})`,
+        }));
+      } else {
+        banner.classList.add("is-warning");
+        banner.appendChild(el("span", { text: "No comparison base (root commit)" }));
+      }
       banner.hidden = false;
       return;
     }
@@ -5860,7 +6007,7 @@
     }
     banner.classList.add("is-info");
     banner.appendChild(el("span", {
-      text: "Hotspots: Churn (distinct reachable commits touching module up to selected commit) × Max CC",
+      text: "Hotspots: Hotspot Score = Churn × Max CC · Min-mass rule: LOC >= 10, Max CC >= 1 (zero-CC/low-mass/stubs never Critical)",
     }));
     banner.hidden = false;
   }
@@ -6460,7 +6607,41 @@
         const docSummary = c.doc && c.doc.summary && c.doc.status !== "undeclared"
           ? trunc(c.doc.summary, 42)
           : "No description declared";
-        const label = `${displayCtxName}\n${docSummary}\n${c.populated_files || 0}/${c.files || 0} files · ${c.loc || 0} LOC`;
+        let label = `${displayCtxName}\n${docSummary}\n${c.populated_files || 0}/${c.files || 0} files · ${c.loc || 0} LOC`;
+        let nodeStyle = lensStyle(c, "context", commit, diff);
+        if (state.lens === "persistence" || state.lens === "errors" || state.lens === "concurrency") {
+          const ctxMods = getVisibleModules(commit).filter((m) => normCtx(m.context) === normCtx(c.id));
+          let markerLabel = "";
+          let scopeObj = null;
+          if (state.lens === "persistence") {
+            const pInfo = collectPersistenceMapSummary(commit);
+            scopeObj = pInfo.analysisScope;
+            const ctxStoreCount = pInfo.stores.filter((st) => st && Array.isArray(st.contexts) && st.contexts.includes(c.id)).length;
+            markerLabel = `${ctxStoreCount} stores`;
+          } else if (state.lens === "errors") {
+            const eInfo = collectErrorsMapSummary(commit);
+            scopeObj = eInfo.analysisScope;
+            const rCount = ctxMods.reduce((acc, m) => acc + Number((m.error_summary && (m.error_summary.raises_count ?? m.error_summary.raise_count)) || 0), 0);
+            markerLabel = `${rCount} raises`;
+          } else {
+            const cInfo = collectConcurrencyMapSummary(commit);
+            scopeObj = cInfo.analysisScope;
+            const mCount = ctxMods.filter((m) => m.concurrency_summary && (m.concurrency_summary.has_async || m.concurrency_summary.has_threads || m.concurrency_summary.has_processes || m.concurrency_summary.has_locks || m.concurrency_summary.has_shared_mutable_state)).length;
+            markerLabel = `${mCount} concurrent mods`;
+          }
+          const aMod = scopeObj ? scopeObj.analyzed_modules : ctxMods.length;
+          const tMod = scopeObj ? scopeObj.total_modules : ctxMods.length;
+          const natLvl = scopeObj ? scopeObj.natural_level : "Z1/Z3";
+          label = `${displayCtxName}\n${markerLabel} · ${aMod}/${tMod} modules analyzed\nNatural level: ${natLvl}`;
+          nodeStyle = {
+            fill: "#f8fafc",
+            stroke: nodeStyle.stroke || "#64748b",
+            text: "#1e293b",
+            style: "dashed",
+            borderWidth: 1.8,
+            icon: nodeStyle.icon,
+          };
+        }
         const isCycleNode = cycleInfo.nodeSet.has(c.id);
         addNode(
           c.id,
@@ -6468,7 +6649,7 @@
           isCycleNode ? `[CYCLE] ${label}` : label,
           245,
           78,
-          lensStyle(c, "context", commit, diff),
+          nodeStyle,
           { kind: "context", id: c.id, name: displayCtxName, context: c.id, data: c },
           { isCycle: isCycleNode }
         );
@@ -6861,11 +7042,24 @@
       const maxLeaves = 36;
       const shouldGroup = allClasses.length > maxLeaves && !state.expandedDenseGroups.has(denseKey);
       const visibleEntries = shouldGroup ? allClasses.slice(0, maxLeaves) : allClasses;
+      const cfgSummaryZ2 = collectConfigMapSummary(commit);
+      const settingsByKey = new Map();
+      for (const sc of cfgSummaryZ2.settingsClasses) {
+        if (!sc || typeof sc !== "object") continue;
+        const cName = String(sc.class_name || sc.name || "");
+        const cMod = String(sc.module || "");
+        if (cName) settingsByKey.set(`${cMod}::${cName}`, sc);
+      }
       for (const { mod: m, cls } of visibleEntries) {
         const pid = `mod:${m.id}`;
         addParent(pid, m.short_name || m.module_name);
-        const label = `${cls.name}\n${cls.kind || "class"} · ${(cls.fields || []).length}f/${(cls.methods || []).length}m`;
-        addNode(cls.id, pid, label, 200, 58, lensStyle(cls, "class", commit, diff), {
+        const scMeta = settingsByKey.get(`${m.module_name || m.id}::${cls.name}`) || settingsByKey.get(`${m.id}::${cls.name}`) || null;
+        const stubTag = scMeta && scMeta.is_stub ? " [definition_stub]" : (scMeta ? " [Settings]" : "");
+        const label = `${cls.name}${stubTag}\n${cls.kind || "class"} · ${(cls.fields || []).length}f/${(cls.methods || []).length}m`;
+        const z2Style = scMeta && scMeta.is_stub && state.lens === "config"
+          ? CONFIG_ROLE_META.definition_stub
+          : lensStyle(cls, "class", commit, diff);
+        addNode(cls.id, pid, label, 200, 58, z2Style, {
           kind: "class", id: cls.id, name: cls.name, module: m.id, context: m.context, data: cls,
         });
       }
@@ -9824,10 +10018,19 @@
     ));
 
     if (!doc || !doc.body) {
+      const rebuildBtn = (workspaceState.serverMode && workspaceState.activeRepoPath)
+        ? el("button", {
+            type: "button",
+            className: "btn btn-sm btn-active",
+            text: "Rebuild Index",
+            onClick: () => { void loadWorkspaceProject(workspaceState.activeRepoPath, true); },
+          })
+        : null;
       body.appendChild(el("div", { className: "doc-unavailable-card" },
-        el("strong", { text: `Document content unavailable for ${resolved.docId}` }),
+        el("strong", { text: "Document body unavailable in this cached snapshot" }),
         resolved.expectedPath ? el("span", { className: "mono", text: `Expected path: ${resolved.expectedPath}` }) : null,
-        el("span", { text: "Rebuild index to embed ADR/SPEC documents in the atlas payload." })
+        el("span", { text: `Document content unavailable for ${resolved.docId}. Rebuild index to embed ADR/SPEC documents in the atlas payload.` }),
+        rebuildBtn
       ));
     }
 
@@ -10833,6 +11036,12 @@
         el("span", { className: "pill pill-green", text: `Tests ${testCount}` }),
         el("span", { className: "pill pill-purple", text: `Doc ${avgDoc}%` }),
       ];
+      if (populatedFiles < 2) {
+        ctxMetricPills.push(el("span", {
+          className: "pill pill-slate",
+          text: "Insufficient mass (< 2 populated modules)",
+        }));
+      }
       body.appendChild(el("div", { className: "insp-section" },
         el("h4", { className: "insp-section-title", text: "Overview & Metrics" }),
         el("div", { className: "pill-list" }, ctxMetricPills)
@@ -10907,17 +11116,7 @@
       renderEffectsInspectorSection(body, sel, commit, repoRoot);
       renderOwnershipInspectorSection(body, sel, commit, repoRoot);
 
-      if (Array.isArray(data.refs) && data.refs.length) {
-        body.appendChild(el("div", { className: "insp-section" },
-          el("h4", { className: "insp-section-title", text: `Linked ADRs & SPECs (${data.refs.length})` }),
-          el("div", { className: "pill-list" }, data.refs.map((r) => el("button", {
-            type: "button",
-            className: "pill pill-purple pill-btn",
-            text: normalizeDocId(r),
-            onClick: () => openDocumentReader(r),
-          })))
-        ));
-      }
+      renderRefEvidencesSection(body, sel, commit, repoRoot);
       return;
     }
 
@@ -10955,6 +11154,17 @@
     if (sel.kind === "module") {
       const qState = classifyModuleQualityState(data);
       metricPills.push(el("span", { className: `pill quality-state-pill ${qState.pillClass}`, text: qState.label }));
+      const hChurn = Number(data.churn || 0);
+      const hCc = Number(data.complexity_max || 0);
+      const hLoc = Number(data.loc || 0);
+      const hStub = Boolean(data.is_stub) || !data.is_populated;
+      const hScore = hChurn * hCc;
+      const hBand = classifyHotspotBand(hChurn, hCc, hLoc, hStub, Math.max(1, hScore));
+      metricPills.push(el("span", {
+        className: hBand === "zero_cc_or_low_mass" ? "pill pill-slate" : "pill pill-amber",
+        title: "Min-mass rule: LOC >= 10, Max CC >= 1 (zero-CC/low-mass/stubs never Critical)",
+        text: `Hotspot Score = ${hChurn} × ${hCc} = ${hScore}${hBand === "zero_cc_or_low_mass" ? " (zero_cc_or_low_mass)" : ""}`,
+      }));
       const covMeta = getCoverageMetadata(commit);
       const rawLineCov = typeof data.line_coverage === "number"
         ? data.line_coverage
@@ -11053,17 +11263,7 @@
           ])
         ));
       }
-      if (Array.isArray(data.refs) && data.refs.length) {
-        body.appendChild(el("div", { className: "insp-section" },
-          el("h4", { className: "insp-section-title", text: `Linked ADRs & SPECs (${data.refs.length})` }),
-          el("div", { className: "pill-list" }, data.refs.map((r) => el("button", {
-            type: "button",
-            className: "pill pill-purple pill-btn",
-            text: normalizeDocId(r),
-            onClick: () => openDocumentReader(r),
-          })))
-        ));
-      }
+      renderRefEvidencesSection(body, sel, commit, repoRoot);
     }
 
     if (data.doc_summary || data.doc) body.appendChild(el("div", { className: "insp-section" }, el("h4", { className: "insp-section-title", text: "Summary" }), el("div", { className: "kv-val", text: data.doc_summary || data.doc })));
@@ -12024,16 +12224,16 @@
 
   // ── Wave 26: Chrome Separation, Viewer Header, Lens Guide & Project Home ───
   const LENS_GUIDE_ROWS = [
-    ["Architecture", "How are components structured and layered?", "AST imports & context map", "Categorical layer palette", "Visible modules/contexts", "Static imports only"],
-    ["Diff (+/~/-)", "What changed between Base A and Target B?", "Git commit tree & AST diff", "+ Added / ~ Modified / - Removed", "Symbols in A ∪ B", "Parent[0] or selected A/B"],
-    ["Hotspots & Dormancy", "Which modules combine churn and complexity?", "Git commit log + McCabe CC", "Distinct commits vs max CC", "Reachable commits", "History window capped"],
-    ["Quality (Tests & Docs)", "Which modules have mapped tests and docstrings?", "AST docstrings + test import graph", "Coverage percentage", "Declared modules/callables", "Static test mapping only"],
-    ["ADR / SPEC", "Which entities reference architecture decisions?", "Regex refs in code/docs/commits", "Highlight matching refs", "Declared ADR/SPEC docs", "Textual references only"],
-    ["Effects & Purity", "Where do I/O, network, subprocess, or DB effects occur?", "AST call/import markers", "Pure / Mixed / Impure badges", "Functions & modules", "Dynamic dispatch unobserved"],
-    ["Configuration", "Which env vars and config keys are read?", "AST os.getenv/environ/settings", "Source key count", "Discovered config keys", "Static literals only"],
-    ["Persistence", "Which stores are read or written?", "AST file/DB/cache patterns", "Writers vs Readers", "Discovered stores", "Dynamic paths unresolved"],
-    ["Errors", "Where are exceptions raised, caught, or converted?", "AST raise/try + docstrings", "Broad catch / conversion tags", "Functions & handlers", "External callee raises unknown"],
-    ["Concurrency", "Where are async, threads, processes, locks, or shared state?", "AST concurrency markers", "Observational markers", "Scanned modules", "Presence != race-freedom"],
+    ["Architecture", "How are components structured and layered?", "Declared ZonePolicy / architecture rules", "Base structural lens (undeclared remain Undeclared; names never infer layers)", "Visible modules/contexts", "Static imports only"],
+    ["Diff (+/~/-)", "What changed between Base A and Target B?", "Git commit tree & AST diff", "+ Added / ~ Modified / - Removed (or parent[0] in Snapshot)", "Symbols in A ∪ B", "Root commit has no comparison base"],
+    ["Hotspots", "Which modules combine churn and complexity?", "Git commit log + McCabe CC", "Hotspot Score = Churn × Max CC (min-mass: LOC >= 10, Max CC >= 1)", "Reachable commits", "Zero-CC / low-mass / stubs never Critical"],
+    ["Quality (Tests & Docs)", "Which modules have mapped tests and docstrings?", "AST docstrings + test import graph", "Complete: mapped tests > 0 AND docstring coverage >= 80%", "Populated/total modules", "Stubs/generated N/A; <2 populated = insufficient mass"],
+    ["ADR / SPEC", "Which entities reference architecture decisions?", "Direct ref_evidences in code/docs/commits", "Highlight matching refs (Filter by Ref)", "Declared ADR/SPEC docs", "Textual references only"],
+    ["Effects & Purity", "Where do I/O, network, subprocess, or DB effects occur?", "AST call/import markers", "5 states: Declared Pure / No Known Effect Collected / Has Known Effects / Unknown Dynamic / Conflict", "Analyzed modules & functions", "Dynamic dispatch unobserved"],
+    ["Configuration", "Which env vars and config keys are read?", "AST os.getenv/environ/settings", "Settings classes including definition_stub (0 fields)", "Analyzed modules & classes", "Static literals only"],
+    ["Persistence", "Which stores are read or written?", "AST file/DB/cache patterns", "Writers vs Readers + analysis_scope", "Analyzed modules/functions (Natural: Z1/Z3)", "Dynamic paths unresolved"],
+    ["Errors", "Where are exceptions raised, caught, or converted?", "AST raise/try + docstrings", "Broad catch / conversion tags + analysis_scope", "Analyzed modules/functions (Natural: Z3)", "External callee raises unknown"],
+    ["Concurrency", "Where are async, threads, processes, locks, or shared state?", "AST concurrency markers", "Observational markers + analysis_scope", "Analyzed modules/functions (Natural: Z1/Z3)", "Presence != race-freedom"],
     ["Ownership", "Who declared ownership vs who committed historically?", "CODEOWNERS/docstrings + git log", "Declared vs commit share", "Period commit count", "Authorship != ownership"],
     ["Runtime Overlay", "Which static edges appeared in a runtime trace?", "Optional JSON runtime artifact", "Observed / Unobserved / Unmatched", "Artifact edge counts", "Unobserved != dead code"],
   ];
@@ -14267,6 +14467,12 @@
         ));
       }
       section.appendChild(evListEl);
+    } else {
+      const fnCount = modEff && modEff.by_function ? Object.keys(modEff.by_function).length : (sel.kind === "module" ? (Array.isArray(data.functions) ? data.functions.length : 0) : 1);
+      section.appendChild(el("div", {
+        className: "insp-meta",
+        text: `0 known effects collected across ${fnCount} analyzed functions`,
+      }));
     }
 
     if (unknownCalls.length) {
@@ -14514,6 +14720,100 @@
     }
   }
 
+  function renderRefEvidencesSection(body, sel, commit, repoRoot) {
+    const data = (sel && sel.data) || {};
+    const refs = Array.isArray(data.refs) ? data.refs : [];
+    const evMap = {};
+
+    const mergeEv = (raw) => {
+      if (!raw) return;
+      if (Array.isArray(raw)) {
+        for (const item of raw) {
+          if (!item || typeof item !== "object") continue;
+          const id = normalizeDocId(item.ref_id || item.doc_id || "");
+          if (!id) continue;
+          if (item.entity_id && sel && sel.id && item.entity_id !== sel.id) continue;
+          if (!evMap[id]) evMap[id] = [];
+          evMap[id].push(item);
+        }
+      } else if (typeof raw === "object") {
+        for (const [k, list] of Object.entries(raw)) {
+          const id = normalizeDocId(k);
+          if (!id || !Array.isArray(list)) continue;
+          if (!evMap[id]) evMap[id] = [];
+          evMap[id].push(...list.filter((it) => it && typeof it === "object"));
+        }
+      }
+    };
+
+    mergeEv(data.ref_evidences);
+    if (commit && commit.ref_evidences) {
+      if (Array.isArray(commit.ref_evidences)) {
+        mergeEv(commit.ref_evidences);
+      } else if (typeof commit.ref_evidences === "object") {
+        for (const [k, list] of Object.entries(commit.ref_evidences)) {
+          if (!Array.isArray(list)) continue;
+          const matching = list.filter((it) => it && (!it.entity_id || !sel || it.entity_id === sel.id));
+          if (matching.length) {
+            const id = normalizeDocId(k);
+            if (!evMap[id]) evMap[id] = [];
+            evMap[id].push(...matching);
+          }
+        }
+      }
+    }
+
+    const docIds = Array.from(new Set([
+      ...refs.map((r) => normalizeDocId(r)).filter(Boolean),
+      ...Object.keys(evMap),
+    ])).sort();
+    if (!docIds.length) return;
+
+    const section = el("div", { className: "insp-section" },
+      el("h4", { className: "insp-section-title", text: `Linked ADRs & SPECs (${docIds.length})` })
+    );
+    const listWrap = el("div", { className: "ref-evidence-list" });
+    for (const docId of docIds) {
+      const evidences = evMap[docId] || [];
+      const card = el("div", { className: "ref-evidence-card" },
+        el("div", { className: "ref-evidence-head" },
+          el("span", { className: "pill pill-purple mono", text: docId }),
+          el("button", {
+            type: "button",
+            className: "btn btn-sm",
+            text: "Read Document",
+            onClick: () => openDocumentReader(docId),
+          })
+        )
+      );
+      for (const ev of evidences.slice(0, 6)) {
+        const srcKind = String(ev.source_kind || "reference");
+        const evFile = ev.file ? String(ev.file) : "";
+        const evLine = Number(ev.line || 0);
+        const locText = evFile
+          ? (evLine > 0 ? `${evFile}:${evLine}` : evFile)
+          : (ev.commit_sha ? String(ev.commit_sha).slice(0, 7) : "");
+        const safeHref = evFile && evLine > 0 && repoRoot
+          ? buildSafeEditorHref(repoRoot, evFile, evLine, getConfiguredEditorUriTemplate())
+          : "";
+        card.appendChild(el("div", { className: "effects-ev-row" },
+          el("span", { className: "pill pill-slate", text: srcKind }),
+          locText
+            ? (safeHref
+              ? el("a", { className: "insp-link mono", href: safeHref, text: locText })
+              : el("span", { className: "mono insp-meta", text: locText }))
+            : null
+        ));
+        if (ev.excerpt) {
+          card.appendChild(el("div", { className: "ref-evidence-excerpt", text: String(ev.excerpt) }));
+        }
+      }
+      listWrap.appendChild(card);
+    }
+    section.appendChild(listWrap);
+    body.appendChild(section);
+  }
+
   function renderConfigInspectorSection(body, sel, commit, repoRoot) {
     if (!body || !sel || !commit) return;
     const data = sel.data || {};
@@ -14604,6 +14904,53 @@
       pillsEl.appendChild(el("span", { className: s.doc_gap_count > 0 ? "config-doc-gap-pill" : "pill pill-slate", text: `Doc Gaps: ${s.doc_gap_count}` }));
       pillsEl.appendChild(el("span", { className: s.secret_ref_count > 0 ? "config-secret-pill" : "pill pill-slate", text: `Secret Refs: ${s.secret_ref_count}` }));
       pillsEl.appendChild(el("span", { className: s.unresolved_dynamic_count > 0 ? "pill pill-amber" : "pill pill-slate", text: `Unresolved Dynamic: ${s.unresolved_dynamic_count}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-slate", text: `Settings Classes: ${cfgInfo.settingsClasses.length}` }));
+      pillsEl.appendChild(el("span", { className: "pill pill-slate", text: `Analyzed: ${cfgInfo.analyzed_modules} mod / ${cfgInfo.analyzed_classes} cls` }));
+    }
+
+    const settingsTbody = document.getElementById("config-settings-tbody");
+    const settingsCountPill = document.getElementById("config-settings-count-pill");
+    const scopeSummaryEl = document.getElementById("config-scope-summary");
+    if (settingsCountPill) {
+      settingsCountPill.textContent = `${cfgInfo.settingsClasses.length} classes`;
+    }
+    if (scopeSummaryEl) {
+      const markerText = cfgInfo.markersSearched.length ? cfgInfo.markersSearched.join(", ") : "none";
+      scopeSummaryEl.textContent = `Analyzed ${cfgInfo.analyzed_modules} modules · ${cfgInfo.analyzed_classes} classes · Markers searched: ${markerText}`;
+    }
+    if (settingsTbody) {
+      clear(settingsTbody);
+      if (!cfgInfo.settingsClasses.length) {
+        settingsTbody.appendChild(el("tr", {},
+          el("td", { colspan: "6", className: "empty-copy", text: "0 Settings classes discovered in this snapshot." })
+        ));
+      } else {
+        for (const sc of cfgInfo.settingsClasses) {
+          if (!sc || typeof sc !== "object") continue;
+          const scName = String(sc.class_name || sc.name || "");
+          const scMod = String(sc.module || "");
+          const scFile = String(sc.file || sc.path || "");
+          const scLine = Number(sc.line || sc.lineno || 0);
+          const scLoc = scFile ? (scLine > 0 ? `${scFile}:${scLine}` : scFile) : "—";
+          const scHref = repoRoot && scFile && scLine > 0 ? buildSafeEditorHref(repoRoot, scFile, scLine) : "";
+          const fieldCount = Number(sc.field_count ?? 0);
+          const isStub = Boolean(sc.is_stub) || fieldCount === 0;
+          const bases = Array.isArray(sc.bases) ? sc.bases.join(", ") : "—";
+          settingsTbody.appendChild(el("tr", {},
+            el("td", { className: "mono", text: scName }),
+            el("td", { className: "mono", text: scMod }),
+            el("td", {}, scHref
+              ? el("a", { className: "mono", href: scHref, text: scLoc })
+              : el("span", { className: "mono", text: scLoc })),
+            el("td", { className: "mono", text: String(fieldCount) }),
+            el("td", {}, el("span", {
+              className: isStub ? "pill config-role-definition-stub" : "pill config-role-definition",
+              text: isStub ? "definition_stub" : "definition",
+            })),
+            el("td", { className: "mono", text: bases || "—" })
+          ));
+        }
+      }
     }
 
     // Filter configuration entries according to active dropdown and search query.
