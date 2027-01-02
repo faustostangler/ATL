@@ -375,3 +375,15 @@ _Avoid_: Random branch index, insertion-order id
 **Commit Ingestion State**:
 The per-commit readiness field (`ingestion_state`) emitted on `payload.commits[]` with closed domain `"ready"`, `"queued"`, `"partial"`, or `"failed"` (defaulting to `"ready"` on synchronous complete synthesis) that governs node styling and gates auto-play progression with explicit wait-state notices when commits are not yet ready.
 _Avoid_: Unbounded loading flag, silent unready snapshot
+
+**Configuration Strip**:
+The collapsible top framing container (`#config-strip`, toggled via `#btn-toggle-config-strip` with a 1-line `#config-collapsed-summary` when collapsed) organizing all scope and framing controls into five question-named groups (`Object`, `Time`, `Question`, `Scale`, `Status`), kept structurally separate from `#content-stage` and its `#content-view-header`.
+_Avoid_: Mixed toolbar, header clutter bar
+
+**Project Home Inspector**:
+The default view of the Permanent Inspector (non-collapsible, resizable via `#inspector-resizer`) when no specific entity, edge, or ADR/SPEC is selected, rendering commit-scoped `README.md` (sanitized pure-DOM Markdown), `CONTEXT-MAP.md`, `docs/GLOSSARY.md`, recent ADRs/SPECs, quick denominators, and suggested next clicks.
+_Avoid_: Empty inspector, collapsible side drawer
+
+**Document Provenance**:
+The explicit commit-scoped source attribution (`path @ sha`) paired with each embedded repository document inside `commit["project_docs"]` and the Project Home Inspector, distinguishing present documents, capped bodies (`truncated: true` with exact `total_chars`), and absent or rebuild-needed states.
+_Avoid_: Unattributed README dump, silent missing doc

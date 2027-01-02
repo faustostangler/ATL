@@ -92,6 +92,83 @@ _EXTENSION_LANGUAGE_MAP: dict[str, str] = {
 
 
 _SOURCE_PREVIEW_MAX_LINES = 80
+_PROJECT_DOC_MAX_CHARS = 12000
+
+
+def _extract_project_doc(
+    source_lookup: SourceLookup | None,
+    rev: str,
+    short_sha: str,
+    candidate_paths: Sequence[str],
+    *,
+    max_chars: int = _PROJECT_DOC_MAX_CHARS,
+) -> dict[str, Any]:
+    """Extract a bounded commit-scoped Markdown project document record.
+
+    Probes candidate repository paths in order at `rev` and returns the first
+    available document truncated to `max_chars`, or an explicit absent record.
+
+    Args:
+        source_lookup: Optional callable reading file text at `(rev, repo_path)`.
+        rev: Full commit revision or `WORKTREE_REV` passed to `source_lookup`.
+        short_sha: Short commit SHA recorded for document provenance.
+        candidate_paths: Ordered repository-relative POSIX paths to probe.
+        max_chars: Maximum character length retained in `body`.
+
+    Returns:
+        Dictionary matching the `commit["project_docs"][key]` schema with keys
+        `status`, `path`, `commit_sha`, `title`, `body`, `truncated`, and
+        `total_chars`.
+    """
+    absent_record: dict[str, Any] = {
+        "status": "absent",
+        "path": "",
+        "commit_sha": short_sha,
+        "title": "",
+        "body": "",
+        "truncated": False,
+        "total_chars": 0,
+    }
+    if source_lookup is None:
+        return absent_record
+
+    # Probe candidate paths in deterministic order until a document blob is found.
+    matched_path = ""
+    raw_text: str | None = None
+    for candidate in candidate_paths:
+        content = source_lookup(rev, candidate)
+        if content is not None:
+            matched_path = candidate
+            raw_text = content
+            break
+
+    if raw_text is None:
+        return absent_record
+
+    # Extract the first level-1 Markdown heading as title, falling back to filename.
+    title = ""
+    for line in raw_text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("# "):
+            title = stripped[2:].strip()
+            break
+    if not title:
+        title = PurePosixPath(matched_path).name
+
+    # Apply the deterministic character cap while preserving total source length.
+    total_chars = len(raw_text)
+    truncated = total_chars > max_chars
+    body = raw_text[:max_chars] if truncated else raw_text
+
+    return {
+        "status": "available",
+        "path": matched_path,
+        "commit_sha": short_sha,
+        "title": title,
+        "body": body,
+        "truncated": truncated,
+        "total_chars": total_chars,
+    }
 
 
 def _build_source_preview(
@@ -931,6 +1008,28 @@ def _build_commit_entry(
         short_sha=commit.short_sha,
     )
 
+    # Extract commit-scoped project documentation snapshots for Project Home.
+    project_docs_payload = {
+        "readme": _extract_project_doc(
+            source_lookup,
+            snapshot.rev,
+            commit.short_sha,
+            ("README.md",),
+        ),
+        "context_map": _extract_project_doc(
+            source_lookup,
+            snapshot.rev,
+            commit.short_sha,
+            ("CONTEXT-MAP.md", "docs/CONTEXT-MAP.md"),
+        ),
+        "glossary": _extract_project_doc(
+            source_lookup,
+            snapshot.rev,
+            commit.short_sha,
+            ("docs/GLOSSARY.md",),
+        ),
+    }
+
     return {
         "index": index,
         "sha": commit.sha,
@@ -1014,6 +1113,7 @@ def _build_commit_entry(
         "duplication_map": duplication_analysis["duplication_map"],
         "delivery_map": delivery_map_payload,
         "runtime_overlay": runtime_overlay_payload,
+        "project_docs": project_docs_payload,
     }
 
 

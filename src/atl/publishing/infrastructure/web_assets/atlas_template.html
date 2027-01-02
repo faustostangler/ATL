@@ -12,41 +12,72 @@
   <div id="live-status" class="visually-hidden" aria-live="polite"></div>
 
   <div class="app-shell">
-    <!-- Row 1: Identity, Target, Branch & Actions + Always-Visible Temporal Strip -->
-    <header class="topbar" aria-label="Atlas identity, timeline, and controls">
+    <!-- Row 1: Fixed Viewer Identity (ATL != Project) & Owner-Grouped Top-Bar Menus -->
+    <header class="topbar" aria-label="Atlas viewer header and owner-grouped menus">
       <div class="topbar-row topbar-primary">
-        <div class="identity-strip" id="identity-strip" aria-label="Tool and target repository identity">
-          <span class="identity-tool-badge" title="Code Atlas interactive architecture viewer">
+        <div class="viewer-identity-wrap" aria-label="Code Atlas viewer identity">
+          <button type="button" class="identity-tool-badge btn-viewer-identity" id="btn-viewer-identity" title="Code Atlas viewer — click to switch project or inspect viewer mode">
             <span class="brand-mark" id="brand-mark">__ATLAS_BRAND__</span>
             <span class="identity-tool-name">Code Atlas</span>
-          </span>
-          <h1 class="brand-title" id="atlas-title">Viewing: atl</h1>
-          <span class="pill pill-purple identity-self-pill" id="identity-self-badge" hidden title="Self-view: Code Atlas is currently analyzing its own repository">Self-view</span>
-          <span class="pill pill-teal identity-lang-pill" id="identity-languages-pill" title="Languages detected in the analyzed repository">Python</span>
+          </button>
+          <span class="viewer-mode-chip" id="viewer-mode-chip">Static</span>
         </div>
 
-        <div class="project-controls" id="project-controls" hidden aria-label="Workspace project selector">
-          <label for="project-select" class="inline-label">Project</label>
-          <button type="button" class="btn btn-sm btn-projects-trigger" id="btn-open-projects" title="Open Project Repertoire modal">Projects</button>
-          <select id="project-select" class="select-input project-select" aria-label="Active workspace repository"></select>
-          <button type="button" class="btn btn-sm" id="btn-add-repo" title="Load repository from local path or Git URL">+ Repo</button>
-          <button type="button" class="btn btn-sm" id="btn-rebuild-project" title="Rebuild: re-walk Git history and re-parse AST snapshots from scratch, replacing the cached index" aria-label="Rebuild: re-walk Git history and re-parse AST snapshots from scratch, replacing the cached index">Rebuild</button>
-          <span class="pill pill-slate project-status-pill" id="project-status-pill" hidden></span>
-          <span class="pill pill-slate snapshot-age-pill" id="snapshot-age-pill" hidden></span>
-        </div>
-
-        <div class="branch-controls" aria-label="Branch navigation">
-          <label for="branch-select" class="inline-label">Branch</label>
-          <select id="branch-select" class="select-input branch-select" aria-label="Active git branch"></select>
-          <span class="pill pill-purple branch-badge" id="branch-delta-badge" hidden></span>
-        </div>
-
-        <div class="topbar-actions topbar-primary-actions">
-          <div class="exports-menu-wrap">
-            <button type="button" class="btn btn-sm" id="btn-exports-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="exports-popover">
-              Exports ▾
+        <div class="topbar-actions topbar-primary-actions" role="menubar" aria-label="Owner-grouped top-bar menus">
+          <!-- Menu 1: Project actions -->
+          <div class="menu-wrap exports-menu-wrap">
+            <button type="button" class="btn btn-sm topbar-menu-trigger" id="btn-project-actions-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="project-actions-popover">
+              Project actions ▾
             </button>
-            <div id="exports-popover" class="exports-popover" popover="auto" role="menu" aria-labelledby="btn-exports-menu">
+            <div id="project-actions-popover" class="exports-popover topbar-menu-popover" popover="auto" role="menu" aria-labelledby="btn-project-actions-menu">
+              <div class="exports-popover-context">Target repository actions</div>
+              <button type="button" class="exports-menu-item" role="menuitem" id="btn-open-projects" title="Open Project Repertoire modal">
+                <span id="label-switch-project">Switch Project</span>
+                <span class="exports-item-hint">Open Project Repertoire</span>
+              </button>
+              <button type="button" class="exports-menu-item" role="menuitem" id="btn-add-repo" title="Load repository from local path or Git URL">
+                <span>+ Add Repository</span>
+                <span class="exports-item-hint">Local path or Git URL</span>
+              </button>
+              <button type="button" class="exports-menu-item" role="menuitem" id="btn-rebuild-project" title="Rebuild: re-walk Git history and re-parse AST snapshots from scratch, replacing the cached index" aria-label="Rebuild: re-walk Git history and re-parse AST snapshots from scratch, replacing the cached index">
+                <span>Rebuild Index</span>
+                <span class="exports-item-hint">Re-walk Git history &amp; AST</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Menu 2: Tools -->
+          <div class="menu-wrap exports-menu-wrap">
+            <button type="button" class="btn btn-sm topbar-menu-trigger" id="btn-tools-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="tools-popover">
+              Tools ▾
+            </button>
+            <div id="tools-popover" class="exports-popover topbar-menu-popover" popover="auto" role="menu" aria-labelledby="btn-tools-menu">
+              <div class="exports-popover-context">Analysis &amp; navigation utilities</div>
+              <button type="button" class="exports-menu-item" role="menuitem" id="btn-open-search" aria-label="Search atlas symbols">
+                <span class="menu-item-row"><span>Quick Search</span><kbd class="kbd">Ctrl+K</kbd></span>
+                <span class="exports-item-hint">Contexts, modules, symbols, ADRs</span>
+              </button>
+              <button type="button" class="exports-menu-item" role="menuitem" id="btn-saved-views" aria-haspopup="menu" aria-expanded="false" aria-controls="saved-views-popover" title="Save or restore named Atlas views">
+                <span>Saved Views</span>
+                <span class="exports-item-hint">Bookmark &amp; share URL state</span>
+              </button>
+              <button type="button" class="exports-menu-item" role="menuitem" id="btn-open-glossary" title="Open Atlas metrics and terms glossary">
+                <span>Glossary</span>
+                <span class="exports-item-hint">Metrics &amp; domain definitions</span>
+              </button>
+              <button type="button" class="exports-menu-item" role="menuitem" id="btn-open-help" title="Keyboard shortcuts, Editor URI &amp; Help (?)" aria-label="Open Help dialog">
+                <span class="menu-item-row"><span>Help &amp; Shortcuts</span><kbd class="kbd">?</kbd></span>
+                <span class="exports-item-hint">Keys, Editor URI &amp; concepts</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Menu 3: Export -->
+          <div class="menu-wrap exports-menu-wrap">
+            <button type="button" class="btn btn-sm topbar-menu-trigger" id="btn-exports-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="exports-popover">
+              Export ▾
+            </button>
+            <div id="exports-popover" class="exports-popover topbar-menu-popover" popover="auto" role="menu" aria-labelledby="btn-exports-menu">
               <div class="exports-popover-context" id="exports-context-summary">Active view metadata</div>
               <button type="button" class="exports-menu-item" role="menuitem" id="btn-export-offline-html" hidden>
                 <span>Export Offline HTML</span>
@@ -62,157 +93,270 @@
               </button>
             </div>
           </div>
+
+          <!-- Menu 4: Atlas -->
+          <div class="menu-wrap exports-menu-wrap">
+            <button type="button" class="btn btn-sm topbar-menu-trigger" id="btn-atlas-menu" aria-haspopup="menu" aria-expanded="false" aria-controls="atlas-popover">
+              Atlas ▾
+            </button>
+            <div id="atlas-popover" class="exports-popover topbar-menu-popover" popover="auto" role="menu" aria-labelledby="btn-atlas-menu">
+              <div class="exports-popover-context">Code Atlas viewer controls</div>
+              <button type="button" class="exports-menu-item" role="menuitem" id="btn-viewer-mode-info">
+                <span>Viewer Mode &amp; Workspace Info</span>
+                <span class="exports-item-hint">Static bundle vs Workspace Server</span>
+              </button>
+              <button type="button" class="exports-menu-item" role="menuitem" id="btn-reset-view">
+                <span>Reset View</span>
+                <span class="exports-item-hint">Return to Z0 Blueprint Architecture</span>
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
-      <div class="topbar-row timeline-strip" id="timeline-strip" aria-label="Commit timeline strip">
-        <!-- Row A: Horizontal Git-Graph SVG Timeline (zero controls overlapping the track) -->
-        <div class="timeline-graph-shell" id="timeline-graph-shell" aria-label="Git commit graph track">
-          <button type="button" class="btn btn-icon btn-sm timeline-endpoint-btn" id="btn-timeline-first" aria-label="First commit (Home)" title="First commit (Home)">⏮</button>
+      <!-- Saved Views Popover (opened from Tools ▾ -> Saved Views) -->
+      <div id="saved-views-popover" class="saved-views-popover" popover="auto" role="region" aria-labelledby="saved-views-title">
+        <div class="saved-views-header">
+          <strong id="saved-views-title" class="saved-views-title">Saved Views</strong>
+          <button type="button" class="btn btn-sm" id="btn-copy-share-link" title="Copy full URL including hash state">Copy shareable link</button>
+        </div>
+        <div class="saved-views-save-row">
+          <label for="saved-view-name-input" class="visually-hidden">Saved view name</label>
+          <input type="text" id="saved-view-name-input" class="text-input" placeholder="Name current view..." autocomplete="off">
+          <button type="button" class="btn btn-sm btn-active" id="btn-save-current-view">Save</button>
+        </div>
+        <div id="saved-views-list" class="saved-views-list" aria-label="Saved Atlas views"></div>
+      </div>
 
-          <div class="timeline-graph-viewport" id="timeline-graph-viewport" aria-label="Scrollable and zoomable Git commit graph">
-            <svg id="timeline-graph-svg" class="timeline-graph-svg" role="img" aria-label="Horizontal Git commit graph timeline"></svg>
-          </div>
-
-          <button type="button" class="btn btn-icon btn-sm timeline-endpoint-btn" id="btn-timeline-last" aria-label="Last commit (End)" title="Last commit (End)">⏭</button>
-
-          <div class="timeline-zoom-controls" id="timeline-zoom-controls" role="group" aria-label="Timeline zoom controls">
-            <button type="button" class="btn btn-icon btn-sm" id="btn-timeline-zoom-out" aria-label="Zoom out timeline" title="Zoom out timeline">−</button>
-            <button type="button" class="btn btn-icon btn-sm" id="btn-timeline-zoom-in" aria-label="Zoom in timeline" title="Zoom in timeline">+</button>
-            <button type="button" class="btn btn-sm" id="btn-timeline-zoom-reset" aria-label="Reset timeline zoom" title="Reset timeline zoom (1:1)">1:1</button>
-          </div>
-
-          <div id="timeline-node-tooltip" class="timeline-node-tooltip" role="tooltip" hidden></div>
+      <!-- Collapsible Configuration Strip (5 Question-Named Groups) -->
+      <div class="config-strip-shell" id="config-strip-shell" aria-label="Reading configuration strip">
+        <div class="config-strip-bar">
+          <button type="button" class="btn btn-sm config-toggle-btn" id="btn-toggle-config-strip" aria-expanded="true" aria-controls="config-strip">
+            Collapse config
+          </button>
+          <div class="config-collapsed-summary" id="config-collapsed-summary" hidden>atl · commit — · #b1 HEAD · Blueprint Z0 · Architecture</div>
         </div>
 
-        <!-- Row B: Minimal Transport + Active Commit Readout + Single Diff Toggle -->
-        <div class="timeline-controls-row" id="timeline-controls-row">
-          <div class="timeline-transport" id="timeline-transport" role="group" aria-label="Commit playback transport">
-            <button type="button" class="btn btn-icon btn-sm" id="btn-prev-commit" aria-label="Previous commit" title="Previous commit (←)">←</button>
-            <button type="button" class="btn btn-icon btn-sm" id="btn-next-commit" aria-label="Next commit" title="Next commit (→)">→</button>
-            <button type="button" class="btn btn-icon btn-sm" id="btn-play-toggle" aria-pressed="false" aria-label="Play commit evolution" title="Play / Pause commit evolution (Space)">▶</button>
-            <select id="play-speed-select" class="select-input play-speed-select" aria-label="Playback speed">
-              <option value="0.5">0.5x</option>
-              <option value="1" selected>1x</option>
-              <option value="2">2x</option>
-            </select>
+        <section class="config-strip" id="config-strip" aria-label="Configuration controls">
+          <div class="config-row-top">
+            <!-- Group 1: Object (What?) — Project -> Commit -> Branch -->
+            <div class="config-group config-group-object" data-config-group="object" aria-label="Object configuration">
+              <span class="config-group-label">Object <span class="config-group-q">What?</span></span>
+              <div class="config-group-body config-identity-order">
+                <div class="identity-strip" id="identity-strip" aria-label="Target repository identity">
+                  <span class="identity-field-label">Project:</span>
+                  <h1 class="brand-title" id="atlas-title">atl</h1>
+                  <span class="pill pill-purple identity-self-pill" id="identity-self-badge" hidden title="Self-view: Code Atlas is currently analyzing its own repository">Self-view</span>
+                  <span class="pill pill-teal identity-lang-pill" id="identity-languages-pill" title="Languages detected in the analyzed repository">Python</span>
+                </div>
+
+                <span class="pill pill-dark header-commit-pill" id="header-commit-pill" title="Active commit snapshot and position in branch">Commit: — · 0 of 0</span>
+
+                <div class="branch-controls" aria-label="Branch navigation">
+                  <label for="branch-select" class="inline-label">Branch:</label>
+                  <select id="branch-select" class="select-input branch-select" aria-label="Active git branch"></select>
+                  <span class="pill pill-purple branch-badge" id="branch-delta-badge" hidden></span>
+                </div>
+
+                <div class="project-controls" id="project-controls" hidden aria-label="Workspace project selector">
+                  <label for="project-select" class="inline-label">Workspace</label>
+                  <select id="project-select" class="select-input project-select" aria-label="Active workspace repository"></select>
+                </div>
+              </div>
+            </div>
+
+            <!-- Group 3: Question (What view?) -->
+            <div class="config-group config-group-question" data-config-group="question" aria-label="Question configuration">
+              <span class="config-group-label">Question <span class="config-group-q">Which lens?</span></span>
+              <div class="config-group-body">
+                <span class="config-readout" id="config-question-readout">Blueprint Graph · Architecture</span>
+              </div>
+            </div>
+
+            <!-- Group 4: Scale (How detailed?) -->
+            <div class="config-group config-group-scale" data-config-group="scale" aria-label="Scale configuration">
+              <span class="config-group-label">Scale <span class="config-group-q">How detailed?</span></span>
+              <div class="config-group-body">
+                <span class="config-readout" id="config-scale-readout">Z0 Contexts · Uniform</span>
+              </div>
+            </div>
+
+            <!-- Group 5: Status (How fresh?) -->
+            <div class="config-group config-group-status" data-config-group="status" aria-label="Status configuration">
+              <span class="config-group-label">Status <span class="config-group-q">How fresh?</span></span>
+              <div class="config-group-body">
+                <div class="cache-status-wrap">
+                  <button type="button" class="btn btn-sm reading-status-btn is-ready" id="reading-status-btn" aria-haspopup="true" aria-expanded="false" aria-controls="cache-status-popover">
+                    Ready
+                  </button>
+                  <div id="cache-status-popover" class="exports-popover cache-status-popover" popover="auto" role="region" aria-labelledby="cache-status-title">
+                    <div class="cache-status-header">
+                      <strong id="cache-status-title" class="cache-status-title">Snapshot &amp; Cache Diagnostics</strong>
+                    </div>
+                    <dl class="cache-status-grid" id="cache-status-details"></dl>
+                    <p class="cache-mismatch-note" id="cache-mismatch-note" hidden></p>
+                    <div class="cache-status-actions">
+                      <button type="button" class="btn btn-sm btn-active" id="btn-cache-rebuild">Rebuild Index</button>
+                    </div>
+                  </div>
+                </div>
+                <span class="pill pill-slate project-status-pill" id="project-status-pill" hidden></span>
+                <span class="pill pill-slate snapshot-age-pill" id="snapshot-age-pill" hidden></span>
+              </div>
+            </div>
           </div>
 
-          <span class="pill pill-amber timeline-playback-status" id="timeline-playback-status" role="status" aria-live="polite" hidden></span>
+          <!-- Group 2: Time (When?) — Horizontal Git-Graph Timeline & Diff Toggle -->
+          <div class="config-group config-group-time" data-config-group="time" aria-label="Time configuration">
+            <span class="config-group-label">Time <span class="config-group-q">When?</span></span>
+            <div class="topbar-row timeline-strip" id="timeline-strip" aria-label="Commit timeline strip">
+              <!-- Row A: Horizontal Git-Graph SVG Timeline (zero controls overlapping the track) -->
+              <div class="timeline-graph-shell" id="timeline-graph-shell" aria-label="Git commit graph track">
+                <button type="button" class="btn btn-icon btn-sm timeline-endpoint-btn" id="btn-timeline-first" aria-label="First commit (Home)" title="First commit (Home)">⏮</button>
 
-          <div class="commit-summary" id="commit-summary" aria-label="Active commit summary">
-            <span class="pill pill-dark" id="commit-index-badge">Commit 0 of 0</span>
-            <span class="pill pill-blue" id="commit-wave-badge" hidden></span>
-            <span class="commit-ts" id="commit-ts"></span>
-            <span class="commit-sha-wrap">
-              <code class="pill pill-slate commit-sha-trigger" id="commit-sha" tabindex="0" aria-describedby="commit-hash-popover"></code>
-              <div id="commit-hash-popover" class="commit-hash-popover" role="tooltip" hidden></div>
-            </span>
-            <span class="commit-subject" id="commit-subject"></span>
-            <span class="commit-refs" id="commit-refs"></span>
-            <span class="commit-delta" id="commit-delta"></span>
-          </div>
+                <div class="timeline-graph-viewport" id="timeline-graph-viewport" aria-label="Scrollable and zoomable Git commit graph">
+                  <svg id="timeline-graph-svg" class="timeline-graph-svg" role="img" aria-label="Horizontal Git commit graph timeline"></svg>
+                </div>
 
-          <div class="timeline-mode-wrap">
-            <button type="button" class="btn btn-sm btn-diff-toggle" id="btn-diff-toggle" aria-pressed="false" title="Toggle Diff A → B comparison mode">Diff</button>
-          </div>
-        </div>
+                <button type="button" class="btn btn-icon btn-sm timeline-endpoint-btn" id="btn-timeline-last" aria-label="Last commit (End)" title="Last commit (End)">⏭</button>
 
-        <!-- Compact Diff A & B Cards (visible only when Diff toggle is ON) -->
-        <div class="diff-pickers" id="diff-pickers" hidden aria-label="Diff A and B comparison selectors">
-          <div class="diff-card diff-card-a" id="diff-card-a">
-            <span class="pill pill-amber diff-card-badge">Base A</span>
-            <label for="diff-base-select" class="visually-hidden">Base A commit or branch tip</label>
-            <select id="diff-base-select" class="select-input diff-card-select" aria-label="Base A commit or branch tip"></select>
+                <div class="timeline-zoom-controls" id="timeline-zoom-controls" role="group" aria-label="Timeline zoom controls">
+                  <button type="button" class="btn btn-icon btn-sm" id="btn-timeline-zoom-out" aria-label="Zoom out timeline" title="Zoom out timeline">−</button>
+                  <button type="button" class="btn btn-icon btn-sm" id="btn-timeline-zoom-in" aria-label="Zoom in timeline" title="Zoom in timeline">+</button>
+                  <button type="button" class="btn btn-sm" id="btn-timeline-zoom-reset" aria-label="Reset timeline zoom" title="Reset timeline zoom (1:1)">1:1</button>
+                </div>
+
+                <div id="timeline-node-tooltip" class="timeline-node-tooltip" role="tooltip" hidden></div>
+              </div>
+
+              <!-- Row B: Minimal Transport + Active Commit Readout + Single Diff Toggle -->
+              <div class="timeline-controls-row" id="timeline-controls-row">
+                <div class="timeline-transport" id="timeline-transport" role="group" aria-label="Commit playback transport">
+                  <button type="button" class="btn btn-icon btn-sm" id="btn-prev-commit" aria-label="Previous commit" title="Previous commit (←)">←</button>
+                  <button type="button" class="btn btn-icon btn-sm" id="btn-next-commit" aria-label="Next commit" title="Next commit (→)">→</button>
+                  <button type="button" class="btn btn-icon btn-sm" id="btn-play-toggle" aria-pressed="false" aria-label="Play commit evolution" title="Play / Pause commit evolution (Space)">▶</button>
+                  <select id="play-speed-select" class="select-input play-speed-select" aria-label="Playback speed">
+                    <option value="0.5">0.5x</option>
+                    <option value="1" selected>1x</option>
+                    <option value="2">2x</option>
+                  </select>
+                </div>
+
+                <span class="pill pill-amber timeline-playback-status" id="timeline-playback-status" role="status" aria-live="polite" hidden></span>
+
+                <div class="commit-summary" id="commit-summary" aria-label="Active commit summary">
+                  <span class="pill pill-dark" id="commit-index-badge">Commit 0 of 0</span>
+                  <span class="pill pill-blue" id="commit-wave-badge" hidden></span>
+                  <span class="commit-ts" id="commit-ts"></span>
+                  <span class="commit-sha-wrap">
+                    <code class="pill pill-slate commit-sha-trigger" id="commit-sha" tabindex="0" aria-describedby="commit-hash-popover"></code>
+                    <div id="commit-hash-popover" class="commit-hash-popover" role="tooltip" hidden></div>
+                  </span>
+                  <span class="commit-subject" id="commit-subject"></span>
+                  <span class="commit-refs" id="commit-refs"></span>
+                  <span class="commit-delta" id="commit-delta"></span>
+                </div>
+
+                <div class="timeline-mode-wrap">
+                  <button type="button" class="btn btn-sm btn-diff-toggle" id="btn-diff-toggle" aria-pressed="false" title="Toggle Diff A → B comparison mode">Diff</button>
+                </div>
+              </div>
+
+              <!-- Compact Diff A & B Cards (visible only when Diff toggle is ON) -->
+              <div class="diff-pickers" id="diff-pickers" hidden aria-label="Diff A and B comparison selectors">
+                <div class="diff-card diff-card-a" id="diff-card-a">
+                  <span class="pill pill-amber diff-card-badge">Base A</span>
+                  <label for="diff-base-select" class="visually-hidden">Base A commit or branch tip</label>
+                  <select id="diff-base-select" class="select-input diff-card-select" aria-label="Base A commit or branch tip"></select>
+                </div>
+                <button type="button" class="btn btn-sm btn-icon" id="btn-diff-swap" aria-label="Swap Base A and Target B" title="Swap Base A and Target B">⇄</button>
+                <div class="diff-card diff-card-b" id="diff-card-b">
+                  <span class="pill pill-indigo diff-card-badge">Target B</span>
+                  <label for="diff-target-select" class="visually-hidden">Target B commit or branch tip</label>
+                  <select id="diff-target-select" class="select-input diff-card-select" aria-label="Target B commit or branch tip"></select>
+                </div>
+                <span class="pill pill-amber diff-summary-badge" id="diff-summary-badge">Delta A → B: +0 added · ~0 modified · -0 removed</span>
+              </div>
+            </div>
           </div>
-          <button type="button" class="btn btn-sm btn-icon" id="btn-diff-swap" aria-label="Swap Base A and Target B" title="Swap Base A and Target B">⇄</button>
-          <div class="diff-card diff-card-b" id="diff-card-b">
-            <span class="pill pill-indigo diff-card-badge">Target B</span>
-            <label for="diff-target-select" class="visually-hidden">Target B commit or branch tip</label>
-            <select id="diff-target-select" class="select-input diff-card-select" aria-label="Target B commit or branch tip"></select>
-          </div>
-          <span class="pill pill-amber diff-summary-badge" id="diff-summary-badge">Delta A → B: +0 added · ~0 modified · -0 removed</span>
-        </div>
+        </section>
       </div>
     </header>
 
-    <!-- Projection Tabs + Axis L (Analytical Lens) -->
-    <nav class="axis-bar" aria-label="Projection and lens controls">
-      <div class="nav-history-controls" role="group" aria-label="Navigation history">
-        <button type="button" class="btn btn-icon btn-sm" id="btn-nav-back" disabled title="Navigate back (Alt+←)" aria-label="Navigate back">←</button>
-        <button type="button" class="btn btn-icon btn-sm" id="btn-nav-fwd" disabled title="Navigate forward (Alt+→)" aria-label="Navigate forward">→</button>
-      </div>
-      <div class="tablist" role="tablist" aria-label="Atlas projections">
-        <button type="button" role="tab" id="tab-graph" aria-selected="true" tabindex="0" data-panel="panel-graph">Blueprint Graph</button>
-        <button type="button" role="tab" id="tab-treemap" aria-selected="false" tabindex="-1" data-panel="panel-treemap">Treemap</button>
-        <button type="button" role="tab" id="tab-dsm" aria-selected="false" tabindex="-1" data-panel="panel-dsm">DSM Matrix</button>
-        <button type="button" role="tab" id="tab-tree" aria-selected="false" tabindex="-1" data-panel="panel-tree">Forest-to-Leaf Tree</button>
-        <button type="button" role="tab" id="tab-analytics" aria-selected="false" tabindex="-1" data-panel="panel-analytics">Analytics &amp; Lineage</button>
-        <button type="button" role="tab" id="tab-investigate" aria-selected="false" tabindex="-1" data-panel="panel-investigate">Investigate</button>
-      </div>
+    <!-- Content Stage: Clearly separated reading surface -->
+    <section class="content-stage" id="content-stage" aria-label="Active reading content stage">
+      <header class="content-view-header" id="content-view-header">
+        <span class="content-view-title" id="content-view-title">atl · commit — · Blueprint Z0 · Architecture Lens</span>
+      </header>
 
-      <div class="lens-controls">
-        <label for="lens-select" class="inline-label">Lens</label>
-        <select id="lens-select" class="select-input">
-          <option value="architecture">Architecture</option>
-          <option value="diff">Diff (+/~/-)</option>
-          <option value="hotspots">Hotspots &amp; Dormancy</option>
-          <option value="quality">Quality (Tests &amp; Docs)</option>
-          <option value="adr">ADR / SPEC</option>
-          <option value="effects">Effects &amp; Purity</option>
-          <option value="config">Configuration</option>
-          <option value="persistence">Persistence</option>
-          <option value="errors">Errors</option>
-          <option value="concurrency">Concurrency</option>
-          <option value="ownership">Ownership</option>
-          <option value="runtime">Runtime Overlay</option>
-        </select>
+      <!-- Left-Aligned Lens + Guide | Prominent Main Projection Menu -->
+      <nav class="axis-bar" aria-label="Lens and projection controls">
+        <div class="lens-controls lens-controls-left">
+          <label for="lens-select" class="inline-label lens-label">Lens</label>
+          <select id="lens-select" class="select-input lens-select">
+            <option value="architecture">Architecture</option>
+            <option value="diff">Diff (+/~/-)</option>
+            <option value="hotspots">Hotspots &amp; Dormancy</option>
+            <option value="quality">Quality (Tests &amp; Docs)</option>
+            <option value="adr">ADR / SPEC</option>
+            <option value="effects">Effects &amp; Purity</option>
+            <option value="config">Configuration</option>
+            <option value="persistence">Persistence</option>
+            <option value="errors">Errors</option>
+            <option value="concurrency">Concurrency</option>
+            <option value="ownership">Ownership</option>
+            <option value="runtime">Runtime Overlay</option>
+          </select>
 
-        <label for="adr-select" class="inline-label" id="adr-select-label" hidden>Ref</label>
-        <select id="adr-select" class="select-input" hidden></select>
-        <button type="button" class="btn btn-sm" id="btn-open-adr-reader" hidden title="Open selected ADR/SPEC document in Inspector">Read Doc</button>
-
-        <label class="checkbox-label include-generated-wrap" id="include-generated-wrap" hidden>
-          <input type="checkbox" id="chk-include-generated">
-          <span id="include-generated-label">Include assets/generated</span>
-        </label>
-
-        <button type="button" class="btn btn-sm" id="btn-open-search" aria-label="Search atlas symbols">
-          <span>Search</span>
-          <kbd class="kbd">Ctrl+K</kbd>
-        </button>
-
-        <div class="saved-views-wrap">
-          <button type="button" class="btn btn-sm" id="btn-saved-views" aria-haspopup="menu" aria-expanded="false" aria-controls="saved-views-popover" title="Save or restore named Atlas views">
-            Views ▾
-          </button>
-          <div id="saved-views-popover" class="saved-views-popover" popover="auto" role="region" aria-labelledby="saved-views-title">
-            <div class="saved-views-header">
-              <strong id="saved-views-title" class="saved-views-title">Saved Views</strong>
-              <button type="button" class="btn btn-sm" id="btn-copy-share-link" title="Copy full URL including hash state">Copy shareable link</button>
+          <div class="lens-guide-wrap">
+            <button type="button" class="btn btn-sm btn-lens-guide" id="btn-lens-guide" aria-haspopup="true" aria-expanded="false" aria-controls="lens-guide-popover" title="Open deterministic Lens Guide">
+              Guide ?
+            </button>
+            <div id="lens-guide-popover" class="exports-popover lens-guide-popover" popover="auto" role="region" aria-labelledby="lens-guide-title">
+              <div class="lens-guide-header">
+                <strong id="lens-guide-title" class="lens-guide-title">Deterministic Lens Guide</strong>
+                <span class="pill pill-slate">Pre-click reference</span>
+              </div>
+              <div class="table-wrap lens-guide-table-wrap">
+                <table class="data-table lens-guide-table">
+                  <caption class="visually-hidden">All analytical lenses with deterministic source, formula, denominator, and limits</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Lens</th>
+                      <th scope="col">Question</th>
+                      <th scope="col">Deterministic Source</th>
+                      <th scope="col">Formula / Scale</th>
+                      <th scope="col">Denominator</th>
+                      <th scope="col">Limit</th>
+                    </tr>
+                  </thead>
+                  <tbody id="lens-guide-tbody"></tbody>
+                </table>
+              </div>
             </div>
-            <div class="saved-views-save-row">
-              <label for="saved-view-name-input" class="visually-hidden">Saved view name</label>
-              <input type="text" id="saved-view-name-input" class="text-input" placeholder="Name current view..." autocomplete="off">
-              <button type="button" class="btn btn-sm btn-active" id="btn-save-current-view">Save</button>
-            </div>
-            <div id="saved-views-list" class="saved-views-list" aria-label="Saved Atlas views"></div>
           </div>
         </div>
 
-        <button type="button" class="btn btn-sm" id="btn-open-glossary" title="Open Atlas metrics and terms glossary">
-          Glossary
-        </button>
+        <div class="tablist" role="tablist" aria-label="Atlas projections">
+          <button type="button" role="tab" id="tab-graph" aria-selected="true" tabindex="0" data-panel="panel-graph">Blueprint Graph</button>
+          <button type="button" role="tab" id="tab-treemap" aria-selected="false" tabindex="-1" data-panel="panel-treemap">Treemap</button>
+          <button type="button" role="tab" id="tab-dsm" aria-selected="false" tabindex="-1" data-panel="panel-dsm">DSM Matrix</button>
+          <button type="button" role="tab" id="tab-tree" aria-selected="false" tabindex="-1" data-panel="panel-tree">Forest-to-Leaf Tree</button>
+          <button type="button" role="tab" id="tab-analytics" aria-selected="false" tabindex="-1" data-panel="panel-analytics">Analytics &amp; Lineage</button>
+          <button type="button" role="tab" id="tab-investigate" aria-selected="false" tabindex="-1" data-panel="panel-investigate">Investigate</button>
+        </div>
 
-        <button type="button" class="btn btn-sm btn-icon" id="btn-open-help" title="Keyboard shortcuts, Editor URI &amp; Help (?)" aria-label="Open Help dialog">
-          ?
-        </button>
+        <div class="axis-bar-secondary">
+          <label for="adr-select" class="inline-label" id="adr-select-label" hidden>Ref</label>
+          <select id="adr-select" class="select-input" hidden></select>
+          <button type="button" class="btn btn-sm" id="btn-open-adr-reader" hidden title="Open selected ADR/SPEC document in Inspector">Read Doc</button>
 
-        <button type="button" class="btn btn-sm" id="btn-toggle-inspector" aria-expanded="true" aria-controls="inspector">
-          Inspector
-        </button>
-      </div>
-    </nav>
+          <label class="checkbox-label include-generated-wrap" id="include-generated-wrap" hidden>
+            <input type="checkbox" id="chk-include-generated">
+            <span id="include-generated-label">Include assets/generated</span>
+          </label>
+        </div>
+      </nav>
 
     <!-- Center Stage + Right-Hand Zoom-4 Leaf Inspector -->
     <div class="workspace">
@@ -1761,24 +1905,24 @@
         </section>
       </main>
 
-      <!-- Axis F: Resizable Split Handle & Collapsible Right-Hand Zoom-4 Leaf Inspector -->
+      <!-- Axis F: Resizable Split Handle & Permanent Right-Hand Inspector (Project Home Default) -->
       <div id="inspector-resizer" class="inspector-resizer" role="separator" aria-orientation="vertical" aria-label="Resize inspector panel" tabindex="0"></div>
-      <aside class="inspector" id="inspector" aria-label="Leaf inspector">
+      <aside class="inspector" id="inspector" aria-label="Project Home and Leaf Inspector">
         <div class="inspector-header">
-          <h2 class="inspector-title">Leaf Inspector</h2>
+          <h2 class="inspector-title" id="inspector-title">Project Home</h2>
           <div class="inspector-header-actions">
             <button type="button" class="btn btn-sm" id="btn-inspector-compare" title="Compare selected entity side-by-side" hidden>Compare</button>
-            <button type="button" class="btn btn-sm btn-icon" id="btn-close-inspector" aria-label="Collapse inspector">×</button>
           </div>
         </div>
         <div class="inspector-body" id="inspector-body">
           <div class="empty-state">
-            <p class="empty-title">Select a node or symbol</p>
-            <p class="empty-copy">Click any Context, Module, Class, Method, or Function across Blueprint Graph, Treemap, DSM Matrix, Tree, or Lineage to inspect its contracts, blast radius, commit history, and source code.</p>
+            <p class="empty-title">Project Home</p>
+            <p class="empty-copy">Loading commit snapshot overview, README.md, CONTEXT-MAP.md, docs/GLOSSARY.md, and quick denominators...</p>
           </div>
         </div>
       </aside>
     </div>
+    </section>
   </div>
 
   <!-- Native Modal Dialog for Quick Search (Ctrl+K / /) -->
@@ -1981,6 +2125,34 @@
           <dd>Semantic zoom depth in Blueprint Graph: Z0 Contexts, Z1 Modules, Z2 Classes, Z3 Call Graph.</dd>
         </dl>
       </section>
+    </div>
+  </dialog>
+
+  <!-- Native Modal Dialog for Offline Static Bundle Mode & Workspace Server Info -->
+  <dialog id="static-mode-dialog" class="search-dialog static-mode-dialog" closedby="any" aria-labelledby="static-mode-dialog-title">
+    <div class="search-dialog-shell">
+      <div class="search-dialog-header">
+        <h1 id="static-mode-dialog-title" class="search-dialog-title">Code Atlas Viewer Mode</h1>
+        <form method="dialog">
+          <button type="submit" class="btn btn-sm" aria-label="Close viewer mode dialog">Esc</button>
+        </form>
+      </div>
+      <div class="static-mode-body">
+        <p class="static-mode-status" id="static-mode-status-copy">
+          You are viewing an offline static HTML bundle. Live actions such as switching repositories, adding a repository path or Git URL, and rebuilding the Git/AST index require the local Workspace Server.
+        </p>
+        <div class="static-mode-command-box">
+          <span class="inline-label">Launch Workspace Server:</span>
+          <code class="mono static-mode-cmd" id="static-mode-cmd">atl serve /path/to/repo</code>
+          <button type="button" class="btn btn-sm" id="btn-copy-serve-cmd">Copy</button>
+        </div>
+        <dl class="cache-status-grid" id="static-mode-meta"></dl>
+        <div class="repo-path-actions">
+          <form method="dialog">
+            <button type="submit" class="btn btn-active">Close</button>
+          </form>
+        </div>
+      </div>
     </div>
   </dialog>
 
