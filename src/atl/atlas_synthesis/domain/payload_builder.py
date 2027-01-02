@@ -5,8 +5,10 @@ into the JSON-serializable Cockpit payload with strict sibling-branch isolation.
 """
 
 import ast
+import builtins
 import re
-from collections.abc import Callable, Sequence
+from collections import deque
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Any
@@ -14,6 +16,10 @@ from typing import Any
 from atl.atlas_synthesis.domain.architecture_rules import (
     evaluate_architecture_rules,
     parse_architecture_rules,
+)
+from atl.atlas_synthesis.domain.class_cohesion import (
+    compute_class_cohesion,
+    find_dynamic_self_attr_methods,
 )
 from atl.atlas_synthesis.domain.concurrency_analyzer import analyze_commit_concurrency
 from atl.atlas_synthesis.domain.config_analyzer import analyze_commit_config
@@ -52,6 +58,7 @@ from atl.atlas_synthesis.domain.metrics import (
     CumulativeState,
     classify_commit_category,
     compute_docstring_coverage,
+    compute_temporal_intervals,
     derive_brand_mark,
     summarize_touch_window,
     update_cumulative_metrics,
@@ -99,16 +106,202 @@ _SOURCE_PREVIEW_MAX_LINES = 80
 _PROJECT_DOC_MAX_CHARS = 12000
 _REF_ID_RE = re.compile(r"\b((?:ADR|SPEC)-\d{3,4})\b", re.IGNORECASE)
 _REF_EXCERPT_MAX_CHARS = 180
+_BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins))
 
 
-def _max_cc_owner_sort_key(owner: dict[str, Any]) -> tuple[int, str, str, int]:
-    """Return deterministic tie-break key: highest `cc`, then `module`, `symbol`, `line`."""
+def _max_cc_owner_sort_key(owner: dict[str, Any]) -> tuple[int, int, str, str, int]:
+    """Return sort key: `-cc`, `-max_nesting_depth`, `module`, `symbol`, `line`."""
     return (
+        -int(owner["cc"]),
+        -int(owner.get("max_nesting_depth", 0)),
+        str(owner["module"]),
+        str(owner["symbol"]),
+        int(owner["line"]),
+    )
+
+
+def _max_nesting_owner_sort_key(owner: dict[str, Any]) -> tuple[int, int, str, str, int]:
+    """Return sort key: `-max_nesting_depth`, `-cc`, `module`, `symbol`, `line`."""
+    return (
+        -int(owner.get("max_nesting_depth", 0)),
         -int(owner["cc"]),
         str(owner["module"]),
         str(owner["symbol"]),
         int(owner["line"]),
     )
+
+
+def _empty_cc_buckets() -> dict[str, int]:
+    """Return zero-initialized Wave 35 cyclomatic complexity bucket counts."""
+    return {"1_5": 0, "6_10": 0, "11_20": 0, "21_30": 0, "gt_30": 0}
+
+
+def _cc_bucket_key(cc: int) -> str:
+    """Map an integer cyclomatic complexity score to its canonical bucket key."""
+    if cc <= 5:
+        return "1_5"
+    if cc <= 10:
+        return "6_10"
+    if cc <= 20:
+        return "11_20"
+    if cc <= 30:
+        return "21_30"
+    return "gt_30"
+
+
+def _aggregate_complexity_summary(
+    candidates: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    """Aggregate Wave 35 complexity summary fields for a module or context."""
+    buckets = _empty_cc_buckets()
+    callable_count = len(candidates)
+    if callable_count == 0:
+        return {
+            "cc_mean": None,
+            "cc_buckets": buckets,
+            "callable_count": 0,
+            "top_cc_functions": [],
+            "max_cc_owner": None,
+            "max_nesting_owner": None,
+        }
+
+    # Populate complexity buckets and compute rounded arithmetic mean.
+    total_cc = 0
+    for item in candidates:
+        cc = int(item["cc"])
+        total_cc += cc
+        buckets[_cc_bucket_key(cc)] += 1
+
+    sorted_by_cc = sorted(candidates, key=_max_cc_owner_sort_key)
+    max_nesting_owner = min(candidates, key=_max_nesting_owner_sort_key)
+    return {
+        "cc_mean": round(total_cc / callable_count, 2),
+        "cc_buckets": buckets,
+        "callable_count": callable_count,
+        "top_cc_functions": [dict(item) for item in sorted_by_cc[:5]],
+        "max_cc_owner": dict(sorted_by_cc[0]),
+        "max_nesting_owner": dict(max_nesting_owner),
+    }
+
+
+def _resolve_calls_for_function(
+    fn: FunctionInfo,
+    mod: ModuleSnapshot,
+    project_symbols: frozenset[str],
+    owner_class: str | None,
+) -> tuple[dict[str, list[str]], int, int]:
+    """Partition static call targets into `project`, `external`, `builtin`, and `dynamic`.
+
+    Args:
+        fn: Parsed immutable callable descriptor.
+        mod: Enclosing module snapshot supplying import context.
+        project_symbols: Known project callable/class short and qualified names.
+        owner_class: Enclosing class name when resolving a method, or `None`.
+
+    Returns:
+        Tuple `(calls_resolved, call_occurrences, distinct_call_targets)`.
+    """
+    project: set[str] = set()
+    external: set[str] = set()
+    builtin: set[str] = set()
+    dynamic: set[str] = set()
+
+    external_roots = {imp.split(".", 1)[0] for imp in mod.external_imports}
+    internal_leaf_names = {imp.rsplit(".", 1)[-1] for imp in mod.internal_imports}
+    owner_prefix = f"{owner_class}." if owner_class else ""
+
+    # Classify each extracted call descriptor into exactly one canonical bucket.
+    for target in fn.calls:
+        if not target:
+            continue
+        root = target.split(".", 1)[0]
+        if target in {"getattr", "setattr", "eval", "exec", "__import__"}:
+            dynamic.add(target)
+        elif target in _BUILTIN_NAMES and "." not in target and target not in project_symbols:
+            builtin.add(target)
+        elif (
+            target in project_symbols
+            or (owner_prefix and target.startswith(owner_prefix))
+            or root in internal_leaf_names
+            or root in project_symbols
+        ):
+            project.add(target)
+        elif root in external_roots:
+            external.add(target)
+        elif target in _BUILTIN_NAMES:
+            builtin.add(target)
+        else:
+            dynamic.add(target)
+
+    resolved = {
+        "project": sorted(project),
+        "external": sorted(external),
+        "builtin": sorted(builtin),
+        "dynamic": sorted(dynamic),
+    }
+    distinct_count = len(project) + len(external) + len(builtin) + len(dynamic)
+    return resolved, len(fn.calls), distinct_count
+
+
+def _compute_fan_metrics(
+    node_ids: Iterable[str],
+    edges: Sequence[tuple[str, str]],
+) -> dict[str, dict[str, int | float | None]]:
+    """Compute cycle-safe direct/transitive fan and neutral instability per node ID.
+
+    Edge direction follows ADR-0025: `(source, target)` means `source` depends
+    on `target`. Self-loops are ignored and a node never counts itself.
+    """
+    out_adj: dict[str, set[str]] = {}
+    in_adj: dict[str, set[str]] = {}
+    for src, dst in edges:
+        if src == dst:
+            continue
+        out_adj.setdefault(src, set()).add(dst)
+        in_adj.setdefault(dst, set()).add(src)
+
+    def _reachable(start: str, adj: dict[str, set[str]]) -> set[str]:
+        visited: set[str] = set()
+        queue: deque[str] = deque(adj.get(start, ()))
+        while queue:
+            current = queue.popleft()
+            if current == start or current in visited:
+                continue
+            visited.add(current)
+            for nxt in adj.get(current, ()):
+                if nxt != start and nxt not in visited:
+                    queue.append(nxt)
+        return visited
+
+    metrics: dict[str, dict[str, int | float | None]] = {}
+    for node_id in node_ids:
+        direct_out = out_adj.get(node_id, set())
+        direct_in = in_adj.get(node_id, set())
+        trans_out = _reachable(node_id, out_adj)
+        trans_in = _reachable(node_id, in_adj)
+        fan_in_direct = len(direct_in)
+        fan_out_direct = len(direct_out)
+        denom = fan_in_direct + fan_out_direct
+        instability: float | None = round(fan_out_direct / denom, 4) if denom > 0 else None
+        metrics[node_id] = {
+            "fan_in_direct": fan_in_direct,
+            "fan_in_transitive": len(trans_in),
+            "fan_out_direct": fan_out_direct,
+            "fan_out_transitive": len(trans_out),
+            "instability": instability,
+        }
+    return metrics
+
+
+def _empty_fan_metrics() -> dict[str, int | float | None]:
+    """Return zero-count fan metrics with undefined (`None`) instability."""
+    return {
+        "fan_in_direct": 0,
+        "fan_in_transitive": 0,
+        "fan_out_direct": 0,
+        "fan_out_transitive": 0,
+        "instability": None,
+    }
 
 
 def _bound_ref_excerpt(text: str) -> str:
@@ -434,8 +627,13 @@ def _serialize_callable(
     source_lookup: SourceLookup | None,
     *,
     mod_effects: dict[str, Any] | None = None,
+    fn_churn: int = 0,
+    fn_temporal: dict[str, Any] | None = None,
+    calls_resolved: dict[str, list[str]] | None = None,
+    call_occurrences: int = 0,
+    distinct_call_targets: int = 0,
 ) -> dict[str, Any]:
-    """Serialize a `FunctionInfo` record with its capped source snippet and effect data."""
+    """Serialize a `FunctionInfo` record with its capped source snippet and Wave 35 metrics."""
     source = source_lookup(rev, repo_path) if source_lookup is not None else None
     snippet = slice_snippet(
         source=source,
@@ -454,6 +652,16 @@ def _serialize_callable(
         purity_state = "no_known_effect_collected" if analyzed else "unavailable"
         effects_list = []
         unknown_calls = []
+
+    temporal = fn_temporal or compute_temporal_intervals(None, snapshot_ts=0)
+    resolved = calls_resolved or {
+        "project": [],
+        "external": [],
+        "builtin": [],
+        "dynamic": [],
+    }
+    phys_loc = max(1, fn.end_lineno - fn.lineno + 1)
+
     return {
         "id": f"fn:{module_name}.{qname}",
         "name": fn.name,
@@ -464,14 +672,23 @@ def _serialize_callable(
         "returns": fn.returns,
         "lineno": fn.lineno,
         "end_lineno": fn.end_lineno,
+        "loc": phys_loc,
         "doc_summary": fn.doc.summary,
         "doc_args": dict(fn.doc.args),
         "doc_returns": fn.doc.returns,
         "doc_raises": dict(fn.doc.raises),
         "calls": list(fn.calls),
+        "calls_resolved": resolved,
+        "call_occurrences": call_occurrences,
+        "distinct_call_targets": distinct_call_targets,
+        "fan_in_callers": 0,
         "raises": list(fn.raises),
         "comments": list(fn.comments),
         "complexity": fn.complexity,
+        "max_nesting_depth": fn.max_nesting_depth,
+        "churn": fn_churn,
+        **temporal,
+        **_empty_fan_metrics(),
         "snippet": snippet,
         "purity_state": purity_state,
         "effects": effects_list,
@@ -482,26 +699,57 @@ def _serialize_callable(
 
 def _serialize_class(
     cls: ClassInfo,
-    module_name: str,
+    mod: ModuleSnapshot,
     rev: str,
-    repo_path: str,
     churn: int,
     source_lookup: SourceLookup | None,
     *,
     mod_effects: dict[str, Any] | None = None,
+    mod_source: str | None = None,
+    cls_temporal: dict[str, Any] | None = None,
+    fn_churn_map: dict[tuple[str, str], int] | None = None,
+    fn_touch_meta_map: dict[tuple[str, str], dict[str, tuple[int, str, int]]] | None = None,
+    snapshot_ts: int = 0,
+    project_symbols: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
-    """Serialize a `ClassInfo` record including fields, enums, compositions, and methods."""
-    methods = [
-        _serialize_callable(
-            method,
-            module_name,
-            rev,
-            repo_path,
-            source_lookup,
-            mod_effects=mod_effects,
+    """Serialize a `ClassInfo` record including fields, cohesion, temporal, and methods."""
+    module_name = mod.module
+    repo_path = mod.path
+    methods: list[dict[str, Any]] = []
+    for method in cls.methods:
+        qname = method.qualified_name or f"{cls.name}.{method.name}"
+        m_key = (module_name, qname)
+        m_churn = fn_churn_map.get(m_key, 0) if fn_churn_map else 0
+        m_meta = fn_touch_meta_map.get(m_key) if fn_touch_meta_map else None
+        m_temporal = compute_temporal_intervals(m_meta, snapshot_ts=snapshot_ts)
+        m_resolved, m_occ, m_distinct = _resolve_calls_for_function(
+            method, mod, project_symbols, owner_class=cls.name
         )
-        for method in cls.methods
-    ]
+        methods.append(
+            _serialize_callable(
+                method,
+                module_name,
+                rev,
+                repo_path,
+                source_lookup,
+                mod_effects=mod_effects,
+                fn_churn=m_churn,
+                fn_temporal=m_temporal,
+                calls_resolved=m_resolved,
+                call_occurrences=m_occ,
+                distinct_call_targets=m_distinct,
+            )
+        )
+
+    dynamic_methods = find_dynamic_self_attr_methods(mod_source, cls.name)
+    cohesion = compute_class_cohesion(
+        cls,
+        is_stub=repo_path.endswith(".pyi"),
+        is_generated=mod.is_generated,
+        dynamic_self_methods=dynamic_methods,
+    )
+    temporal = cls_temporal or compute_temporal_intervals(None, snapshot_ts=snapshot_ts)
+
     return {
         "id": f"cls:{module_name}.{cls.name}",
         "name": cls.name,
@@ -526,6 +774,9 @@ def _serialize_class(
         "enum_members": [{"name": name, "value": value} for name, value in cls.enum_members],
         "compositions": [{"field": field, "target": target} for field, target in cls.compositions],
         "churn": churn,
+        "cohesion": cohesion,
+        **temporal,
+        **_empty_fan_metrics(),
         "methods": methods,
     }
 
@@ -831,14 +1082,20 @@ def _build_commit_entry(
     modules_by_name = {mod.module: mod for mod in snapshot.modules}
     class_targets: dict[str, str] = {}
     function_targets: dict[str, str] = {}
+    project_symbol_set: set[str] = set()
     ctx_modules_map: dict[str, list[ModuleSnapshot]] = {}
     for mod in snapshot.modules:
         ctx_key = mod.context or mod.module.split(".", 1)[0]
         ctx_modules_map.setdefault(ctx_key, []).append(mod)
         for cls in mod.classes:
             class_targets[f"{mod.module}.{cls.name}"] = f"cls:{mod.module}.{cls.name}"
+            project_symbol_set.add(cls.name)
+            for method in cls.methods:
+                project_symbol_set.add(f"{cls.name}.{method.name}")
         for fn in mod.functions:
             function_targets[f"{mod.module}.{fn.name}"] = f"fn:{mod.module}.{fn.name}"
+            project_symbol_set.add(fn.name)
+    project_symbols = frozenset(project_symbol_set)
     tests_by_mod: dict[str, list[dict[str, Any]]] = {}
     test_files_by_ctx: dict[str, dict[str, int]] = {}
     for test_mod in snapshot.test_modules:
@@ -857,7 +1114,7 @@ def _build_commit_entry(
     config_inputs: list[dict[str, Any]] = []
     sources_by_path: dict[str, str | None] = {}
     ctx_acc: dict[str, dict[str, int]] = {}
-    ctx_max_cc_owner: dict[str, dict[str, Any] | None] = {}
+    ctx_cc_candidates: dict[str, list[dict[str, Any]]] = {}
     total_loc = 0
     total_classes = 0
     total_methods = 0
@@ -880,20 +1137,27 @@ def _build_commit_entry(
         complexity_max = max(fn.complexity for fn in all_fns) if all_fns else 0
         has_callables = bool(all_fns)
 
-        # Resolve the single callable owning peak cyclomatic complexity in this module.
-        mod_max_cc_owner: dict[str, Any] | None = None
-        if all_fns:
-            owner_candidates = [
+        # Build enriched Wave 35 complexity candidates for every callable in this module.
+        mod_cc_candidates: list[dict[str, Any]] = []
+        for fn in all_fns:
+            qname = fn.qualified_name or fn.name
+            fn_meta = state.fn_touch_meta.get((mod.module, qname))
+            fn_temporal = compute_temporal_intervals(fn_meta, snapshot_ts=commit.file_ts)
+            mod_cc_candidates.append(
                 {
                     "module": mod.module,
-                    "symbol": fn.qualified_name or fn.name,
+                    "symbol": qname,
                     "file": mod.path,
                     "line": fn.lineno,
+                    "end_line": fn.end_lineno,
                     "cc": fn.complexity,
+                    "max_nesting_depth": fn.max_nesting_depth,
+                    "loc": max(1, fn.end_lineno - fn.lineno + 1),
+                    "churn": state.fn_churn.get((mod.module, qname), 0),
+                    "last_touch_date": str(fn_temporal["last_touch_date"]),
                 }
-                for fn in all_fns
-            ]
-            mod_max_cc_owner = min(owner_candidates, key=_max_cc_owner_sort_key)
+            )
+        mod_cc_summary = _aggregate_complexity_summary(mod_cc_candidates)
         n_methods = sum(len(cls.methods) for cls in mod.classes)
         n_fields = sum(len(cls.fields) for cls in mod.classes)
 
@@ -938,13 +1202,9 @@ def _build_commit_entry(
         acc["type_aliases"] += len(mod.type_aliases)
         acc["complexity_sum"] += complexity_sum
 
-        # Track true peak single-callable CC owner across modules in this context.
-        if mod_max_cc_owner is not None:
-            current_owner = ctx_max_cc_owner.get(ctx_name)
-            if current_owner is None or _max_cc_owner_sort_key(
-                mod_max_cc_owner
-            ) < _max_cc_owner_sort_key(current_owner):
-                ctx_max_cc_owner[ctx_name] = mod_max_cc_owner
+        # Accumulate Wave 35 callable complexity candidates across modules in this context.
+        if mod_cc_candidates:
+            ctx_cc_candidates.setdefault(ctx_name, []).extend(mod_cc_candidates)
 
         mod_source = (
             source_lookup(snapshot.rev, mod.path)
@@ -965,26 +1225,49 @@ def _build_commit_entry(
         classes_payload = [
             _serialize_class(
                 cls=cls,
-                module_name=mod.module,
+                mod=mod,
                 rev=snapshot.rev,
-                repo_path=mod.path,
                 churn=state.cls_churn.get((mod.module, cls.name), 0),
                 source_lookup=source_lookup,
                 mod_effects=mod_effects,
+                mod_source=mod_source,
+                cls_temporal=compute_temporal_intervals(
+                    state.cls_touch_meta.get((mod.module, cls.name)),
+                    snapshot_ts=commit.file_ts,
+                ),
+                fn_churn_map=state.fn_churn,
+                fn_touch_meta_map=state.fn_touch_meta,
+                snapshot_ts=commit.file_ts,
+                project_symbols=project_symbols,
             )
             for cls in mod.classes
         ]
-        functions_payload = [
-            _serialize_callable(
-                fn=fn,
-                module_name=mod.module,
-                rev=snapshot.rev,
-                repo_path=mod.path,
-                source_lookup=source_lookup,
-                mod_effects=mod_effects,
+        functions_payload: list[dict[str, Any]] = []
+        for fn in mod.functions:
+            qname = fn.qualified_name or fn.name
+            fn_key = (mod.module, qname)
+            fn_temporal = compute_temporal_intervals(
+                state.fn_touch_meta.get(fn_key),
+                snapshot_ts=commit.file_ts,
             )
-            for fn in mod.functions
-        ]
+            fn_resolved, fn_occ, fn_distinct = _resolve_calls_for_function(
+                fn, mod, project_symbols, owner_class=None
+            )
+            functions_payload.append(
+                _serialize_callable(
+                    fn=fn,
+                    module_name=mod.module,
+                    rev=snapshot.rev,
+                    repo_path=mod.path,
+                    source_lookup=source_lookup,
+                    mod_effects=mod_effects,
+                    fn_churn=state.fn_churn.get(fn_key, 0),
+                    fn_temporal=fn_temporal,
+                    calls_resolved=fn_resolved,
+                    call_occurrences=fn_occ,
+                    distinct_call_targets=fn_distinct,
+                )
+            )
         mapped_tests = sorted(
             tests_by_mod.get(mod.module, []),
             key=lambda item: str(item["path"]),
@@ -993,6 +1276,10 @@ def _build_commit_entry(
             state.mod_touch_meta.get(mod.path),
             current_index=index,
             current_ts=commit.file_ts,
+        )
+        mod_temporal = compute_temporal_intervals(
+            state.mod_touch_meta.get(mod.path),
+            snapshot_ts=commit.file_ts,
         )
         normalized_mod_path = mod.path.replace("\\", "/")
         while normalized_mod_path.startswith("./"):
@@ -1040,8 +1327,10 @@ def _build_commit_entry(
                 ],
                 "churn": state.mod_churn.get(mod.path, 0),
                 **mod_recency,
+                **mod_temporal,
+                **_empty_fan_metrics(),
                 "complexity_max": complexity_max,
-                "max_cc_owner": mod_max_cc_owner,
+                **mod_cc_summary,
                 "complexity_sum": complexity_sum,
                 "docstring_coverage": doc_cov,
                 "coverage_pct": coverage_pct,
@@ -1056,44 +1345,49 @@ def _build_commit_entry(
             }
         )
 
-    contexts_payload = [
-        {
-            "id": f"ctx:{ctx_name}",
-            "name": ctx_name,
-            "zone": zone_policy.classify_zone(f"{root_pkg}.{ctx_name}"),
-            "files": acc["files"],
-            "populated_files": acc["populated_files"],
-            "loc": acc["loc"],
-            "classes": acc["classes"],
-            "methods": acc["methods"],
-            "functions": acc["functions"],
-            "type_aliases": acc["type_aliases"],
-            "complexity_max": (
-                int(ctx_owner["cc"])
-                if (ctx_owner := ctx_max_cc_owner.get(ctx_name)) is not None
-                else 0
-            ),
-            "max_cc_owner": ctx_max_cc_owner.get(ctx_name),
-            "complexity_sum": acc["complexity_sum"],
-            "churn": state.ctx_churn.get(ctx_name, 0),
-            **summarize_touch_window(
-                state.ctx_touch_meta.get(ctx_name),
-                current_index=index,
-                current_ts=commit.file_ts,
-            ),
-            "test_count": sum(test_files_by_ctx.get(ctx_name, {}).values()),
-            "refs": sorted(state.ctx_refs.get(ctx_name, set())),
-            "doc": _build_context_doc_payload(
-                ctx_name=ctx_name,
-                root_pkg=root_pkg,
-                ctx_modules=ctx_modules_map.get(ctx_name, ()),
-                modules_by_name=modules_by_name,
-                class_targets=class_targets,
-                function_targets=function_targets,
-            ),
-        }
-        for ctx_name, acc in sorted(ctx_acc.items())
-    ]
+    contexts_payload: list[dict[str, Any]] = []
+    for ctx_name, acc in sorted(ctx_acc.items()):
+        ctx_cc_summary = _aggregate_complexity_summary(ctx_cc_candidates.get(ctx_name, ()))
+        ctx_max_owner = ctx_cc_summary["max_cc_owner"]
+        ctx_temporal = compute_temporal_intervals(
+            state.ctx_touch_meta.get(ctx_name),
+            snapshot_ts=commit.file_ts,
+        )
+        contexts_payload.append(
+            {
+                "id": f"ctx:{ctx_name}",
+                "name": ctx_name,
+                "zone": zone_policy.classify_zone(f"{root_pkg}.{ctx_name}"),
+                "files": acc["files"],
+                "populated_files": acc["populated_files"],
+                "loc": acc["loc"],
+                "classes": acc["classes"],
+                "methods": acc["methods"],
+                "functions": acc["functions"],
+                "type_aliases": acc["type_aliases"],
+                "complexity_max": int(ctx_max_owner["cc"]) if ctx_max_owner is not None else 0,
+                **ctx_cc_summary,
+                "complexity_sum": acc["complexity_sum"],
+                "churn": state.ctx_churn.get(ctx_name, 0),
+                **summarize_touch_window(
+                    state.ctx_touch_meta.get(ctx_name),
+                    current_index=index,
+                    current_ts=commit.file_ts,
+                ),
+                **ctx_temporal,
+                **_empty_fan_metrics(),
+                "test_count": sum(test_files_by_ctx.get(ctx_name, {}).values()),
+                "refs": sorted(state.ctx_refs.get(ctx_name, set())),
+                "doc": _build_context_doc_payload(
+                    ctx_name=ctx_name,
+                    root_pkg=root_pkg,
+                    ctx_modules=ctx_modules_map.get(ctx_name, ()),
+                    modules_by_name=modules_by_name,
+                    class_targets=class_targets,
+                    function_targets=function_targets,
+                ),
+            }
+        )
 
     added = sum(1 for d in deltas if d.change == "added")
     modified = sum(1 for d in deltas if d.change == "modified")
@@ -1102,6 +1396,49 @@ def _build_commit_entry(
     max_churn = max((int(m["churn"]) for m in modules_payload), default=0)
 
     edges_payload = build_edges(snapshot)
+
+    # Compute collision-free direct/transitive fan and neutral instability across all levels.
+    ctx_fan = _compute_fan_metrics(
+        (str(c["id"]) for c in contexts_payload),
+        [(str(e["source"]), str(e["target"])) for e in edges_payload["context_deps"]],
+    )
+    for ctx_dict in contexts_payload:
+        ctx_dict.update(ctx_fan.get(str(ctx_dict["id"]), _empty_fan_metrics()))
+
+    mod_fan = _compute_fan_metrics(
+        (str(m["id"]) for m in modules_payload),
+        [(str(e["source"]), str(e["target"])) for e in edges_payload["module_deps"]],
+    )
+    cls_ids: list[str] = []
+    fn_ids: list[str] = []
+    for mod_dict in modules_payload:
+        mod_dict.update(mod_fan.get(str(mod_dict["id"]), _empty_fan_metrics()))
+        for fn_dict in mod_dict["functions"]:
+            fn_ids.append(str(fn_dict["id"]))
+        for cls_dict in mod_dict["classes"]:
+            cls_ids.append(str(cls_dict["id"]))
+            for meth_dict in cls_dict["methods"]:
+                fn_ids.append(str(meth_dict["id"]))
+
+    cls_fan = _compute_fan_metrics(
+        cls_ids,
+        [(str(e["source"]), str(e["target"])) for e in edges_payload["class_relations"]],
+    )
+    fn_fan = _compute_fan_metrics(
+        fn_ids,
+        [(str(e["source"]), str(e["target"])) for e in edges_payload["call_edges"]],
+    )
+    for mod_dict in modules_payload:
+        for fn_dict in mod_dict["functions"]:
+            metrics_row = fn_fan.get(str(fn_dict["id"]), _empty_fan_metrics())
+            fn_dict.update(metrics_row)
+            fn_dict["fan_in_callers"] = int(metrics_row["fan_in_direct"] or 0)
+        for cls_dict in mod_dict["classes"]:
+            cls_dict.update(cls_fan.get(str(cls_dict["id"]), _empty_fan_metrics()))
+            for meth_dict in cls_dict["methods"]:
+                metrics_row = fn_fan.get(str(meth_dict["id"]), _empty_fan_metrics())
+                meth_dict.update(metrics_row)
+                meth_dict["fan_in_callers"] = int(metrics_row["fan_in_direct"] or 0)
 
     # Compute shortest boundary call paths to effectful callables and attach per function.
     func_effects_map: dict[str, list[dict[str, Any]]] = {}

@@ -129,6 +129,9 @@ class FunctionInfo:
     comments: tuple[str, ...] = ()
     complexity: int = 1
     ast_fingerprint: str = ""
+    max_nesting_depth: int = 0
+    self_attrs: tuple[str, ...] = ()
+    self_calls: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,6 +166,7 @@ class ClassInfo:
     enum_members: tuple[tuple[str, str], ...] = ()
     compositions: tuple[tuple[str, str], ...] = ()
     ast_fingerprint: str = ""
+    is_abc: bool = False
 
 
 @dataclass(frozen=True, slots=True)
