@@ -435,3 +435,19 @@ _Avoid_: Summed context complexity, anonymous peak CC
 **Progressive Backfill Queue**:
 The background Phase 2 ingestion queue that consumes `_priority_shas` first (requested commit plus its immediate DAG neighbors) and then drains remaining `"queued"` commits in monotonic order without stepping progress counters backward, updating ETA continuously and persisting final `provisional_metrics: False` upon completion.
 _Avoid_: Blocking full-history ingestion, regressing progress counter
+
+**Fast-Path HEAD Ingestion**:
+The cold-import execution path that discovers repository layout, target branch, target commit (`HEAD` or selected SHA), and minimal Commit DAG, extracts AST exclusively for that target commit, and publishes a navigable Partial Atlas Payload before parsing any historical commit snapshot.
+_Avoid_: Full-history blocking import, cosmetic multiphase spinner
+
+**Partial Atlas Payload**:
+A versioned, immediately navigable Atlas JSON payload emitted with `payload_generation >= 1`, `provisional_metrics: true`, the target commit in `"ready"` state, remaining DAG commits in `"queued"` or `"partial"` state, and an `ingestion_summary` declaring complete versus provisional metrics and exact denominators.
+_Avoid_: Unmarked incomplete payload, blank loading stub
+
+**Payload Generation**:
+A strictly monotonic positive integer (`payload_generation >= 1`) attached to every persisted Atlas payload and status response so the Cockpit never mixes metrics computed across distinct ingestion snapshots.
+_Avoid_: Unversioned cache blob, mutable snapshot overwrite
+
+**Live Priority Backfill Worker**:
+The single-writer background worker per project slug that executes `consume_priority_backfill` in production, extracts parent and neighbor commits before draining remaining history, persists incremental `payload_generation` updates and durable `BlobAstCache` entries across restarts, isolates cancellation and project switches via `(slug, run_id)` tokens, and finalizes `provisional_metrics: false` when every commit reaches a terminal state.
+_Avoid_: Test-only priority queue, multi-writer race loop
