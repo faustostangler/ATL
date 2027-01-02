@@ -251,8 +251,10 @@ def test_empty_and_unparseable_sources_are_safe_and_deterministic() -> None:
     assert pmap["security_notice"] == SECURITY_NOTICE
     assert pmap["summary"] == {
         "total_stores": 0,
+        "balanced_count": 0,
         "write_only_count": 0,
         "read_only_count": 0,
+        "declared_only_count": 0,
         "schema_mismatch_count": 0,
         "cache_without_invalidation_count": 0,
         "unresolved_dynamic_count": 0,
@@ -296,3 +298,107 @@ def test_persistence_analysis_scope_counts_and_natural_level() -> None:
     assert scope["analyzed_functions"] == 2
     assert isinstance(scope["markers_searched"], list)
     assert len(scope["markers_searched"]) > 0
+
+
+def test_rejects_bare_immutable_cache_constants_zero_stores() -> None:
+    """Reject immutable literals and unused plain mappings as persistence stores."""
+    src = (
+        'STATE_CACHE_FILENAME = "state_cache.json"\n'
+        '_CACHE_HAS_INV_NOTE = "No TTL, clear, invalidate..."\n'
+        '_CACHE_INVALIDATION_HINTS = ("clear", "pop")\n'
+        'CACHE_TAGS = frozenset({"a", "b"})\n'
+        'CACHE_NAMES = ["alpha", "beta"]\n'
+        'CACHE_SET_LITERAL = {"one", "two"}\n'
+        'CACHE_SET_CALL = set(["x", "y"])\n'
+        "CACHE_LIMIT = 128\n"
+        "CACHE_ENABLED = True\n"
+        "CACHE_DEFAULT = None\n"
+        "idle_cache = {}\n"
+    )
+    result = analyze_commit_persistence([_mod("atl.consts", "src/atl/consts.py", src)])
+    pmap = result["persistence_map"]
+
+    assert pmap["stores"] == []
+    assert pmap["summary"]["total_stores"] == 0
+    assert pmap["summary"]["balanced_count"] == 0
+    assert pmap["summary"]["write_only_count"] == 0
+    assert pmap["summary"]["read_only_count"] == 0
+    assert pmap["summary"]["declared_only_count"] == 0
+    assert pmap["summary"]["total_stores"] == len(pmap["stores"])
+
+
+def test_clear_only_plain_dict_without_rw_is_not_a_store() -> None:
+    """Do not emit a store for a plain dict that has only clear() and zero R/W sites."""
+    src = "unused_cache: dict[str, str] = {}\n\ndef reset() -> None:\n    unused_cache.clear()\n"
+    result = analyze_commit_persistence([_mod("atl.idle", "src/atl/idle.py", src)])
+    pmap = result["persistence_map"]
+
+    assert pmap["stores"] == []
+    assert pmap["summary"]["total_stores"] == 0
+
+
+def test_accepts_mutable_cache_with_rw_and_explicit_cache_constructors() -> None:
+    """Accept R/W-backed mutable mappings, explicit cache constructors, and decorators."""
+    src = (
+        "from collections import OrderedDict, defaultdict\n"
+        "from functools import cache, lru_cache\n"
+        "\n"
+        "item_cache = {}\n"
+        "ordered_cache = OrderedDict()\n"
+        "default_cache = defaultdict(list)\n"
+        "dict_cache = dict()\n"
+        "ttl_cache = TTLCache(maxsize=64, ttl=30)\n"
+        "lru_store = LRUCache(maxsize=128)\n"
+        "lfu_store = LFUCache(maxsize=32)\n"
+        "ext_cache = Cache()\n"
+        "\n"
+        "def write_and_read(k: str, v: str) -> str:\n"
+        "    item_cache[k] = v\n"
+        "    ordered_cache[k] = v\n"
+        "    default_cache[k] = v\n"
+        "    dict_cache[k] = v\n"
+        "    return item_cache[k]\n"
+        "\n"
+        "@lru_cache(maxsize=64)\n"
+        "def compute_bounded(x: int) -> int:\n"
+        "    return x * 2\n"
+        "\n"
+        "@cache\n"
+        "def compute_unbounded(x: int) -> int:\n"
+        "    return x + 1\n"
+    )
+    result = analyze_commit_persistence([_mod("atl.caches", "src/atl/caches.py", src)])
+    pmap = result["persistence_map"]
+    stores = pmap["stores"]
+    by_name = {s["name"]: s for s in stores}
+    summary = pmap["summary"]
+
+    assert by_name["item_cache"]["kind"] == "cache"
+    assert by_name["item_cache"]["asymmetry"] == "balanced"
+    assert by_name["ordered_cache"]["asymmetry"] == "write_only"
+    assert by_name["default_cache"]["asymmetry"] == "write_only"
+    assert by_name["dict_cache"]["asymmetry"] == "write_only"
+
+    for name in ("ttl_cache", "lru_store", "lfu_store", "ext_cache", "compute_bounded"):
+        assert by_name[name]["kind"] == "cache"
+        assert by_name[name]["asymmetry"] == "declared_only"
+        assert by_name[name]["asymmetry"] in ASYMMETRY_STATES
+
+    assert by_name["compute_bounded"]["cache_invalidation_declared"] is True
+    assert by_name["compute_unbounded"]["asymmetry"] == "declared_only"
+    assert by_name["compute_unbounded"]["cache_invalidation_declared"] is False
+
+    assert summary["total_stores"] == len(stores)
+    assert summary["total_stores"] == 10
+    assert summary["balanced_count"] == 1
+    assert summary["write_only_count"] == 3
+    assert summary["read_only_count"] == 0
+    assert summary["declared_only_count"] == 6
+    assert (
+        summary["balanced_count"]
+        + summary["write_only_count"]
+        + summary["read_only_count"]
+        + summary["declared_only_count"]
+        + summary["schema_mismatch_count"]
+        == summary["total_stores"]
+    )
