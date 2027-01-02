@@ -6036,3 +6036,90 @@ assert.strictEqual(
     )
     res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr or res.stdout
+
+
+def test_wave30_effective_contexts_excludes_hidden_assets_max_cc_node() -> None:
+    """Verify getEffectiveContexts filters complexity_max and max_cc_owner for visible modules."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    pick_fn = re.search(
+        r"function pickMaxCcOwnerCandidate\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    eff_fn = re.search(
+        r"function getEffectiveContexts\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert pick_fn is not None, "pickMaxCcOwnerCandidate not found"
+    assert eff_fn is not None, "getEffectiveContexts not found"
+
+    script = "\n".join(
+        [
+            "const state = { includeGenerated: false };",
+            "const normCtx = (s) => String(s || '').replace(/^ctx:/, '');",
+            "const getVisibleModules = (c) => (c.modules || []).filter("
+            "(m) => state.includeGenerated || !m.is_generated);",
+            pick_fn.group(0),
+            eff_fn.group(0),
+            """
+const assert = require("assert");
+const jsOwner = {
+  module: "atlas.js",
+  symbol: "buildCytoscapeElements",
+  file: "atlas.js",
+  line: 6799,
+  cc: 327,
+};
+const commit = {
+  contexts: [
+    {
+      id: "ctx:publishing",
+      loc: 22764,
+      files: 18,
+      populated_files: 14,
+      complexity_sum: 626,
+      complexity_max: 327,
+      max_cc_owner: jsOwner,
+    },
+  ],
+  modules: [
+    {
+      id: "mod:py1",
+      context: "ctx:publishing",
+      loc: 100,
+      is_populated: true,
+      is_generated: false,
+      complexity_sum: 18,
+      complexity_max: 7,
+      max_cc_owner: { module: "mod:py1", symbol: "render", file: "render.py", line: 12, cc: 7 },
+    },
+    {
+      id: "mod:js1",
+      context: "ctx:publishing",
+      loc: 20000,
+      is_populated: true,
+      is_generated: true,
+      complexity_sum: 327,
+      complexity_max: 327,
+      max_cc_owner: jsOwner,
+    },
+  ],
+};
+const filtered = getEffectiveContexts(commit);
+assert.strictEqual(filtered[0].complexity_sum, 18);
+assert.strictEqual(filtered[0].complexity_max, 7);
+assert.strictEqual(filtered[0].max_cc_owner.symbol, "render");
+state.includeGenerated = true;
+const unfiltered = getEffectiveContexts(commit);
+assert.strictEqual(unfiltered[0].complexity_max, 327);
+assert.strictEqual(unfiltered[0].max_cc_owner.symbol, "buildCytoscapeElements");
+""",
+        ]
+    )
+    res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr or res.stdout

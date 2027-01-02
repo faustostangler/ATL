@@ -1528,6 +1528,18 @@
     return { count, loc };
   }
 
+  function pickMaxCcOwnerCandidate(current, candidate) {
+    if (!candidate || typeof candidate !== "object") return current;
+    const candCc = Number(candidate.cc || 0);
+    if (!Number.isFinite(candCc) || candCc <= 0) return current;
+    if (!current) return candidate;
+    const currCc = Number(current.cc || 0);
+    if (candCc !== currCc) return candCc > currCc ? candidate : current;
+    const currKey = `${current.module || ""}|${current.symbol || ""}|${String(current.line || 0).padStart(8, "0")}`;
+    const candKey = `${candidate.module || ""}|${candidate.symbol || ""}|${String(candidate.line || 0).padStart(8, "0")}`;
+    return candKey < currKey ? candidate : current;
+  }
+
   function getEffectiveContexts(commit) {
     const rawContexts = (commit && commit.contexts) || [];
     if (state.includeGenerated) return rawContexts;
@@ -1537,18 +1549,39 @@
       const key = normCtx(m.context);
       let agg = byCtx.get(key);
       if (!agg) {
-        agg = { loc: 0, files: 0, populated_files: 0, complexity_sum: 0 };
+        agg = {
+          loc: 0,
+          files: 0,
+          populated_files: 0,
+          complexity_sum: 0,
+          complexity_max: 0,
+          max_cc_owner: null,
+        };
         byCtx.set(key, agg);
       }
+
+      // Recompute context aggregates from visible modules only so hidden assets cannot leak into Max CC.
       agg.loc += Number(m.loc || 0);
       agg.files += 1;
       if (m.is_populated) agg.populated_files += 1;
       agg.complexity_sum += Number(m.complexity_sum || 0);
+      const modMax = Number(m.complexity_max || 0);
+      if (Number.isFinite(modMax) && modMax > agg.complexity_max) {
+        agg.complexity_max = modMax;
+      }
+      agg.max_cc_owner = pickMaxCcOwnerCandidate(agg.max_cc_owner, m.max_cc_owner);
     }
     return rawContexts.map((c) => {
       const agg = byCtx.get(normCtx(c.id));
       if (!agg) {
-        return Object.assign({}, c, { loc: 0, files: 0, populated_files: 0, complexity_sum: 0 });
+        return Object.assign({}, c, {
+          loc: 0,
+          files: 0,
+          populated_files: 0,
+          complexity_sum: 0,
+          complexity_max: 0,
+          max_cc_owner: null,
+        });
       }
       return Object.assign({}, c, agg);
     });
