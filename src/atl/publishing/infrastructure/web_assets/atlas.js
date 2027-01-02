@@ -21732,7 +21732,7 @@
     if (!tbody) return;
     clear(tbody);
 
-    const commit = getCurrentCommit();
+    const commit = getActiveCommit();
     const rawRows = commit && Array.isArray(commit.live_risk_rows) ? commit.live_risk_rows : [];
     const q = String(state.liveRiskFilter || "").trim().toLowerCase();
 
