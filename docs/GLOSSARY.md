@@ -559,3 +559,19 @@ _Avoid_: Live test run log, estimated pass rate, AST test count
 **Suite Flakiness Window**:
 The explicit multi-run observation horizon (`divergent_runs`, `window_runs`, `window_label`) required before attributing nondeterministic behavior to any entry in `commit["suite_execution"]["flaky_tests"]`, enforcing `1 <= divergent_runs <= window_runs` with `window_runs >= 2`.
 _Avoid_: Single-run retry guess, unanchored flaky flag
+
+**Z4 Data Flow Slice**:
+A bounded, selection-activated subgraph of `module["data_flow"]` computed in `backward`, `forward`, or `full` traversal mode from a selected node and capped at `MAX_Z4_NODES = 60` with explicit `shown / total` disclosure, displaying static AST facts and uncertainty states only (never fabricated runtime values).
+_Avoid_: Full-module hairball dump, guessed runtime trace
+
+**Argument Binding**:
+A deterministic static mapping record (`arg_expr`, `param_name`, `position`, `keyword`, `line`, `resolution`) linking a call-site argument expression to its callee parameter slot under one closed state (`bound`, `var_pos`, `var_kw`, `unresolved`, `ambiguous`).
+_Avoid_: Unmatched arg tuple, positional guess
+
+**Field Access Site**:
+A statically extracted attribute or subscript operation (`object_expr`, `field_name`, `mode`, `file`, `line`) classified into one of four exact modes (`read`, `write`, `subscript_read`, `subscript_write`) inside a Python callable body.
+_Avoid_: Generic dot access, untyped attr reference
+
+**Data Transformation Edge**:
+A directed `DataEdge` (`source`, `target`, `transform`, `file`, `line`, `expr`, `state`) representing a static value flow or transformation from a parameter, local, field, dict key, or call result to a downstream target, carrying an explicit state in `{"resolved", "ambiguous", "dynamic", "external", "unresolved"}`.
+_Avoid_: Unlabeled data arrow, inferred value link
