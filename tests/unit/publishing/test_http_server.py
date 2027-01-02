@@ -173,13 +173,96 @@ def test_rename_and_remove_endpoints(
         urllib.request.urlopen(req_rm_404)
     assert exc_rm_404.value.code == 404
 
-    # Valid remove returns 200, deletes cache only, preserves target repo.
-    status_rm, removed = _post_json(f"{base_url}/api/projects/{slug}/remove", {})
+    # Valid remove with delete_cache=false hides entry while preserving cache and repo.
+    status_rm_keep, removed_keep = _post_json(f"{base_url}/api/projects/{slug}/remove", {})
+    assert status_rm_keep == 200
+    assert removed_keep["removed"] is True
+    assert removed_keep["deleted_cache"] is False
+    assert removed_keep["slug"] == slug
+    assert removed_keep["repo_deleted"] is False
+    assert removed_keep["projects"] == []
+    assert (data_dir / "projects" / slug).exists()
+    assert repo.is_dir()
+    assert (repo / ".git").exists()
+
+    # Valid remove with delete_cache=true deletes cache only and preserves target repo.
+    status_rm, removed = _post_json(
+        f"{base_url}/api/projects/{slug}/remove",
+        {"delete_cache": True},
+    )
     assert status_rm == 200
     assert removed["removed"] is True
+    assert removed["deleted_cache"] is True
     assert removed["slug"] == slug
     assert removed["repo_deleted"] is False
     assert removed["projects"] == []
     assert not (data_dir / "projects" / slug).exists()
     assert repo.is_dir()
     assert (repo / ".git").exists()
+
+
+def test_wave28_http_contracts(
+    live_workspace: tuple[str, Path, Path, ThreadingHTTPServer],
+) -> None:
+    """Verify Wave 28 JSON contracts for projects list, prioritize, remove, and status."""
+    base_url, repo, _data_dir, _server = live_workspace
+    _, loaded = _post_json(f"{base_url}/api/projects/load", {"repo_path": str(repo)})
+    slug = loaded["metadata"]["slug"]
+
+    # GET /api/projects exposes Wave 28 enrichment fields.
+    with urllib.request.urlopen(f"{base_url}/api/projects") as resp:
+        assert resp.status == 200
+        listing = json.loads(resp.read().decode("utf-8"))
+    assert len(listing["projects"]) == 1
+    entry = listing["projects"][0]
+    assert entry["cache_state"] == "ready"
+    assert isinstance(entry["last_checked_at"], str)
+    assert entry["last_error"] == ""
+    assert entry["parent_dir"] == repo.parent.name
+    assert entry["payload_size_bytes"] > 0
+
+    # POST /api/projects/<slug>/prioritize validates and accepts hex SHAs.
+    status_prio, prio = _post_json(
+        f"{base_url}/api/projects/{slug}/prioritize",
+        {"sha": "deadbeef1234"},
+    )
+    assert status_prio == 200
+    assert prio == {"ok": True, "slug": slug, "sha": "deadbeef1234"}
+
+    bad_req = urllib.request.Request(
+        f"{base_url}/api/projects/{slug}/prioritize",
+        data=json.dumps({"sha": "bad!"}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with pytest.raises(urllib.error.HTTPError) as exc_bad_sha:
+        urllib.request.urlopen(bad_req)
+    assert exc_bad_sha.value.code == 400
+
+    # GET /api/projects/<slug>/status returns multiphase stages and telemetry.
+    with urllib.request.urlopen(f"{base_url}/api/projects/{slug}/status") as resp:
+        assert resp.status == 200
+        status_payload = json.loads(resp.read().decode("utf-8"))
+    assert [s["id"] for s in status_payload["stages"]] == [
+        "skeleton",
+        "head_ast",
+        "parent_diff",
+        "backfill",
+    ]
+    assert "elapsed_s" in status_payload
+    assert "current_item" in status_payload
+    assert status_payload["eta_label"] == "ETA unknown"
+    assert isinstance(status_payload["errors"], list)
+    assert isinstance(status_payload["skipped"], list)
+    assert isinstance(status_payload["provisional_metrics"], bool)
+
+    # Non-boolean delete_cache returns 400.
+    bad_rm_req = urllib.request.Request(
+        f"{base_url}/api/projects/{slug}/remove",
+        data=json.dumps({"delete_cache": "yes"}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with pytest.raises(urllib.error.HTTPError) as exc_bad_rm:
+        urllib.request.urlopen(bad_rm_req)
+    assert exc_bad_rm.value.code == 400

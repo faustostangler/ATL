@@ -368,21 +368,49 @@
           <p class="atlas-loading-subtitle" id="atlas-loading-subtitle">Walking Git branches, parsing AST snapshots, and building the 5-axis Code Atlas. First load caches automatically.</p>
           <ol id="atlas-loading-stages" class="loading-stages" aria-label="Analysis stages"></ol>
           <progress id="atlas-stage-progress" class="stage-progress-bar" max="100" value="0" aria-label="Analysis progress"></progress>
+          <p id="atlas-loading-current-item" class="loading-current-item mono" hidden></p>
           <div class="loading-meta-row">
             <span class="pill pill-blue" id="atlas-loading-counter">Preparing...</span>
             <span class="pill pill-slate atlas-loading-elapsed" id="atlas-loading-elapsed">0.0s</span>
+            <span class="pill pill-slate atlas-loading-eta" id="atlas-loading-eta">ETA unknown</span>
             <button type="button" class="btn btn-sm" id="btn-cancel-loading" hidden>Cancel</button>
           </div>
+          <details id="atlas-loading-errors-details" class="progress-disclosure progress-errors" hidden>
+            <summary id="atlas-loading-errors-summary">Errors (0)</summary>
+            <ul id="atlas-loading-errors-list" class="progress-disclosure-list"></ul>
+          </details>
+          <details id="atlas-loading-skipped-details" class="progress-disclosure progress-skipped" hidden>
+            <summary id="atlas-loading-skipped-summary">Skipped (0)</summary>
+            <ul id="atlas-loading-skipped-list" class="progress-disclosure-list"></ul>
+          </details>
         </div>
       </div>
 
       <main class="stage" id="stage">
         <div id="staged-progress-banner" class="staged-progress-banner" role="status" aria-live="polite" hidden>
-          <span class="staged-banner-label" id="staged-banner-label">Rebuilding...</span>
-          <span class="pill pill-blue staged-banner-counter" id="staged-banner-counter">Preparing...</span>
-          <progress id="staged-banner-progress" class="stage-progress-bar" max="100" value="0" aria-label="Rebuild progress"></progress>
-          <span class="pill pill-slate staged-banner-elapsed" id="staged-banner-elapsed">0.0s</span>
-          <button type="button" class="btn btn-sm" id="btn-cancel-banner">Cancel</button>
+          <div class="staged-banner-top">
+            <span class="staged-banner-label" id="staged-banner-label">Rebuilding...</span>
+            <span class="pill pill-blue staged-banner-counter" id="staged-banner-counter">Preparing...</span>
+            <progress id="staged-banner-progress" class="stage-progress-bar" max="100" value="0" aria-label="Rebuild progress"></progress>
+            <span class="pill pill-slate staged-banner-elapsed" id="staged-banner-elapsed">0.0s</span>
+            <span class="pill pill-slate staged-banner-eta" id="staged-banner-eta">ETA unknown</span>
+            <button type="button" class="btn btn-sm" id="btn-cancel-banner">Cancel</button>
+          </div>
+          <div id="staged-banner-stages" class="staged-banner-stages" aria-label="Ingestion stage progress"></div>
+          <p id="staged-banner-current-item" class="staged-banner-current-item mono" hidden></p>
+          <div class="staged-banner-disclosures">
+            <details id="staged-banner-errors-details" class="progress-disclosure progress-errors" hidden>
+              <summary id="staged-banner-errors-summary">Errors (0)</summary>
+              <ul id="staged-banner-errors-list" class="progress-disclosure-list"></ul>
+            </details>
+            <details id="staged-banner-skipped-details" class="progress-disclosure progress-skipped" hidden>
+              <summary id="staged-banner-skipped-summary">Skipped (0)</summary>
+              <ul id="staged-banner-skipped-list" class="progress-disclosure-list"></ul>
+            </details>
+          </div>
+        </div>
+        <div id="provisional-metrics-badge" class="provisional-metrics-badge pill pill-amber" role="status" aria-live="polite" hidden>
+          Provisional metrics — historical backfill in progress
         </div>
         <div id="url-restore-notice" class="url-restore-notice" role="status" aria-live="polite" hidden>
           <span id="url-restore-notice-text" class="url-restore-notice-text"></span>
@@ -2001,39 +2029,86 @@
         </div>
       </div>
 
-      <div class="repertoire-forms">
-        <form id="repertoire-add-form" class="repertoire-inline-form">
-          <input type="text" id="repertoire-add-input" class="search-input mono" placeholder="/path/to/local/repo or https://github.com/owner/repo" autocomplete="off" aria-label="Repository local path or remote Git URL">
-          <button type="submit" class="btn btn-active" id="btn-repertoire-add">Load &amp; Save</button>
-        </form>
-        <div class="repertoire-examples" aria-label="Supported repository input examples">
-          <span class="repertoire-examples-label">Examples:</span>
-          <code class="mono">/path/to/local/repo</code>
-          <code class="mono">https://github.com/owner/repo</code>
-          <code class="mono">git@github.com:owner/repo.git</code>
-        </div>
-        <p id="repertoire-add-error" class="repo-path-error repertoire-validation-msg" role="alert" hidden></p>
-        <p id="repertoire-clone-disclosure" class="repertoire-disclosure">Local paths are read in place and never modified. Remote repositories are cloned to the local ATL cache using your system SSH/credential helper; ATL never stores credentials.</p>
-
-        <form id="repertoire-workspace-form" class="repertoire-inline-form">
-          <input type="text" id="repertoire-workspace-input" class="search-input mono" placeholder="Add local workspace folder to scan (e.g. /home/user/Projects)" autocomplete="off" aria-label="Local workspace directory to track">
-          <button type="submit" class="btn" id="btn-repertoire-workspace">Add Folder</button>
-        </form>
-        <div id="workspace-roots-list" class="workspace-roots-list" aria-label="Tracked workspace folders"></div>
+      <div class="repertoire-filter-bar repertoire-top-bar">
+        <label for="project-card-search" class="visually-hidden">Search projects</label>
+        <input type="search" id="project-card-search" class="search-input" placeholder="Search projects by name, parent folder, path, or URL..." autocomplete="off" autofocus aria-label="Filter projects">
+        <label for="project-sort-select" class="inline-label">Sort</label>
+        <select id="project-sort-select" class="select-input" aria-label="Sort projects">
+          <option value="recent">Recent</option>
+          <option value="name">Name</option>
+          <option value="size">Size</option>
+          <option value="status">Status</option>
+        </select>
       </div>
 
-      <div class="repertoire-filter-bar">
-        <input type="search" id="project-card-search" class="search-input" placeholder="Filter projects by name, path, or URL..." autocomplete="off" autofocus aria-label="Filter projects">
-        <div class="segmented" role="group" aria-label="Filter repertoire by source">
-          <button type="button" class="seg-btn repertoire-filter-btn" data-filter="all" aria-pressed="true">All</button>
-          <button type="button" class="seg-btn repertoire-filter-btn" data-filter="cached" aria-pressed="false">Cached</button>
-          <button type="button" class="seg-btn repertoire-filter-btn" data-filter="local" aria-pressed="false">Local</button>
-          <button type="button" class="seg-btn repertoire-filter-btn" data-filter="remote" aria-pressed="false">Remote</button>
-        </div>
-      </div>
+      <div id="project-card-grid" class="repertoire-sections-scroll" aria-label="Available repositories">
+        <section id="repertoire-continue-section" class="repertoire-section" aria-labelledby="repertoire-continue-heading">
+          <div class="repertoire-section-head">
+            <h2 id="repertoire-continue-heading" class="repertoire-section-title">Continue</h2>
+            <span class="pill pill-slate" id="repertoire-continue-count">0</span>
+          </div>
+          <div id="repertoire-continue-list" class="repertoire-list" role="list" aria-label="Recent and cached projects"></div>
+          <p id="repertoire-continue-empty" class="repertoire-section-empty" hidden>No recent or cached repositories yet.</p>
+        </section>
 
-      <div id="project-card-grid" class="project-card-grid" role="list" aria-label="Available repositories"></div>
-      <p id="project-card-empty" class="repertoire-empty" hidden>No repositories match the current filter.</p>
+        <details id="repertoire-discovered-details" class="repertoire-section repertoire-discovered-details">
+          <summary id="repertoire-discovered-summary" class="repertoire-section-summary">Discovered locally (0)</summary>
+          <div id="repertoire-discovered-list" class="repertoire-list" role="list" aria-label="Locally discovered repositories"></div>
+          <p id="repertoire-discovered-empty" class="repertoire-section-empty" hidden>No unbuilt local repositories discovered.</p>
+        </details>
+
+        <section id="repertoire-remote-section" class="repertoire-section" aria-labelledby="repertoire-remote-heading">
+          <div class="repertoire-section-head">
+            <h2 id="repertoire-remote-heading" class="repertoire-section-title">Remote repositories</h2>
+            <span class="pill pill-slate" id="repertoire-remote-count">0</span>
+          </div>
+          <div id="repertoire-remote-list" class="repertoire-list" role="list" aria-label="Remote repositories"></div>
+          <p id="repertoire-remote-empty" class="repertoire-section-empty" hidden>No remote repositories saved.</p>
+        </section>
+
+        <p id="project-card-empty" class="repertoire-empty" hidden>No repositories match the current search.</p>
+
+        <section id="repertoire-add-section" class="repertoire-section repertoire-add-section" aria-labelledby="repertoire-add-heading">
+          <div class="repertoire-section-head">
+            <h2 id="repertoire-add-heading" class="repertoire-section-title">Add repository &amp; Tracked folders</h2>
+          </div>
+
+          <div class="repertoire-add-group">
+            <label for="repertoire-add-input" class="repertoire-add-label">Local path</label>
+            <form id="repertoire-add-form" class="repertoire-inline-form">
+              <input type="text" id="repertoire-add-input" class="search-input mono" placeholder="/path/to/local/repo" autocomplete="off" aria-label="Local repository path">
+              <button type="submit" class="btn btn-active" id="btn-repertoire-add">Load Local</button>
+            </form>
+            <p id="repertoire-add-error" class="repo-path-error repertoire-validation-msg" role="alert" hidden></p>
+          </div>
+
+          <div class="repertoire-add-group">
+            <label for="repertoire-git-input" class="repertoire-add-label">Git URL</label>
+            <form id="repertoire-git-form" class="repertoire-inline-form">
+              <input type="text" id="repertoire-git-input" class="search-input mono" placeholder="https://github.com/owner/repo" autocomplete="off" aria-label="Remote Git URL">
+              <button type="submit" class="btn btn-active" id="btn-repertoire-git">Load Remote</button>
+            </form>
+            <div class="repertoire-examples" aria-label="Supported remote URL examples">
+              <span class="repertoire-examples-label">Examples:</span>
+              <code class="mono">https://github.com/owner/repo</code>
+              <code class="mono">git@github.com:owner/repo.git</code>
+            </div>
+            <p id="repertoire-git-error" class="repo-path-error repertoire-validation-msg" role="alert" hidden></p>
+          </div>
+
+          <div class="repertoire-add-group">
+            <label for="repertoire-workspace-input" class="repertoire-add-label">Tracked folders</label>
+            <form id="repertoire-workspace-form" class="repertoire-inline-form">
+              <input type="text" id="repertoire-workspace-input" class="search-input mono" placeholder="/home/user/Projects" autocomplete="off" aria-label="Local workspace directory to track">
+              <button type="submit" class="btn" id="btn-repertoire-workspace">Add Folder</button>
+            </form>
+            <p id="repertoire-workspace-error" class="repo-path-error repertoire-validation-msg" role="alert" hidden></p>
+            <div id="workspace-roots-list" class="workspace-roots-list" aria-label="Tracked workspace folders"></div>
+          </div>
+
+          <p id="repertoire-clone-disclosure" class="repertoire-disclosure">Local paths are read in place and never modified. Neither Remove from list nor Remove list &amp; cache deletes repository files on disk. Remote repositories are cloned to the local ATL cache using your system SSH/credential helper; ATL never stores credentials.</p>
+        </section>
+      </div>
     </div>
   </dialog>
 

@@ -399,3 +399,15 @@ _Avoid_: Unqualified count, silent partial scan
 **Insufficient Mass Guard**:
 The deterministic threshold rule preventing misleading verdicts on sparse or empty entities: Hotspots classify `max_cc == 0`, `loc < 10`, or `is_stub` as `"zero_cc_or_low_mass"` (never `"Critical"`), and Quality refuses `"Cohesion 100%"` or `"Stable Healthy"` on contexts with fewer than 2 populated modules.
 _Avoid_: Zero-mass critical alarm, theatrical 100% badge
+
+**Blob AST Cache**:
+A content-addressed cache keyed by `(sha256(source), repo_path, extractor_version, zone_policy_sig)` inside `ExtractSnapshotUseCase` ensuring unchanged files across commits are parsed once while invalidating automatically on content, path, extractor, or zone policy changes.
+_Avoid_: Unversioned blob memo, sha-only parser cache
+
+**Progressive Ingestion**:
+The four-phase repository ingestion sequence (`skeleton`, `head_ast`, `parent_diff`, `backfill`) that makes the Commit DAG and HEAD structure navigable before historical backfill completes, supporting click-to-prioritize commits via `POST /api/projects/<slug>/prioritize`.
+_Avoid_: Blocking full-history scan, opaque background load
+
+**Provisional Metric**:
+An analytical count or graph metric surfaced while Progressive Ingestion is incomplete (`provisional_metrics: true` prior to `backfill` completion), explicitly flagged so viewers distinguish partial snapshots from finalized repository totals.
+_Avoid_: Unmarked partial count, silent incomplete total
