@@ -5,9 +5,13 @@
   --bg-canvas: #f8fafc;
   --bg-grid: #e8edf3;
   --bg-surface: #ffffff;
+  --surface: #ffffff;
+  --surface-subtle: #f8fafc;
   --bg-subtle: #f1f5f9;
+  /* Decorative hairline separator (non-essential visual divider outside SC 1.4.11 active UI boundaries). */
   --border-subtle: #cbd5e1;
-  --border-strong: #94a3b8;
+  /* Functional UI boundary token meeting WCAG 2.2 SC 1.4.11 (>= 3.0:1 on #ffffff and #f8fafc). */
+  --border-strong: #64748b;
   --text-primary: #0f172a;
   --text-secondary: #334155;
   --text-muted: #475569;
@@ -7265,4 +7269,34 @@ button.legend-filter-btn[aria-pressed="true"] {
   font-size: 12px;
   color: var(--text-muted, #64748b);
   padding: 2px 0;
+}
+
+/* Wave 34: Degree-of-Interest Density Disclosure Banner (AP-14) */
+.doi-density-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding: 6px 10px;
+  background: var(--amber-fill);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--amber-text);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.doi-density-banner[hidden] {
+  display: none;
+}
+
+.doi-density-text {
+  line-height: 1.4;
+}
+
+/* Wave 34: Subtle indicator for keyboard-focusable analytical hover-detail triggers (AP-20) */
+.insp-metrics-table tr[data-hover-detail] {
+  cursor: help;
 }

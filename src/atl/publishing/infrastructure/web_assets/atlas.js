@@ -27,6 +27,149 @@
   let lastBlueprintTopologyKey = null;
   let isProgrammaticViewport = false;
   let lastGraphViewportKey = null;
+  let lastSemanticZoomTier = null;
+  let semanticZoomRafId = null;
+
+  const DENSE_GRAPH_DOI_THRESHOLD = 200;
+  const DENSE_GRAPH_EDGE_THRESHOLD = 500;
+  const DOI_NEIGHBORHOOD_HOPS = 2;
+
+  // Map continuous Cytoscape camera zoom scale to discrete label detail tiers.
+  function computeSemanticZoomTier(zoom) {
+    const z = Number(zoom);
+    if (!Number.isFinite(z) || z <= 0 || z < 0.35) return "minimal";
+    if (z < 0.75) return "compact";
+    return "full";
+  }
+
+  // Project a node's full multi-line label into the active semantic zoom tier.
+  function formatLabelForZoomTier(data, tier) {
+    const orig = data && data.origLabel !== undefined ? String(data.origLabel) : "";
+    if (!orig) return "";
+    if (tier === "full") return orig;
+    const lines = orig.split("\n").map((l) => l.trim()).filter(Boolean);
+    if (!lines.length) return orig;
+    if (tier === "minimal") return lines[0];
+    return lines.slice(0, 2).join("\n");
+  }
+
+  // Apply tier-based label density strictly when camera crosses a tier boundary.
+  function applySemanticLabelZoom(cy) {
+    if (!cy || (typeof cy.destroyed === "function" && cy.destroyed())) return null;
+    const nextTier = computeSemanticZoomTier(typeof cy.zoom === "function" ? cy.zoom() : 1);
+    if (nextTier === lastSemanticZoomTier) return nextTier;
+    lastSemanticZoomTier = nextTier;
+    const apply = () => {
+      cy.nodes("[!isGroup]").forEach((n) => {
+        const d = n.data() || {};
+        if (d.origLabel !== undefined) {
+          n.data("label", formatLabelForZoomTier(d, nextTier));
+        }
+      });
+    };
+    if (typeof cy.batch === "function") cy.batch(apply);
+    else apply();
+    return nextTier;
+  }
+
+  // Compute Degree-of-Interest (DOI) undirected BFS neighborhood around a focus or top-degree hub.
+  function computeDoiNeighborhood(nodes, edges, focusId, maxHops = 2) {
+    const nodeList = Array.isArray(nodes) ? nodes : [];
+    const edgeList = Array.isArray(edges) ? edges : [];
+    const idOf = (n) => (n && n.data && n.data.id !== undefined ? String(n.data.id) : (n && n.id !== undefined ? String(n.id) : ""));
+    const allIds = [];
+    const idSet = new Set();
+    for (const n of nodeList) {
+      const id = idOf(n);
+      if (!id || idSet.has(id)) continue;
+      idSet.add(id);
+      allIds.push(id);
+    }
+    const totalCount = allIds.length;
+    const requestedFocus = focusId !== null && focusId !== undefined && focusId !== "" ? String(focusId) : null;
+    if (totalCount <= DENSE_GRAPH_DOI_THRESHOLD) {
+      return {
+        visibleIds: new Set(allIds),
+        focusId: requestedFocus && idSet.has(requestedFocus) ? requestedFocus : (allIds[0] || null),
+        totalCount,
+        visibleCount: totalCount,
+        active: false,
+      };
+    }
+
+    // Build undirected adjacency map and degree counts restricted to candidate nodes.
+    const adj = new Map();
+    for (const id of allIds) adj.set(id, new Set());
+    for (const e of edgeList) {
+      const src = e && e.data && e.data.source !== undefined ? String(e.data.source) : (e && e.source !== undefined ? String(e.source) : "");
+      const tgt = e && e.data && e.data.target !== undefined ? String(e.data.target) : (e && e.target !== undefined ? String(e.target) : "");
+      if (!src || !tgt || src === tgt || !idSet.has(src) || !idSet.has(tgt)) continue;
+      adj.get(src).add(tgt);
+      adj.get(tgt).add(src);
+    }
+
+    // Choose explicit focusId when present; otherwise pick highest undirected degree hub (lexicographic tie-break).
+    let chosenFocus = requestedFocus && idSet.has(requestedFocus) ? requestedFocus : null;
+    if (!chosenFocus) {
+      let bestDeg = -1;
+      for (const id of allIds) {
+        const deg = adj.get(id).size;
+        if (deg > bestDeg || (deg === bestDeg && (chosenFocus === null || id < chosenFocus))) {
+          bestDeg = deg;
+          chosenFocus = id;
+        }
+      }
+    }
+
+    // Run breadth-first search up to maxHops around chosenFocus.
+    const visibleIds = new Set();
+    const hops = Math.max(0, Number.isFinite(Number(maxHops)) ? Number(maxHops) : 2);
+    if (chosenFocus !== null) {
+      const queue = [[chosenFocus, 0]];
+      visibleIds.add(chosenFocus);
+      let head = 0;
+      while (head < queue.length) {
+        const [cur, depth] = queue[head++];
+        if (depth >= hops) continue;
+        const neighbors = adj.get(cur);
+        if (!neighbors) continue;
+        for (const nb of neighbors) {
+          if (visibleIds.has(nb)) continue;
+          visibleIds.add(nb);
+          queue.push([nb, depth + 1]);
+        }
+      }
+    }
+
+    return {
+      visibleIds,
+      focusId: chosenFocus,
+      totalCount,
+      visibleCount: visibleIds.size,
+      active: true,
+    };
+  }
+
+  // Update the explicit DOI density disclosure banner without silent filtering.
+  function updateDoiDensityBanner(totalCount, visibleCount, doiActive, showAll) {
+    const banner = document.getElementById("doi-density-banner");
+    const textEl = document.getElementById("doi-density-text");
+    const btn = document.getElementById("btn-doi-show-all");
+    if (!banner || !textEl || !btn) return;
+    if (!doiActive) {
+      banner.hidden = true;
+      textEl.textContent = "";
+      return;
+    }
+    banner.hidden = false;
+    if (showAll) {
+      textEl.textContent = `Showing all ${totalCount} of ${totalCount} nodes (full graph)`;
+      btn.textContent = "Use DOI focus";
+    } else {
+      textEl.textContent = `Showing ${visibleCount} of ${totalCount} nodes (DOI 2-hop neighborhood)`;
+      btn.textContent = `Show all ${totalCount}`;
+    }
+  }
 
   const SINGLE_KEY_SHORTCUTS_STORAGE_KEY = "atl_disable_single_key_shortcuts_v1";
 
@@ -1314,6 +1457,7 @@
     z1DepFilter: "all", // "all" | "internal" | "cross" | "cycles"
     legendCategoryFilter: "",
     graphExpanded: false,
+    doiShowAll: false,
     lastInspectorEntityId: null,
     collapsedZ1Contexts: new Set(),
     expandedDenseGroups: new Set(),
@@ -6982,7 +7126,8 @@
       if (!pill) return;
       pill.textContent = summary.pillText;
       pill.className = summary.pillClass;
-      pill.title = summary.hasRules
+      pill.removeAttribute("title");
+      pill.dataset.hoverDetail = summary.hasRules
         ? `Architecture rules from: ${summary.sources.join(", ") || "declared config"}`
         : "No .atl-rules.json or pyproject.toml Import Linter contracts declared";
     });
@@ -7181,6 +7326,8 @@
     }
     const label = zInfo.cycles.length === 1 ? "1 cycle detected" : `${zInfo.cycles.length} cycles detected`;
     pill.textContent = `⚠ ${label}`;
+    pill.removeAttribute("title");
+    pill.dataset.hoverDetail = `${label}. Click to inspect detected dependency cycles.`;
     pill.hidden = false;
   }
 
@@ -8535,6 +8682,16 @@
         renderMinimap();
       }
     });
+    cyInstance.on("zoom", () => {
+      if (semanticZoomRafId !== null) return;
+      const schedule = typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+        ? window.requestAnimationFrame.bind(window)
+        : (cb) => setTimeout(cb, 0);
+      semanticZoomRafId = schedule(() => {
+        semanticZoomRafId = null;
+        applySemanticLabelZoom(cyInstance);
+      });
+    });
     return cyInstance;
   }
 
@@ -8958,8 +9115,50 @@
     terminateActiveElkWorker();
 
     const diff = computeDiff(getBaseCommit(), commit);
-    const elements = buildCytoscapeElements(commit, diff);
+    const allElements = buildCytoscapeElements(commit, diff);
+    const allLeafNodes = allElements.filter((e) => e.group === "nodes" && !e.data.isGroup);
+    const allEdges = allElements.filter((e) => e.group === "edges");
+    const focusId = state.selected && state.selected.id ? String(state.selected.id) : null;
+    const doiResult = computeDoiNeighborhood(allLeafNodes, allEdges, focusId, DOI_NEIGHBORHOOD_HOPS);
+
+    // Filter elements transparently when dense graph DOI mode is active and not overridden.
+    let elements = allElements;
+    if (doiResult.active && !state.doiShowAll) {
+      const keepParents = new Set();
+      for (const n of allLeafNodes) {
+        if (doiResult.visibleIds.has(String(n.data.id)) && n.data.parent) {
+          keepParents.add(String(n.data.parent));
+        }
+      }
+      elements = allElements.filter((item) => {
+        if (item.group === "nodes") {
+          const id = String(item.data.id);
+          return item.data.isGroup ? keepParents.has(id) : doiResult.visibleIds.has(id);
+        }
+        if (item.group === "edges") {
+          return doiResult.visibleIds.has(String(item.data.source)) && doiResult.visibleIds.has(String(item.data.target));
+        }
+        return true;
+      });
+    }
+    updateDoiDensityBanner(
+      doiResult.totalCount,
+      state.doiShowAll ? doiResult.totalCount : doiResult.visibleCount,
+      doiResult.active,
+      Boolean(state.doiShowAll)
+    );
+
     const cy = ensureCyInstance(container);
+
+    // Enable hideEdgesOnMove interaction hint on dense graphs to preserve pan/zoom frame rate.
+    const shouldHideEdgesOnMove = allLeafNodes.length > DENSE_GRAPH_DOI_THRESHOLD || allEdges.length >= DENSE_GRAPH_EDGE_THRESHOLD;
+    if (cy && cy._private && cy._private.renderer) {
+      cy._private.renderer.hideEdgesOnMove = shouldHideEdgesOnMove;
+    }
+    if (cy && typeof cy.style === "function") {
+      cy.style();
+    }
+
     const hasPreviousGraph = cy.elements().length > 0;
     const nextTopologyKey = getBlueprintTopologyKey(commit);
 
@@ -8978,11 +9177,13 @@
       }
       lastGraphViewportKey = vpKey;
       lastBlueprintTopologyKey = nextTopologyKey;
+      lastSemanticZoomTier = null;
       isProgrammaticViewport = false;
       const pctEl = document.getElementById("graph-zoom-pct");
       if (pctEl) pctEl.textContent = `${Math.round(cyInstance.zoom() * 100)}%`;
       setGraphRefetching(false);
       applyBlastRadiusToCy();
+      applySemanticLabelZoom(cyInstance);
       renderGraphA11yTable(cyInstance, commit, diff);
       renderMinimap();
     };
@@ -12423,8 +12624,12 @@
 
     const buildMetricsTable = (rows) => {
       const tbody = el("tbody");
-      for (const [label, value, title] of rows) {
-        tbody.appendChild(el("tr", { title: title || "" },
+      for (const [label, value, detail] of rows) {
+        const cleanDetail = detail ? String(detail).trim() : "";
+        const rowAttrs = cleanDetail
+          ? { "data-hover-detail": cleanDetail, tabindex: "0" }
+          : {};
+        tbody.appendChild(el("tr", rowAttrs,
           el("th", { scope: "row", text: label }),
           el("td", { text: String(value) })
         ));
@@ -14343,7 +14548,8 @@
     const commitPill = document.getElementById("header-commit-pill");
     if (commitPill) {
       commitPill.textContent = `Commit: ${shortSha} · ${posStr}`;
-      commitPill.title = commit ? `${commit.sha || shortSha} — ${commit.subject || ""}` : "No commit loaded";
+      commitPill.removeAttribute("title");
+      commitPill.dataset.hoverDetail = commit ? `${commit.sha || shortSha} — ${commit.subject || ""}` : "No commit loaded";
     }
 
     const branchObj = getActiveBranch();
@@ -14623,6 +14829,15 @@
         if (ev.key === "Escape" && state.graphExpanded) {
           setGraphExpanded(false);
         }
+      });
+    }
+
+    // Wire explicit DOI density banner toggle (#btn-doi-show-all).
+    const doiShowAllBtn = document.getElementById("btn-doi-show-all");
+    if (doiShowAllBtn) {
+      doiShowAllBtn.addEventListener("click", () => {
+        state.doiShowAll = !state.doiShowAll;
+        if (state.activeTab === "panel-graph") renderBlueprintGraph();
       });
     }
 
@@ -15537,6 +15752,34 @@
       card.addEventListener("pointerenter", () => hoverCardController.panelEnter());
       card.addEventListener("pointerleave", () => hoverCardController.panelLeave());
     }
+
+    // Wire delegated [data-hover-detail] triggers for both pointer hover and keyboard focus (WCAG 2.2 SC 1.4.13).
+    const showHoverDetailFor = (target) => {
+      if (!target || typeof target.closest !== "function" || !hoverCardController) return;
+      const trigger = target.closest("[data-hover-detail]");
+      if (!trigger) return;
+      const detail = trigger.getAttribute("data-hover-detail");
+      if (!detail) return;
+      const labelEl = trigger.querySelector && trigger.querySelector("th");
+      const heading = labelEl ? String(labelEl.textContent || "").trim() : String(trigger.textContent || "Details").trim().slice(0, 64);
+      hoverCardController.enter({
+        kind: "info",
+        title: heading || "Details",
+        body: detail,
+        rect: typeof trigger.getBoundingClientRect === "function" ? trigger.getBoundingClientRect() : null,
+      });
+    };
+    const hideHoverDetailFor = (target) => {
+      if (!target || typeof target.closest !== "function" || !hoverCardController) return;
+      if (!target.closest("[data-hover-detail]")) return;
+      hoverCardController.leave();
+    };
+    document.addEventListener("pointerenter", (ev) => showHoverDetailFor(ev.target), true);
+    document.addEventListener("mouseenter", (ev) => showHoverDetailFor(ev.target), true);
+    document.addEventListener("pointerleave", (ev) => hideHoverDetailFor(ev.target), true);
+    document.addEventListener("mouseleave", (ev) => hideHoverDetailFor(ev.target), true);
+    document.addEventListener("focusin", (ev) => showHoverDetailFor(ev.target));
+    document.addEventListener("focusout", (ev) => hideHoverDetailFor(ev.target));
 
     lensPreviewController = createHoverIntentController({
       delayMs: HOVER_TIMINGS.lensPreviewMs,
