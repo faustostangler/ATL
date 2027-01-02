@@ -11,7 +11,7 @@ import threading
 import time
 import tomllib
 import webbrowser
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,12 +20,12 @@ from atl.atlas_synthesis.application.use_cases import SynthesizeAtlasUseCase
 from atl.atlas_synthesis.domain.errors import SynthesisCancelledError
 from atl.atlas_synthesis.domain.metrics import derive_brand_mark
 from atl.atlas_synthesis.infrastructure.json_writer import JsonAtlasWriter
-from atl.code_analysis.application.use_cases import BuildRepoSnapshotUseCase
+from atl.code_analysis.application.use_cases import BlobAstCache, BuildRepoSnapshotUseCase
 from atl.code_analysis.domain.diff_engine import diff_snapshots, update_lineage
 from atl.code_analysis.infrastructure.tree_sitter_extractor import default_language_extractors
 from atl.contracts.ast_types import RepoSnapshot, SymbolDelta
 from atl.contracts.atlas_types import AtlasStats, ZonePolicy
-from atl.contracts.git_types import WORKTREE_REV, CommitRecord
+from atl.contracts.git_types import WORKTREE_REV, BranchRecord, CommitRecord
 from atl.git_history.application.ports import GitRepositoryPort
 from atl.git_history.application.use_cases import CollectBranchGraphUseCase
 from atl.git_history.infrastructure.subprocess_git import SubprocessGitAdapter
@@ -42,6 +42,187 @@ from atl.publishing.infrastructure.http_server import (
 )
 
 ProgressCallback = Callable[[str, str, int, int, int], None]
+
+COMPLETE_METRICS: tuple[str, ...] = (
+    "snapshot_ast",
+    "structure",
+    "dependencies",
+    "symbols",
+    "docs",
+)
+PROVISIONAL_METRICS: tuple[str, ...] = (
+    "churn",
+    "hotspots",
+    "dormancy",
+    "lineage",
+    "age",
+    "historical_tests",
+)
+
+
+def empty_cache_stats() -> dict[str, int]:
+    """Return a zeroed `cache_stats` dict matching the Wave 30b contract."""
+    return {"hits": 0, "misses": 0, "blobs_read": 0, "files_parsed": 0}
+
+
+def empty_phase_timings_ms() -> dict[str, int]:
+    """Return a zeroed `phase_timings_ms` dict matching the Wave 30b contract."""
+    return {
+        "discover": 0,
+        "git_history": 0,
+        "head_ast": 0,
+        "synthesize_head": 0,
+        "backfill": 0,
+    }
+
+
+def build_ingestion_summary(
+    *,
+    commits_payload: Sequence[dict[str, Any]],
+    target_sha: str,
+    cache_stats: dict[str, int] | None = None,
+    phase_timings_ms: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    """Compute exact Wave 30b `ingestion_summary` counts conserving commit totals."""
+    ready = 0
+    queued = 0
+    partial = 0
+    failed = 0
+    for entry in commits_payload:
+        state = str(entry.get("ingestion_state", "ready"))
+        if state == "ready":
+            ready += 1
+        elif state == "queued":
+            queued += 1
+        elif state == "partial":
+            partial += 1
+        elif state == "failed":
+            failed += 1
+        else:
+            ready += 1
+
+    raw_cache = cache_stats or {}
+    norm_cache = {
+        "hits": raw_cache.get("hits", 0),
+        "misses": raw_cache.get("misses", 0),
+        "blobs_read": raw_cache.get("blobs_read", 0),
+        "files_parsed": raw_cache.get("files_parsed", 0),
+    }
+    raw_timings = phase_timings_ms or {}
+    norm_timings = {
+        "discover": raw_timings.get("discover", 0),
+        "git_history": raw_timings.get("git_history", 0),
+        "head_ast": raw_timings.get("head_ast", 0),
+        "synthesize_head": raw_timings.get("synthesize_head", 0),
+        "backfill": raw_timings.get("backfill", 0),
+    }
+    return {
+        "known_commits": len(commits_payload),
+        "ready_commits": ready,
+        "queued_commits": queued,
+        "partial_commits": partial,
+        "failed_commits": failed,
+        "target_sha": target_sha,
+        "complete_metrics": list(COMPLETE_METRICS),
+        "provisional_metrics": list(PROVISIONAL_METRICS),
+        "cache_stats": norm_cache,
+        "phase_timings_ms": norm_timings,
+    }
+
+
+def _branch_names_for_commit_indices(
+    commits: Sequence[CommitRecord],
+    branches: Sequence[BranchRecord],
+) -> dict[int, list[str]]:
+    """Map commit indices to sorted branch names reaching each commit via parent edges."""
+    if not commits or not branches:
+        return {}
+    index_by_sha = {c.sha: idx for idx, c in enumerate(commits)}
+    parents_by_idx = [
+        [
+            index_by_sha[p]
+            for p in (c.parents or ((c.parent,) if c.parent else ()))
+            if p in index_by_sha
+        ]
+        for c in commits
+    ]
+    names_by_idx: dict[int, list[str]] = {}
+    for branch in branches:
+        tip_idx = index_by_sha.get(branch.full_tip_sha)
+        if tip_idx is None:
+            tip_idx = index_by_sha.get(branch.tip_sha)
+        if tip_idx is None:
+            continue
+        stack = [tip_idx]
+        visited: set[int] = set()
+        while stack:
+            cur = stack.pop()
+            if cur in visited:
+                continue
+            visited.add(cur)
+            names_by_idx.setdefault(cur, []).append(branch.name)
+            stack.extend(parents_by_idx[cur])
+    return {idx: sorted(set(names)) for idx, names in names_by_idx.items()}
+
+
+def _build_queued_commit_stub(
+    index: int,
+    commit: CommitRecord,
+    branch_names: list[str],
+    *,
+    ingestion_state: str = "queued",
+    ingestion_error: str = "",
+) -> dict[str, Any]:
+    """Build a minimal Git-metadata commit stub for unparsed historical commits."""
+    return {
+        "index": index,
+        "sha": commit.sha,
+        "short_sha": commit.short_sha,
+        "parent": commit.parent or "",
+        "parents": list(commit.parents)
+        if commit.parents
+        else ([commit.parent] if commit.parent else []),
+        "iso_date": commit.iso_date,
+        "file_ts": commit.file_ts,
+        "author": commit.author,
+        "subject": commit.subject,
+        "body": commit.body,
+        "refs": list(commit.refs),
+        "branches": list(branch_names),
+        "changed_files": [
+            {
+                "repo_path": cf.repo_path,
+                "status": cf.status,
+                "previous_path": cf.previous_path or "",
+            }
+            for cf in commit.changed_files
+        ],
+        "ingestion_state": ingestion_state,
+        "ingestion_error": ingestion_error,
+        "skipped_files": [],
+        "category": "feat",
+        "metrics": {
+            "total_modules": 0,
+            "populated_modules": 0,
+            "total_loc": 0,
+            "total_classes": 0,
+            "total_methods": 0,
+            "total_functions": 0,
+            "total_type_aliases": 0,
+            "total_symbols": 0,
+            "total_tests": 0,
+            "added": 0,
+            "modified": 0,
+            "removed": 0,
+        },
+        "deltas": [],
+        "adrs": [],
+        "specs": [],
+        "ref_evidences": {},
+        "contexts": [],
+        "modules": [],
+        "edges": [],
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -499,6 +680,440 @@ class AtlasOrchestrator:
         _emit("done", "Atlas ready", len(commits), max(1, len(commits)), 100)
         return payload, layout, zone_policy, commits, snapshots, deltas_list
 
+    def synthesize_head_fast_path(
+        self,
+        *,
+        target: str = "main",
+        all_branches: bool = True,
+        base: str | None = None,
+        include_worktree: bool = False,
+        git_repo_override: GitRepositoryPort | None = None,
+        layout_override: RepoLayout | None = None,
+        max_commits: int | None = None,
+        blob_cache: BlobAstCache | None = None,
+        target_sha_override: str | None = None,
+        progress_callback: ProgressCallback | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[
+        dict[str, Any],
+        RepoLayout,
+        ZonePolicy,
+        list[CommitRecord],
+        tuple[BranchRecord, ...],
+        dict[str, RepoSnapshot],
+        dict[str, list[SymbolDelta]],
+        BuildRepoSnapshotUseCase,
+        GitRepositoryPort,
+        dict[str, int],
+    ]:
+        """Run fast-path HEAD-first ingestion emitting Generation 1 Partial Atlas Payload.
+
+        Parses AST strictly for the target commit (`HEAD` or `target_sha_override`)
+        and emits all remaining commits in the DAG as real Git metadata stubs with
+        `ingestion_state = "queued"`.
+        """
+
+        def _check_cancel() -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                raise SynthesisCancelledError("Synthesis cancelled by user")
+
+        def _emit(stage: str, label: str, current: int, total: int, percent: int) -> None:
+            if progress_callback is not None:
+                progress_callback(stage, label, current, total, percent)
+
+        timings = empty_phase_timings_ms()
+
+        # Stage 1: discover repository layout and resolve active git target.
+        _check_cancel()
+        t0 = time.monotonic()
+        _emit("discover", "Discovering repository layout", 0, 1, 5)
+        layout = layout_override or detect_repo_layout(self._repo_root)
+        git_repo: GitRepositoryPort = git_repo_override or SubprocessGitAdapter(layout.repo_root)
+        resolved_target = self._resolve_target(git_repo, target)
+        zone_policy = ZonePolicy.default_hexagonal(layout.root_pkg)
+        timings["discover"] = max(0, int((time.monotonic() - t0) * 1000))
+
+        # Stage 2: collect minimal commit DAG without parsing any historical ASTs.
+        _check_cancel()
+        t1 = time.monotonic()
+        _emit("git_history", "Reading Git branches & commits", 0, 1, 15)
+        commits_tuple, branches_tuple = CollectBranchGraphUseCase(git_repo).execute(
+            default_target=resolved_target,
+            all_branches=all_branches,
+            base=base,
+            max_commits=max_commits,
+        )
+        commits: list[CommitRecord] = list(commits_tuple)
+        timings["git_history"] = max(0, int((time.monotonic() - t1) * 1000))
+        _emit(
+            "git_history", f"Loaded {len(commits)} commits", len(commits), max(1, len(commits)), 30
+        )
+
+        active_cache = blob_cache if blob_cache is not None else BlobAstCache()
+        snapshot_builder = BuildRepoSnapshotUseCase(
+            file_source=git_repo,
+            extractors=default_language_extractors(),
+            zone_policy=zone_policy,
+            blob_cache=active_cache,
+        )
+        snapshot_by_sha: dict[str, RepoSnapshot] = {}
+        deltas_by_sha: dict[str, list[SymbolDelta]] = {}
+
+        if not commits:
+            empty_payload = SynthesizeAtlasUseCase(
+                source_reader=git_repo,
+                store=JsonAtlasWriter(),
+            ).execute(
+                commits=[],
+                snapshots=[],
+                deltas_list=[],
+                branches=branches_tuple,
+                repo_name=layout.repo_name,
+                brand_mark=layout.brand_mark,
+                repo_root=layout.repo_root.as_posix(),
+                root_pkg=layout.root_pkg,
+                zone_policy=zone_policy,
+            )
+            empty_payload["payload_generation"] = 1
+            empty_payload["provisional_metrics"] = False
+            empty_payload["ingestion_summary"] = build_ingestion_summary(
+                commits_payload=[],
+                target_sha="",
+                cache_stats=active_cache.stats(),
+                phase_timings_ms=timings,
+            )
+            return (
+                empty_payload,
+                layout,
+                zone_policy,
+                commits,
+                branches_tuple,
+                snapshot_by_sha,
+                deltas_by_sha,
+                snapshot_builder,
+                git_repo,
+                timings,
+            )
+
+        # Select target commit (explicit override when present, else tip commit / HEAD).
+        target_idx = len(commits) - 1
+        if target_sha_override:
+            for idx, item in enumerate(commits):
+                if item.sha == target_sha_override or item.short_sha == target_sha_override:
+                    target_idx = idx
+                    break
+        target_commit = commits[target_idx]
+
+        # Stage 3: parse AST exclusively for the target commit.
+        _check_cancel()
+        t2 = time.monotonic()
+        _emit(
+            "extract_ast",
+            f"Parsing target snapshot ({target_commit.short_sha})",
+            1,
+            max(1, len(commits)),
+            55,
+        )
+        target_snap = snapshot_builder.execute(
+            rev=target_commit.sha,
+            src_root=layout.src_root,
+            tests_root=layout.tests_root,
+            root_pkg=layout.root_pkg,
+        )
+        target_deltas = diff_snapshots(None, target_snap)
+        snapshot_by_sha[target_commit.sha] = target_snap
+        deltas_by_sha[target_commit.sha] = target_deltas
+        timings["head_ast"] = max(0, int((time.monotonic() - t2) * 1000))
+
+        # Persist freshly populated BlobAstCache entries when disk persistence is enabled.
+        if active_cache.persist_path is not None:
+            active_cache.save_to_disk()
+
+        # Stage 4: synthesize Generation 1 Partial Atlas Payload with target ready & history queued.
+        _check_cancel()
+        t3 = time.monotonic()
+        _emit(
+            "synthesize",
+            f"Synthesizing target commit ({target_commit.short_sha})",
+            1,
+            max(1, len(commits)),
+            82,
+        )
+        branch_names_by_idx = _branch_names_for_commit_indices(commits, branches_tuple)
+        target_payload = SynthesizeAtlasUseCase(
+            source_reader=git_repo,
+            store=JsonAtlasWriter(),
+        ).execute(
+            commits=[target_commit],
+            snapshots=[target_snap],
+            deltas_list=[target_deltas],
+            branches=branches_tuple,
+            repo_name=layout.repo_name,
+            brand_mark=layout.brand_mark,
+            repo_root=layout.repo_root.as_posix(),
+            root_pkg=layout.root_pkg,
+            zone_policy=zone_policy,
+        )
+        target_entry = dict(target_payload["commits"][0])
+        target_entry["index"] = target_idx
+        target_entry["branches"] = branch_names_by_idx.get(
+            target_idx, target_entry.get("branches", [])
+        )
+        target_entry["ingestion_state"] = "ready"
+        target_entry["ingestion_error"] = ""
+        target_entry["skipped_files"] = []
+
+        commits_payload: list[dict[str, Any]] = []
+        for idx, commit in enumerate(commits):
+            if idx == target_idx:
+                commits_payload.append(target_entry)
+            else:
+                commits_payload.append(
+                    _build_queued_commit_stub(
+                        idx,
+                        commit,
+                        branch_names_by_idx.get(idx, []),
+                    )
+                )
+
+        has_pending = any(
+            c.get("ingestion_state") in ("queued", "partial") for c in commits_payload
+        )
+        target_payload["commits"] = commits_payload
+        target_payload["head_sha"] = target_commit.sha
+        target_payload["payload_generation"] = 1
+        target_payload["provisional_metrics"] = has_pending
+        timings["synthesize_head"] = max(0, int((time.monotonic() - t3) * 1000))
+        target_payload["ingestion_summary"] = build_ingestion_summary(
+            commits_payload=commits_payload,
+            target_sha=target_commit.sha,
+            cache_stats=active_cache.stats(),
+            phase_timings_ms=timings,
+        )
+
+        # Keep worktree flag acknowledged without blocking fast-path publication.
+        _ = include_worktree
+        _emit(
+            "backfill" if has_pending else "done",
+            "Target commit ready" if has_pending else "Atlas ready",
+            1,
+            max(1, len(commits)),
+            100 if not has_pending else 90,
+        )
+        return (
+            target_payload,
+            layout,
+            zone_policy,
+            commits,
+            branches_tuple,
+            snapshot_by_sha,
+            deltas_by_sha,
+            snapshot_builder,
+            git_repo,
+            timings,
+        )
+
+    def run_incremental_backfill(
+        self,
+        *,
+        commits: Sequence[CommitRecord],
+        branches: Sequence[BranchRecord],
+        layout: RepoLayout,
+        zone_policy: ZonePolicy,
+        snapshot_by_sha: dict[str, RepoSnapshot],
+        deltas_by_sha: dict[str, list[SymbolDelta]],
+        git_repo: GitRepositoryPort,
+        snapshot_builder: BuildRepoSnapshotUseCase,
+        base_payload: dict[str, Any] | None = None,
+        next_commit_selector: Callable[[list[str]], str | None] | None = None,
+        on_commit_ready: Callable[[int, dict[str, Any], dict[str, Any]], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        errors_by_sha: dict[str, str] | None = None,
+        start_generation: int = 1,
+        target_sha: str = "",
+        phase_timings_ms: dict[str, int] | None = None,
+    ) -> dict[str, Any]:
+        """Backfill queued historical commits one at a time honoring live priority selection."""
+        timings = (
+            dict(phase_timings_ms) if phase_timings_ms is not None else empty_phase_timings_ms()
+        )
+        errors: dict[str, str] = dict(errors_by_sha) if errors_by_sha is not None else {}
+        commit_by_sha = {c.sha: c for c in commits}
+        index_by_sha = {c.sha: idx for idx, c in enumerate(commits)}
+        branch_names_by_idx = _branch_names_for_commit_indices(commits, branches)
+
+        # Resolve target SHA and its direct parents for default priority ordering.
+        resolved_target_sha = target_sha or (
+            str(base_payload.get("head_sha", "")) if base_payload is not None else ""
+        )
+        if not resolved_target_sha and commits:
+            resolved_target_sha = commits[-1].sha
+        target_commit = commit_by_sha.get(resolved_target_sha)
+        target_parents: set[str] = set()
+        if target_commit is not None:
+            if target_commit.parents:
+                target_parents.update(target_commit.parents)
+            elif target_commit.parent:
+                target_parents.add(target_commit.parent)
+
+        # Initialize mutable payload copy preserving already-ready target commit entries.
+        payload: dict[str, Any]
+        if base_payload is not None:
+            payload = dict(base_payload)
+            commits_payload = [dict(c) for c in base_payload.get("commits", [])]
+        else:
+            commits_payload = [
+                _build_queued_commit_stub(
+                    idx,
+                    commit,
+                    branch_names_by_idx.get(idx, []),
+                    ingestion_state="ready" if commit.sha in snapshot_by_sha else "queued",
+                )
+                for idx, commit in enumerate(commits)
+            ]
+            payload = {
+                "schema_version": "1.1",
+                "repo_name": layout.repo_name,
+                "brand_mark": layout.brand_mark,
+                "root_pkg": layout.root_pkg,
+                "repo_root": layout.repo_root.as_posix(),
+                "head_sha": resolved_target_sha,
+                "commits": commits_payload,
+            }
+
+        # Seed existing error states into the payload commits list.
+        for sha, err_msg in errors.items():
+            idx = index_by_sha.get(sha)
+            if idx is not None and idx < len(commits_payload):
+                commits_payload[idx]["ingestion_state"] = "failed"
+                commits_payload[idx]["ingestion_error"] = err_msg
+
+        generation = start_generation
+        backfill_started = time.monotonic()
+        initial_backfill_ms = timings.get("backfill", 0)
+        synthesizer = SynthesizeAtlasUseCase(source_reader=git_repo, store=JsonAtlasWriter())
+        processed_since_save = 0
+
+        # Drain queued commits one by one, allowing dynamic priority preemption each iteration.
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                break
+
+            remaining_shas: list[str] = []
+            for idx, commit in enumerate(commits):
+                state = (
+                    str(commits_payload[idx].get("ingestion_state", "queued"))
+                    if idx < len(commits_payload)
+                    else "queued"
+                )
+                if (
+                    state in ("queued", "partial")
+                    and commit.sha not in snapshot_by_sha
+                    and commit.sha not in errors
+                ):
+                    remaining_shas.append(commit.sha)
+            if not remaining_shas:
+                break
+
+            # Default order: direct parent(s) of target first, then newest-to-oldest.
+            parents_pending = [sha for sha in remaining_shas if sha in target_parents]
+            others_pending = [sha for sha in remaining_shas if sha not in target_parents]
+            default_ordered = list(reversed(parents_pending)) + list(reversed(others_pending))
+            remaining_set = set(default_ordered)
+
+            selected = (
+                next_commit_selector(default_ordered) if next_commit_selector is not None else None
+            )
+            chosen_sha = selected if selected in remaining_set else default_ordered[0]
+            chosen_commit = commit_by_sha[chosen_sha]
+            chosen_idx = index_by_sha[chosen_sha]
+
+            # Parse a single commit while isolating failures so ready commits remain untouched.
+            commit_entry: dict[str, Any]
+            try:
+                snap = snapshot_builder.execute(
+                    rev=chosen_commit.sha,
+                    src_root=layout.src_root,
+                    tests_root=layout.tests_root,
+                    root_pkg=layout.root_pkg,
+                )
+                parent_snap = (
+                    snapshot_by_sha.get(chosen_commit.parent) if chosen_commit.parent else None
+                )
+                deltas = diff_snapshots(parent_snap, snap)
+                snapshot_by_sha[chosen_commit.sha] = snap
+                deltas_by_sha[chosen_commit.sha] = deltas
+
+                single_payload = synthesizer.execute(
+                    commits=[chosen_commit],
+                    snapshots=[snap],
+                    deltas_list=[deltas],
+                    branches=branches,
+                    repo_name=layout.repo_name,
+                    brand_mark=layout.brand_mark,
+                    repo_root=layout.repo_root.as_posix(),
+                    root_pkg=layout.root_pkg,
+                    zone_policy=zone_policy,
+                )
+                commit_entry = dict(single_payload["commits"][0])
+                commit_entry["index"] = chosen_idx
+                commit_entry["branches"] = branch_names_by_idx.get(
+                    chosen_idx,
+                    commit_entry.get("branches", []),
+                )
+                commit_entry["ingestion_state"] = "ready"
+                commit_entry["ingestion_error"] = ""
+                commit_entry["skipped_files"] = []
+            except Exception as exc:
+                err_text = str(exc)
+                errors[chosen_sha] = err_text
+                commit_entry = _build_queued_commit_stub(
+                    chosen_idx,
+                    chosen_commit,
+                    branch_names_by_idx.get(chosen_idx, []),
+                    ingestion_state="failed",
+                    ingestion_error=err_text,
+                )
+
+            if chosen_idx < len(commits_payload):
+                commits_payload[chosen_idx] = commit_entry
+
+            # Advance monotonic payload generation and update honest summary telemetry.
+            generation += 1
+            processed_since_save += 1
+            timings["backfill"] = initial_backfill_ms + max(
+                0,
+                int((time.monotonic() - backfill_started) * 1000),
+            )
+            has_pending = any(
+                c.get("ingestion_state") in ("queued", "partial") for c in commits_payload
+            )
+            payload["commits"] = commits_payload
+            payload["payload_generation"] = generation
+            payload["provisional_metrics"] = has_pending
+            payload["ingestion_summary"] = build_ingestion_summary(
+                commits_payload=commits_payload,
+                target_sha=resolved_target_sha,
+                cache_stats=snapshot_builder.blob_cache.stats(),
+                phase_timings_ms=timings,
+            )
+
+            # Periodically flush persistent BlobAstCache entries to disk.
+            if snapshot_builder.blob_cache.persist_path is not None and (
+                processed_since_save >= 10 or not has_pending
+            ):
+                snapshot_builder.blob_cache.save_to_disk()
+                processed_since_save = 0
+
+            if on_commit_ready is not None:
+                on_commit_ready(generation, payload, commit_entry)
+
+        # Ensure final cache state is flushed even when cancelled early.
+        if snapshot_builder.blob_cache.persist_path is not None and processed_since_save > 0:
+            snapshot_builder.blob_cache.save_to_disk()
+
+        return payload
+
     def run_sync(
         self,
         *,
@@ -681,9 +1296,14 @@ class AtlasOrchestrator:
 
 
 __all__: list[str] = [
+    "COMPLETE_METRICS",
+    "PROVISIONAL_METRICS",
     "AtlasOrchestrator",
     "ProgressCallback",
     "RepoLayout",
+    "build_ingestion_summary",
     "detect_repo_layout",
     "detect_repo_layout_from_git",
+    "empty_cache_stats",
+    "empty_phase_timings_ms",
 ]
