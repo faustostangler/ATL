@@ -6364,10 +6364,12 @@ mark.tree-match,
   color: var(--text-primary);
 }
 
-.axis-bar .tablist [role="tab"][aria-selected="true"] {
-  background: var(--text-primary);
-  color: #ffffff;
-  border-color: var(--text-primary);
+.axis-bar .tablist [role="tab"][aria-selected="true"],
+.axis-tab.is-active,
+.tab-btn[aria-selected="true"] {
+  background: #0f172a;
+  color: #f8fafc;
+  border-color: #0f172a;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.2);
 }
 
@@ -7667,5 +7669,117 @@ button.legend-filter-btn[aria-pressed="true"] {
   .live-risk-table .sort-header-btn:hover,
   .live-risk-table .sort-header-btn:focus-visible {
     color: #93c5fd;
+  }
+
+  /* Wave 37: High-contrast active axis tab in dark mode (fixes Wave 36 white-on-white). */
+  .axis-bar .tablist [role="tab"][aria-selected="true"],
+  .axis-tab.is-active,
+  .tab-btn[aria-selected="true"] {
+    background: #e2e8f0;
+    color: #0f172a;
+    border-color: #e2e8f0;
+  }
+}
+
+/* Wave 37: Source Preview mutation/branch markers and suite execution rows */
+.source-preview-line.is-surviving-mutant {
+  background: rgba(220, 38, 38, 0.16);
+  box-shadow: inset 3px 0 0 #ef4444;
+}
+
+.source-preview-line.is-uncovered-branch {
+  background: rgba(217, 119, 6, 0.14);
+  box-shadow: inset 3px 0 0 #f59e0b;
+}
+
+.source-preview-line.is-surviving-mutant.is-uncovered-branch {
+  box-shadow: inset 3px 0 0 #ef4444, inset 6px 0 0 #f59e0b;
+}
+
+.source-preview-line.is-marker-focused {
+  outline: 2px solid #38bdf8;
+  outline-offset: -2px;
+  background: rgba(56, 189, 248, 0.22);
+}
+
+.source-preview-marker {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-right: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+  user-select: none;
+}
+
+.source-preview-marker-mutant {
+  background: #991b1b;
+  color: #fef2f2;
+  border: 1px solid #f87171;
+}
+
+.source-preview-marker-branch {
+  background: #92400e;
+  color: #fffbeb;
+  border: 1px solid #fbbf24;
+}
+
+.source-preview-out-of-window {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+  padding: 6px 8px;
+  font-size: 11px;
+  color: var(--text-primary, #0f172a);
+  background: var(--bg-subtle, #f1f5f9);
+  border: 1px solid var(--border-strong, #64748b);
+  border-radius: var(--radius-sm, 4px);
+}
+
+.suite-exec-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 6px;
+}
+
+.suite-exec-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 3px 4px;
+  font-size: 11px;
+  border-bottom: 1px solid var(--border, #e2e8f0);
+}
+
+.suite-exec-row:last-child {
+  border-bottom: 0;
+}
+
+.suite-exec-meta {
+  color: var(--text-secondary, #475569);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-color-scheme: dark) {
+  .source-preview-out-of-window {
+    color: #f8fafc;
+    background: #1e293b;
+    border-color: #64748b;
+  }
+
+  .suite-exec-row {
+    border-color: #334155;
+  }
+
+  .suite-exec-meta {
+    color: #cbd5e1;
   }
 }
