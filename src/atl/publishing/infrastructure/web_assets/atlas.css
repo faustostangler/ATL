@@ -7468,3 +7468,204 @@ button.legend-filter-btn[aria-pressed="true"] {
     color: #cbd5e1;
   }
 }
+
+/* Wave 36: Test Adequacy Inspector section & Live Risk axes table */
+.insp-adequacy-subtitle {
+  margin: 0 0 6px;
+  font-size: 11px;
+  color: var(--text-secondary, #475569);
+}
+
+.insp-adequacy-missing-group {
+  margin-top: 8px;
+  border: 1px solid var(--border, #cbd5e1);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--bg-surface, #ffffff);
+  overflow: hidden;
+}
+
+.insp-adequacy-missing-group > summary {
+  padding: 5px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary, #0f172a);
+  background: var(--bg-subtle, #f1f5f9);
+  cursor: pointer;
+  list-style-position: inside;
+}
+
+.insp-adequacy-missing-group > summary:hover,
+.insp-adequacy-missing-group > summary:focus-visible {
+  background: var(--border, #e2e8f0);
+}
+
+.insp-adequacy-missing-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+}
+
+.insp-adequacy-missing-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--text-primary, #0f172a);
+  text-align: left;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.insp-adequacy-missing-row:hover,
+.insp-adequacy-missing-row:focus-visible {
+  background: var(--bg-subtle, #f1f5f9);
+  border-color: var(--border-strong, #64748b);
+}
+
+.insp-adequacy-missing-symbol {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-text, #1d4ed8);
+  overflow-wrap: anywhere;
+}
+
+.insp-adequacy-missing-meta {
+  font-size: 11px;
+  color: var(--text-secondary, #475569);
+  overflow-wrap: anywhere;
+}
+
+.live-risk-note {
+  font-size: 12px;
+  color: var(--text-secondary, #475569);
+  padding: 6px 10px;
+  border-left: 3px solid var(--border-strong, #64748b);
+  background: var(--bg-subtle, #f1f5f9);
+  border-radius: var(--radius-sm, 4px);
+  margin-bottom: 10px;
+}
+
+.live-risk-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.live-risk-filters .text-input {
+  flex: 1 1 260px;
+  max-width: 440px;
+}
+
+.live-risk-count-summary {
+  font-size: 12px;
+  color: var(--text-secondary, #475569);
+  font-variant-numeric: tabular-nums;
+}
+
+.live-risk-table-wrap {
+  overflow-x: auto;
+}
+
+.live-risk-table {
+  font-variant-numeric: tabular-nums;
+}
+
+.live-risk-table .sort-header-btn {
+  background: transparent;
+  border: none;
+  padding: 2px 4px;
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.live-risk-table .sort-header-btn:hover,
+.live-risk-table .sort-header-btn:focus-visible {
+  color: var(--accent-text, #1d4ed8);
+  text-decoration: underline;
+}
+
+.live-risk-row {
+  cursor: pointer;
+}
+
+.live-risk-row:hover td,
+.live-risk-row:focus-visible td {
+  background: var(--bg-subtle, #f1f5f9);
+}
+
+.live-risk-branch-badge {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm, 4px);
+  border: 1px solid var(--border-strong, #94a3b8);
+  color: var(--text-primary, #0f172a);
+  background: var(--bg-subtle, #f1f5f9);
+  white-space: nowrap;
+}
+
+.live-risk-reasons-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.live-risk-reason-chip {
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: var(--radius-sm, 4px);
+  border: 1px solid var(--border, #cbd5e1);
+  background: var(--bg-surface, #ffffff);
+  color: var(--text-secondary, #475569);
+  white-space: nowrap;
+}
+
+@media (prefers-color-scheme: dark) {
+  .insp-adequacy-subtitle,
+  .insp-adequacy-missing-meta,
+  .live-risk-note,
+  .live-risk-count-summary,
+  .live-risk-reason-chip {
+    color: #cbd5e1;
+  }
+
+  .insp-adequacy-missing-group,
+  .live-risk-reason-chip {
+    background: #0f172a;
+    border-color: #475569;
+  }
+
+  .insp-adequacy-missing-group > summary,
+  .live-risk-note,
+  .live-risk-branch-badge {
+    color: #f8fafc;
+    background: #1e293b;
+    border-color: #64748b;
+  }
+
+  .insp-adequacy-missing-group > summary:hover,
+  .insp-adequacy-missing-group > summary:focus-visible,
+  .insp-adequacy-missing-row:hover,
+  .insp-adequacy-missing-row:focus-visible,
+  .live-risk-row:hover td,
+  .live-risk-row:focus-visible td {
+    background: #1e293b;
+  }
+
+  .insp-adequacy-missing-symbol,
+  .live-risk-table .sort-header-btn:hover,
+  .live-risk-table .sort-header-btn:focus-visible {
+    color: #93c5fd;
+  }
+}

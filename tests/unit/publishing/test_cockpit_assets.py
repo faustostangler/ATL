@@ -7192,3 +7192,149 @@ assert.equal(
     )
     res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr or res.stdout
+
+
+def test_wave36_template_live_risk_and_safe_dom() -> None:
+    """Verify Wave 36 Live Risk template hooks, Inspector tokens, legend, and safe DOM rules."""
+    html = _read_asset(TEMPLATE_PATH)
+    css = _read_asset(CSS_PATH)
+    js = _read_asset(JS_PATH)
+
+    assert 'data-mode="live-risk"' in html
+    assert 'id="inv-pane-live-risk"' in html
+    assert 'id="live-risk-table"' in html
+    assert 'id="live-risk-filter-input"' in html
+    assert 'id="live-risk-tbody"' in html
+    assert "No composite score" in html
+
+    assert "innerHTML" not in js
+    assert "eval(" not in js
+    assert "new Function(" not in js
+
+    for token in (
+        "function formatAdequacyRatio(",
+        "function formatBranchCoverageStatus(",
+        "function formatCasesPerPath(",
+        "function renderLiveRiskPane(",
+        "Test Adequacy",
+        "Test Adequacy & Freshness",
+        "Not measured (no artifact)",
+        "Statically mapped",
+        "Controlled double",
+        "Public functions",
+        "Public entrypoints",
+        "Declared errors",
+        "Side effects",
+        "Branch coverage",
+        "Cases per path",
+        "High CC untested",
+        "Public functions missing",
+        "Declared errors missing",
+        "Side effects missing",
+        "Uncovered branches",
+        "live-risk",
+    ):
+        assert token in js, f"Missing Wave 36 JS token: {token}"
+
+    for css_token in (
+        ".insp-adequacy-missing-group",
+        ".insp-adequacy-missing-row",
+        ".live-risk-table",
+        ".live-risk-branch-badge",
+        ".live-risk-reason-chip",
+    ):
+        assert css_token in css, f"Missing Wave 36 CSS token: {css_token}"
+
+
+def test_wave36_adequacy_format_helpers_node() -> None:
+    """Verify Wave 36 adequacy formatting helpers via Node.js."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    helpers = []
+    for name in (
+        "formatAdequacyRatio",
+        "formatBranchCoverageStatus",
+        "formatCasesPerPath",
+    ):
+        match = re.search(rf"function {name}\([^)]*\)\s*\{{[\s\S]*?\n  \}}", js)
+        assert match is not None, f"{name} not found in atlas.js"
+        helpers.append(match.group(0))
+
+    script = "\n".join(
+        [
+            'const assert = require("node:assert/strict");',
+            *helpers,
+            """
+// formatAdequacyRatio
+assert.equal(formatAdequacyRatio(3, 5), "3/5");
+assert.equal(formatAdequacyRatio(0, 0), "0/0 (N/A)");
+assert.equal(formatAdequacyRatio(0, 4), "0/4");
+assert.equal(formatAdequacyRatio(2, null), "N/A");
+assert.equal(formatAdequacyRatio(2, undefined), "N/A");
+
+// formatBranchCoverageStatus
+assert.equal(formatBranchCoverageStatus(null), "Not measured (no artifact)");
+assert.equal(
+  formatBranchCoverageStatus({
+    status: "not_measured",
+    freshness: "none",
+    covered: null,
+    total: null,
+  }),
+  "Not measured (no artifact)"
+);
+assert.equal(
+  formatBranchCoverageStatus({
+    status: "measured",
+    freshness: "same_commit",
+    covered: 18,
+    total: 20,
+    artifact_commit: "abcdef1234567890",
+  }),
+  "18/20 · same_commit"
+);
+const staleOut = formatBranchCoverageStatus({
+  status: "stale",
+  freshness: "ancestor",
+  covered: 14,
+  total: 20,
+  artifact_commit: "deadbeef12345678",
+});
+assert.equal(staleOut, "14/20 · stale (ancestor · deadbee)");
+assert.ok(staleOut.includes("deadbee"));
+assert.equal(
+  formatBranchCoverageStatus({
+    status: "stale",
+    freshness: "unknown",
+    covered: null,
+    total: null,
+    artifact_commit: "",
+  }),
+  "stale (unknown · unknown commit)"
+);
+assert.equal(
+  formatBranchCoverageStatus({
+    status: "partial",
+    freshness: "same_commit",
+    covered: null,
+    total: null,
+    line_covered: 40,
+    line_total: 50,
+  }),
+  "line 40/50 · partial (same_commit)"
+);
+
+// formatCasesPerPath
+assert.equal(formatCasesPerPath(0.5, 4, 8), "0.50 (4/8)");
+assert.equal(formatCasesPerPath(0.25), "0.25");
+assert.equal(formatCasesPerPath(null, 0, 0), "N/A (0 paths)");
+assert.equal(formatCasesPerPath(null, 1, 5), "N/A");
+assert.equal(formatCasesPerPath(Number.NaN, 1, 5), "N/A");
+""",
+        ]
+    )
+    res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr or res.stdout
