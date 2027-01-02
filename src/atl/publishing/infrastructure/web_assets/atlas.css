@@ -1754,6 +1754,17 @@ progress.loading-spinner:indeterminate {
   margin: 0;
 }
 
+.atlas-loading-prev-project {
+  display: inline-block;
+  margin: 6px 0 2px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.atlas-loading-prev-project[hidden] {
+  display: none;
+}
+
 .atlas-loading-elapsed {
   font-family: var(--font-mono);
   font-size: 12px;
