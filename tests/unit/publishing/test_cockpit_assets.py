@@ -5699,9 +5699,6 @@ assert.strictEqual(classifyHotspotBand(10, 10, 100, false, 100), "critical");
     assert res.returncode == 0, res.stderr or res.stdout
 
 
-
-
-
 def test_wave27_css_status_wrapping_and_ref_evidence_styles() -> None:
     """Verify Wave 27 CSS selectors for status wrapping, ref evidences, and definition stubs."""
     css = _read_asset(CSS_PATH)
@@ -5817,9 +5814,6 @@ assert.notStrictEqual(formatCacheSize(null, true), "0.0 MB");
     assert res.returncode == 0, res.stderr or res.stdout
 
 
-
-
-
 def test_wave28_css_repertoire_sections_and_progress_styles() -> None:
     """Verify Wave 28 CSS rules for repertoire sections, overflow menu, and stage progress."""
     css = _read_asset(CSS_PATH)
@@ -5921,9 +5915,6 @@ assert.strictEqual(formatMetricWithDenominator(1, 4, "modules", 2), "25% (1/4 mo
     )
     res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr or res.stdout
-
-
-
 
 
 def test_wave30_template_css_and_js_hooks() -> None:
@@ -6064,9 +6055,6 @@ assert.strictEqual(
     assert res.returncode == 0, res.stderr or res.stdout
 
 
-
-
-
 def test_wave30_effective_contexts_excludes_hidden_assets_max_cc_node() -> None:
     """Verify getEffectiveContexts filters complexity_max and max_cc_owner for visible modules."""
     node_bin = shutil.which("node")
@@ -6152,9 +6140,6 @@ assert.strictEqual(unfiltered[0].max_cc_owner.symbol, "buildCytoscapeElements");
     )
     res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr or res.stdout
-
-
-
 
 
 def test_wave30b_template_backfill_strip_and_timeline_legend() -> None:
@@ -6281,9 +6266,6 @@ assert.strictEqual(shouldAcceptPayloadGeneration("repo-a", 0, "repo-a", 0), fals
     )
     res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr or res.stdout
-
-
-
 
 
 def test_wave31_template_hover_engine_and_wcag_1_4_13_ids() -> None:
@@ -6518,9 +6500,6 @@ function makeFakeClock() {
     )
     res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr or res.stdout
-
-
-
 
 
 def test_wave32_template_twin_tables_live_status_and_shortcut_guard() -> None:
