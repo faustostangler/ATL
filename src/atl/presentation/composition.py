@@ -12,7 +12,7 @@ import time
 import tomllib
 import webbrowser
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -733,7 +733,7 @@ class AtlasOrchestrator:
         zone_policy = ZonePolicy.default_hexagonal(layout.root_pkg)
         timings["discover"] = max(0, int((time.monotonic() - t0) * 1000))
 
-        # Stage 2: collect minimal commit DAG without parsing any historical ASTs.
+        # Stage 2: collect minimal commit DAG without parsing any historical ASTs or diff-trees.
         _check_cancel()
         t1 = time.monotonic()
         _emit("git_history", "Reading Git branches & commits", 0, 1, 15)
@@ -742,6 +742,7 @@ class AtlasOrchestrator:
             all_branches=all_branches,
             base=base,
             max_commits=max_commits,
+            include_changed_files=False,
         )
         commits: list[CommitRecord] = list(commits_tuple)
         timings["git_history"] = max(0, int((time.monotonic() - t1) * 1000))
@@ -803,6 +804,17 @@ class AtlasOrchestrator:
                     target_idx = idx
                     break
         target_commit = commits[target_idx]
+
+        # Hydrate changed_files strictly for the target commit when the adapter supports it.
+        if not target_commit.changed_files:
+            changed_loader = getattr(git_repo, "list_commit_changed_files", None)
+            if callable(changed_loader):
+                hydrated_changes = changed_loader(
+                    target_commit.sha,
+                    is_merge=len(target_commit.parents) >= 2,
+                )
+                target_commit = replace(target_commit, changed_files=hydrated_changes)
+                commits[target_idx] = target_commit
 
         # Stage 3: parse AST exclusively for the target commit.
         _check_cancel()
@@ -1027,6 +1039,17 @@ class AtlasOrchestrator:
             chosen_sha = selected if selected in remaining_set else default_ordered[0]
             chosen_commit = commit_by_sha[chosen_sha]
             chosen_idx = index_by_sha[chosen_sha]
+
+            # Hydrate changed_files lazily only when this commit is actually processed.
+            if not chosen_commit.changed_files:
+                changed_loader = getattr(git_repo, "list_commit_changed_files", None)
+                if callable(changed_loader):
+                    hydrated_changes = changed_loader(
+                        chosen_commit.sha,
+                        is_merge=len(chosen_commit.parents) >= 2,
+                    )
+                    chosen_commit = replace(chosen_commit, changed_files=hydrated_changes)
+                    commit_by_sha[chosen_sha] = chosen_commit
 
             # Parse a single commit while isolating failures so ready commits remain untouched.
             commit_entry: dict[str, Any]

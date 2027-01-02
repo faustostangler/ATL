@@ -19,6 +19,7 @@ from atl.contracts.ast_types import (
 )
 from atl.contracts.atlas_types import ZonePolicy
 from atl.contracts.git_types import BranchRecord, CommitRecord
+from atl.git_history.infrastructure.subprocess_git import SubprocessGitAdapter
 from atl.presentation.composition import (
     COMPLETE_METRICS,
     PROVISIONAL_METRICS,
@@ -372,3 +373,64 @@ def test_get_project_status_keeps_eta_seconds_none_before_two_measured_commits(
     status_three = service.get_project_status(slug)
     assert isinstance(status_three["eta_seconds"], float)
     assert status_three["eta_seconds"] >= 0.0
+
+
+def test_head_fast_path_skips_upfront_diff_tree_and_hydrates_lazily(tmp_path: Path) -> None:
+    """Verify fast-path passes include_changed_files=False and hydrates changed_files lazily."""
+    repo_root = tmp_path / "repo"
+    (repo_root / "src" / "demo").mkdir(parents=True)
+    (repo_root / "src" / "demo" / "__init__.py").write_text("", encoding="utf-8")
+    (repo_root / "src" / "demo" / "app.py").write_text("def run() -> int:\n    return 1\n")
+
+    import subprocess
+
+    def _git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(repo_root), *args], check=True, capture_output=True)
+
+    _git("init", "-b", "main")
+    _git("config", "user.email", "test@example.com")
+    _git("config", "user.name", "Test")
+    _git("add", ".")
+    _git("commit", "-m", "initial")
+    (repo_root / "src" / "demo" / "app.py").write_text("def run() -> int:\n    return 2\n")
+    _git("add", ".")
+    _git("commit", "-m", "second")
+
+    adapter = SubprocessGitAdapter(repo_root)
+    calls: list[str] = []
+    original_list = adapter.list_commit_changed_files
+
+    def _spy(sha: str, *, is_merge: bool = False) -> tuple[Any, ...]:
+        calls.append(sha)
+        return original_list(sha, is_merge=is_merge)
+
+    adapter.list_commit_changed_files = _spy  # type: ignore[method-assign]
+    orch = AtlasOrchestrator(repo_root)
+    (
+        payload,
+        layout,
+        zone_policy,
+        commits,
+        branches,
+        snaps,
+        deltas,
+        builder,
+        git_repo,
+        timings,
+    ) = orch.synthesize_head_fast_path(target="main", all_branches=True, git_repo_override=adapter)
+    assert payload["payload_generation"] == 1
+    assert len(calls) == 1, f"Expected only HEAD diff-tree hydrated, got {len(calls)}"
+
+    orch.run_incremental_backfill(
+        commits=commits,
+        branches=branches,
+        layout=layout,
+        zone_policy=zone_policy,
+        snapshot_by_sha=snaps,
+        deltas_by_sha=deltas,
+        git_repo=git_repo,
+        snapshot_builder=builder,
+        base_payload=payload,
+        phase_timings_ms=timings,
+    )
+    assert len(calls) == 2, f"Expected lazy hydration during backfill, got {len(calls)}"

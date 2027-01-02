@@ -59,8 +59,10 @@ class InMemoryGitRepositoryAdapter:
         base: str | None = None,
         commit_cache: dict[str, CommitRecord] | None = None,
         max_commits: int | None = None,
+        include_changed_files: bool = True,
     ) -> tuple[CommitRecord, ...]:
         """Return commits reachable from `target` (excluding `base` if provided)."""
+        _ = include_changed_files
         self.calls.append((target, base))
         ref_key = self._current_branch if target == "HEAD" and self._current_branch else target
         if ref_key not in self._commits_by_ref:

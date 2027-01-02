@@ -310,12 +310,22 @@ class SubprocessGitAdapter:
             raise InvalidRevisionError(f"Cannot resolve revision: {ref}")
         return proc.stdout.strip()
 
+    def list_commit_changed_files(
+        self,
+        sha: str,
+        *,
+        is_merge: bool = False,
+    ) -> tuple[FileChange, ...]:
+        """Return file changes for a single commit SHA via `git diff-tree`."""
+        return self._list_commit_changed_files(sha, is_merge=is_merge)
+
     def list_commits_for_ref(
         self,
         target: str,
         base: str | None = None,
         commit_cache: dict[str, CommitRecord] | None = None,
         max_commits: int | None = None,
+        include_changed_files: bool = True,
     ) -> tuple[CommitRecord, ...]:
         """Return commits reachable from `target` (excluding `base` if provided)."""
         target_sha = self.resolve_ref(target)
@@ -342,7 +352,11 @@ class SubprocessGitAdapter:
             parents = tuple(parents_str.split()) if parents_str.strip() else ()
             parent = parents[0] if parents else None
             refs = extract_adr_spec_refs(f"{subject}\n{body}")
-            changed_files = self._list_commit_changed_files(sha, is_merge=len(parents) >= 2)
+            changed_files = (
+                self._list_commit_changed_files(sha, is_merge=len(parents) >= 2)
+                if include_changed_files
+                else ()
+            )
             record = CommitRecord(
                 sha=sha,
                 short_sha=short_sha,
