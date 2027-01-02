@@ -6732,9 +6732,7 @@ def test_wave34_wcag_aa_contrast_audit() -> None:
     css = _read_asset(CSS_PATH)
     root_match = re.search(r":root\s*\{([^}]+)\}", css)
     assert root_match is not None, "Missing :root block in atlas.css"
-    tokens = dict(
-        re.findall(r"(--[a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;", root_match.group(1))
-    )
+    tokens = dict(re.findall(r"(--[a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;", root_match.group(1)))
 
     for required in (
         "--bg-canvas",
