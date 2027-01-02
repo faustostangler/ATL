@@ -3145,8 +3145,8 @@
     };
   }
 
-  function lensStyle(entity, kind, commit, diff) {
-    const lens = state.lens;
+  function lensStyle(entity, kind, commit, diff, overrideLens) {
+    const lens = overrideLens || state.lens;
     if (lens === "effects") {
       return classifyEntityEffectsVisual(entity, kind);
     }
@@ -4088,6 +4088,12 @@
 
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
+        // Wave 31 (WCAG 2.2 SC 1.4.13): dismiss ephemeral hover/preview surfaces first
+        // without clearing committed entity selection.
+        if (typeof dismissTopHoverSurface === "function" && dismissTopHoverSurface()) {
+          e.preventDefault();
+          return;
+        }
         // Leave Escape to topmost open modal dialog or popover when one is active.
         const hasOpenDialog = Boolean(document.querySelector("dialog[open]"));
         let hasOpenPopover = false;
@@ -7810,8 +7816,70 @@
           selector: ".dimmed",
           style: { opacity: 0.14 },
         },
+        {
+          selector: ".hover-dim",
+          style: { opacity: 0.28 },
+        },
+        {
+          selector: ".hover-target",
+          style: {
+            "border-width": 3,
+            "border-color": "#0f172a",
+            "z-index": 40,
+            opacity: 1,
+          },
+        },
+        {
+          selector: ".hover-neighbor",
+          style: {
+            "border-width": 2.2,
+            "border-color": "#334155",
+            "z-index": 30,
+            opacity: 1,
+          },
+        },
+        {
+          selector: ".hover-group-outline",
+          style: {
+            "border-width": 2.5,
+            "border-color": "#0f172a",
+            opacity: 1,
+          },
+        },
+        {
+          selector: ".hover-edge-in",
+          style: {
+            width: 3.2,
+            "line-color": "#0284c7",
+            "target-arrow-color": "#0284c7",
+            "z-index": 35,
+            opacity: 1,
+          },
+        },
+        {
+          selector: ".hover-edge-out",
+          style: {
+            width: 3.2,
+            "line-color": "#d97706",
+            "target-arrow-color": "#d97706",
+            "z-index": 35,
+            opacity: 1,
+          },
+        },
+        {
+          selector: ".hover-edge-active",
+          style: {
+            width: 3.6,
+            "line-color": "#0f172a",
+            "target-arrow-color": "#0f172a",
+            "z-index": 38,
+            opacity: 1,
+          },
+        },
       ],
     });
+
+    buildGraphAdjacencyIndex(cyInstance);
 
     let toggleBlastTimer = null;
     cyInstance.on("tap", "node[!isGroup]", (ev) => {
@@ -7912,32 +7980,54 @@
     });
 
     cyInstance.on("mouseover", "node[!isGroup]", (ev) => {
-      const entity = ev.target.data("entity");
-      if (!entity || !container) return;
-      const d = entity.data || {};
-      const parts = [entity.name || entity.id];
-      if (entity.kind === "context") {
-        const ctxMaxCc = getHotspotMaxCc(d, "context");
-        parts.push(`${d.populated_files || 0}/${d.files || 0} files`, `${d.loc || 0} LOC`, `Max CC ${ctxMaxCc}`);
-        const ctxOwner = formatMaxCcOwner(d.max_cc_owner);
-        if (ctxOwner) parts.push(`Owner: ${ctxOwner}`);
-        if (d.recent_churn_20 !== undefined) parts.push(`Recent churn (20) ${d.recent_churn_20}`);
-        else if (d.churn !== undefined) parts.push(`Churn ${d.churn}`);
-      } else if (entity.kind === "module") {
-        const ccInfo = formatModuleCC(d);
-        parts.push(`${d.loc || 0} LOC`, ccInfo.available ? `${ccInfo.sumText} / ${ccInfo.maxText}` : "CC N/A");
-        const modOwner = formatMaxCcOwner(d.max_cc_owner);
-        if (modOwner) parts.push(`Owner: ${modOwner}`);
-        if (d.recent_churn_20 !== undefined) parts.push(`Recent churn (20) ${d.recent_churn_20}`);
-        else if (d.churn !== undefined) parts.push(`Churn ${d.churn}`);
-        if (d.docstring_coverage !== undefined) parts.push(`Doc ${Math.round(d.docstring_coverage * 100)}%`);
-      } else if (d.complexity !== undefined) {
-        parts.push(`CC ${d.complexity}`);
+      const node = ev.target;
+      const entity = node.data("entity");
+      if (!entity) return;
+      applyCanvasNodeHoverHighlight(cyInstance, node);
+      if (hoverCardController) {
+        hoverCardController.enter({
+          kind: "node",
+          target: node,
+          entity,
+          rect: getCyElementViewportRect(node, container),
+        });
       }
-      container.title = parts.join(" · ");
     });
     cyInstance.on("mouseout", "node[!isGroup]", () => {
-      if (container) container.title = "";
+      clearCanvasHoverHighlight(cyInstance);
+      if (hoverCardController) hoverCardController.leave();
+    });
+    cyInstance.on("mouseover", "edge", (ev) => {
+      const edge = ev.target;
+      applyCanvasEdgeHoverHighlight(cyInstance, edge);
+      if (hoverCardController) {
+        hoverCardController.enter({
+          kind: "edge",
+          target: edge,
+          edgeData: edge.data() || {},
+          rect: getCyElementViewportRect(edge, container),
+        });
+      }
+    });
+    cyInstance.on("mouseout", "edge", () => {
+      clearCanvasHoverHighlight(cyInstance);
+      if (hoverCardController) hoverCardController.leave();
+    });
+    cyInstance.on("mouseover", "node[?isGroup]", (ev) => {
+      const groupNode = ev.target;
+      clearCanvasHoverHighlight(cyInstance);
+      groupNode.addClass("hover-group-outline");
+      if (hoverCardController) {
+        hoverCardController.enter({
+          kind: "group",
+          target: groupNode,
+          rect: getCyElementViewportRect(groupNode, container),
+        });
+      }
+    });
+    cyInstance.on("mouseout", "node[?isGroup]", () => {
+      clearCanvasHoverHighlight(cyInstance);
+      if (hoverCardController) hoverCardController.leave();
     });
     cyInstance.on("dbltap", "node[!isGroup]", (ev) => {
       if (toggleBlastTimer !== null) {
@@ -13528,7 +13618,11 @@
     bindPopoverMenu("btn-tools-menu", "tools-popover");
     bindPopoverMenu("btn-atlas-menu", "atlas-popover");
     bindPopoverMenu("reading-status-btn", "cache-status-popover", renderCacheStatusPopover);
-    bindPopoverMenu("btn-lens-guide", "lens-guide-popover", renderLensGuideTable);
+    bindPopoverMenu("lens-label-trigger", "lens-guide-popover", () => {
+      renderLensGuideActiveSummary();
+      renderLensGuideOptions();
+      renderLensGuideTable();
+    });
 
     const viewerBtn = document.getElementById("btn-viewer-identity");
     if (viewerBtn) {
@@ -13638,6 +13732,881 @@
     }
 
     syncWave26Chrome();
+    initWave31HoverEngine();
+  }
+
+  // ── Wave 31: Hover Reading Engine & WCAG 2.2 SC 1.4.13 ────────────────────
+  const HOVER_TIMINGS = Object.freeze({
+    relationMs: 0,
+    cardMs: 150,
+    menuMs: 300,
+    lensPreviewMs: 400,
+    exitGraceMs: 200,
+  });
+
+  const LENS_KEYS_ORDER = [
+    "architecture",
+    "diff",
+    "hotspots",
+    "quality",
+    "adr",
+    "effects",
+    "config",
+    "persistence",
+    "errors",
+    "concurrency",
+    "ownership",
+    "runtime",
+  ];
+
+  function createHoverIntentController(options) {
+    const opts = options || {};
+    const delayMs = Number.isFinite(opts.delayMs) ? Math.max(0, opts.delayMs) : HOVER_TIMINGS.cardMs;
+    const exitGraceMs = Number.isFinite(opts.exitGraceMs) ? Math.max(0, opts.exitGraceMs) : HOVER_TIMINGS.exitGraceMs;
+    const setTimer = typeof opts.setTimer === "function"
+      ? opts.setTimer
+      : (fn, ms) => window.setTimeout(fn, ms);
+    const clearTimer = typeof opts.clearTimer === "function"
+      ? opts.clearTimer
+      : (id) => window.clearTimeout(id);
+    const onOpen = typeof opts.onOpen === "function" ? opts.onOpen : () => {};
+    const onClose = typeof opts.onClose === "function" ? opts.onClose : () => {};
+
+    let stateName = "IDLE";
+    let openTimer = null;
+    let exitTimer = null;
+    let currentPayload = null;
+
+    function clearOpenTimer() {
+      if (openTimer !== null) {
+        clearTimer(openTimer);
+        openTimer = null;
+      }
+    }
+
+    function clearExitTimer() {
+      if (exitTimer !== null) {
+        clearTimer(exitTimer);
+        exitTimer = null;
+      }
+    }
+
+    function enter(payload, overrideDelayMs) {
+      currentPayload = payload;
+      clearExitTimer();
+      if (stateName === "OPEN" || stateName === "EXIT_GRACE" || stateName === "PINNED") {
+        if (stateName === "EXIT_GRACE") stateName = "OPEN";
+        onOpen(payload);
+        return stateName;
+      }
+      clearOpenTimer();
+      const effectiveDelay = Number.isFinite(overrideDelayMs) ? Math.max(0, overrideDelayMs) : delayMs;
+      if (effectiveDelay === 0) {
+        stateName = "OPEN";
+        onOpen(payload);
+        return stateName;
+      }
+      stateName = "DWELLING";
+      openTimer = setTimer(() => {
+        openTimer = null;
+        if (stateName !== "DWELLING") return;
+        stateName = "OPEN";
+        onOpen(currentPayload);
+      }, effectiveDelay);
+      return stateName;
+    }
+
+    function leave() {
+      if (stateName === "PINNED") return stateName;
+      if (stateName === "DWELLING") {
+        clearOpenTimer();
+        stateName = "IDLE";
+        currentPayload = null;
+        return stateName;
+      }
+      if (stateName === "OPEN") {
+        clearExitTimer();
+        stateName = "EXIT_GRACE";
+        exitTimer = setTimer(() => {
+          exitTimer = null;
+          if (stateName !== "EXIT_GRACE") return;
+          stateName = "IDLE";
+          currentPayload = null;
+          onClose();
+        }, exitGraceMs);
+      }
+      return stateName;
+    }
+
+    function panelEnter() {
+      if (stateName === "EXIT_GRACE") {
+        clearExitTimer();
+        stateName = "OPEN";
+      }
+      return stateName;
+    }
+
+    function panelLeave() {
+      return leave();
+    }
+
+    function pin(payload) {
+      clearOpenTimer();
+      clearExitTimer();
+      if (payload !== undefined) currentPayload = payload;
+      stateName = "PINNED";
+      onOpen(currentPayload);
+      return stateName;
+    }
+
+    function unpin() {
+      clearOpenTimer();
+      clearExitTimer();
+      const wasActive = stateName !== "IDLE";
+      stateName = "IDLE";
+      currentPayload = null;
+      if (wasActive) onClose();
+      return wasActive;
+    }
+
+    function dismiss() {
+      clearOpenTimer();
+      clearExitTimer();
+      const wasActive = stateName !== "IDLE";
+      stateName = "IDLE";
+      currentPayload = null;
+      if (wasActive) onClose();
+      return wasActive;
+    }
+
+    function reset() {
+      clearOpenTimer();
+      clearExitTimer();
+      stateName = "IDLE";
+      currentPayload = null;
+    }
+
+    function getState() {
+      return stateName;
+    }
+
+    return {
+      enter,
+      leave,
+      panelEnter,
+      panelLeave,
+      pin,
+      unpin,
+      dismiss,
+      reset,
+      getState,
+    };
+  }
+
+  let graphAdjacencyIndex = { directIn: new Map(), directOut: new Map(), nodeById: new Map(), edgeById: new Map() };
+  let hoverCardController = null;
+  let lensGuideController = null;
+  let lensPreviewController = null;
+  let configPreviewController = null;
+  let topbarMenuControllers = [];
+  let activeTopbarMenuId = null;
+  let activePreviewLens = null;
+  let savedLensNodeStyles = null;
+  let keyboardGraphNodeIdx = -1;
+
+  function buildGraphAdjacencyIndex(cy) {
+    const directIn = new Map();
+    const directOut = new Map();
+    const nodeById = new Map();
+    const edgeById = new Map();
+    if (!cy || (typeof cy.destroyed === "function" && cy.destroyed())) {
+      graphAdjacencyIndex = { directIn, directOut, nodeById, edgeById };
+      return graphAdjacencyIndex;
+    }
+    cy.nodes("[!isGroup]").forEach((n) => {
+      const id = n.id();
+      nodeById.set(id, n);
+      directIn.set(id, []);
+      directOut.set(id, []);
+    });
+    cy.edges().forEach((edge) => {
+      const eid = edge.id();
+      const src = edge.source().id();
+      const tgt = edge.target().id();
+      edgeById.set(eid, edge);
+      if (!directOut.has(src)) directOut.set(src, []);
+      if (!directIn.has(tgt)) directIn.set(tgt, []);
+      directOut.get(src).push({ neighborId: tgt, edge });
+      directIn.get(tgt).push({ neighborId: src, edge });
+    });
+    graphAdjacencyIndex = { directIn, directOut, nodeById, edgeById };
+    return graphAdjacencyIndex;
+  }
+
+  function clearCanvasHoverHighlight(cy) {
+    if (!cy || (typeof cy.destroyed === "function" && cy.destroyed())) return;
+    cy.batch(() => {
+      cy.elements().removeClass(
+        "hover-target hover-neighbor hover-edge-in hover-edge-out hover-edge-active hover-group-outline hover-dim"
+      );
+    });
+  }
+
+  function applyCanvasNodeHoverHighlight(cy, node) {
+    if (!cy || !node || (typeof cy.destroyed === "function" && cy.destroyed())) return;
+    const nodeId = node.id();
+    if (!graphAdjacencyIndex.nodeById.has(nodeId)) {
+      buildGraphAdjacencyIndex(cy);
+    }
+    const inList = graphAdjacencyIndex.directIn.get(nodeId) || [];
+    const outList = graphAdjacencyIndex.directOut.get(nodeId) || [];
+    cy.batch(() => {
+      cy.elements().removeClass(
+        "hover-target hover-neighbor hover-edge-in hover-edge-out hover-edge-active hover-group-outline hover-dim"
+      );
+      cy.nodes("[!isGroup]").addClass("hover-dim");
+      cy.edges().addClass("hover-dim");
+      node.removeClass("hover-dim").addClass("hover-target");
+      for (const item of inList) {
+        item.edge.removeClass("hover-dim").addClass("hover-edge-in");
+        const neighbor = graphAdjacencyIndex.nodeById.get(item.neighborId);
+        if (neighbor && neighbor.id() !== nodeId) {
+          neighbor.removeClass("hover-dim").addClass("hover-neighbor");
+        }
+      }
+      for (const item of outList) {
+        item.edge.removeClass("hover-dim").addClass("hover-edge-out");
+        const neighbor = graphAdjacencyIndex.nodeById.get(item.neighborId);
+        if (neighbor && neighbor.id() !== nodeId) {
+          neighbor.removeClass("hover-dim").addClass("hover-neighbor");
+        }
+      }
+    });
+  }
+
+  function applyCanvasEdgeHoverHighlight(cy, edge) {
+    if (!cy || !edge || (typeof cy.destroyed === "function" && cy.destroyed())) return;
+    const src = edge.source();
+    const tgt = edge.target();
+    cy.batch(() => {
+      cy.elements().removeClass(
+        "hover-target hover-neighbor hover-edge-in hover-edge-out hover-edge-active hover-group-outline hover-dim"
+      );
+      cy.nodes("[!isGroup]").addClass("hover-dim");
+      cy.edges().addClass("hover-dim");
+      edge.removeClass("hover-dim").addClass("hover-edge-active");
+      if (src) src.removeClass("hover-dim").addClass("hover-neighbor");
+      if (tgt) tgt.removeClass("hover-dim").addClass("hover-neighbor");
+    });
+  }
+
+  function getCyElementViewportRect(elem, container) {
+    if (!elem || !container || !container.getBoundingClientRect) return null;
+    const cRect = container.getBoundingClientRect();
+    if (typeof elem.renderedBoundingBox !== "function") return cRect;
+    const bb = elem.renderedBoundingBox({ includeLabels: false });
+    return {
+      left: cRect.left + bb.x1,
+      right: cRect.left + bb.x2,
+      top: cRect.top + bb.y1,
+      bottom: cRect.top + bb.y2,
+      width: Math.max(1, bb.w),
+      height: Math.max(1, bb.h),
+    };
+  }
+
+  function positionHoverCard(anchorRect, cardEl) {
+    if (!cardEl) return;
+    const pad = 10;
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 720;
+    const rect = anchorRect || { left: 40, right: 80, top: 80, bottom: 100 };
+    const cardW = Math.min(360, cardEl.offsetWidth || 280);
+    const cardH = Math.min(340, cardEl.offsetHeight || 160);
+    let left = Math.round(rect.right + 12);
+    if (left + cardW > vw - pad) {
+      left = Math.round(rect.left - cardW - 12);
+    }
+    left = clamp(left, pad, Math.max(pad, vw - cardW - pad));
+    let top = Math.round(rect.top);
+    if (top + cardH > vh - pad) {
+      top = Math.round(vh - cardH - pad);
+    }
+    top = clamp(top, pad, Math.max(pad, vh - cardH - pad));
+    cardEl.style.left = `${left}px`;
+    cardEl.style.top = `${top}px`;
+  }
+
+  function countTransitiveReach(startId, directionMap) {
+    const visited = new Set();
+    const stack = [startId];
+    visited.add(startId);
+    while (stack.length > 0) {
+      const curr = stack.pop();
+      const neighbors = directionMap.get(curr) || [];
+      for (const item of neighbors) {
+        if (!visited.has(item.neighborId)) {
+          visited.add(item.neighborId);
+          stack.push(item.neighborId);
+        }
+      }
+    }
+    return Math.max(0, visited.size - 1);
+  }
+
+  function renderHoverCardContent(payload) {
+    const card = document.getElementById("atlas-hover-card");
+    if (!card || !payload) return;
+    clear(card);
+
+    if (payload.kind === "node" && payload.entity) {
+      const entity = payload.entity;
+      const d = entity.data || {};
+      const nodeId = payload.target && typeof payload.target.id === "function" ? payload.target.id() : entity.id;
+      const directInCount = (graphAdjacencyIndex.directIn.get(nodeId) || []).length;
+      const directOutCount = (graphAdjacencyIndex.directOut.get(nodeId) || []).length;
+      const transInCount = countTransitiveReach(nodeId, graphAdjacencyIndex.directIn);
+      const transOutCount = countTransitiveReach(nodeId, graphAdjacencyIndex.directOut);
+
+      card.appendChild(el("div", { className: "hover-card-header" },
+        el("span", { className: "hover-card-title", text: entity.name || entity.id || "Entity" }),
+        el("span", { className: "hover-card-badge", text: String(entity.kind || "node") })
+      ));
+      const parentText = entity.context || d.context || d.zone || "";
+      if (parentText) {
+        card.appendChild(el("div", { className: "hover-card-subtitle", text: `Area: ${parentText}` }));
+      }
+      const desc = d.docstring || d.description || d.summary || "";
+      if (desc) {
+        card.appendChild(el("div", { className: "hover-card-desc", text: String(desc).slice(0, 180) }));
+      }
+      const grid = el("dl", { className: "hover-card-grid" });
+      grid.appendChild(el("dt", { text: "Dependents ↑" }));
+      grid.appendChild(el("dd", { text: `${directInCount} direct · ${transInCount} transitive` }));
+      grid.appendChild(el("dt", { text: "Dependencies ↓" }));
+      grid.appendChild(el("dd", { text: `${directOutCount} direct · ${transOutCount} transitive` }));
+      if (d.files !== undefined) {
+        grid.appendChild(el("dt", { text: "Inventory" }));
+        grid.appendChild(el("dd", { text: `${d.populated_files || 0}/${d.files || 0} files` }));
+      } else if (d.symbols !== undefined) {
+        grid.appendChild(el("dt", { text: "Inventory" }));
+        grid.appendChild(el("dd", { text: `${d.symbols} symbols` }));
+      }
+      if (d.loc !== undefined) {
+        grid.appendChild(el("dt", { text: "LOC" }));
+        grid.appendChild(el("dd", { text: String(d.loc) }));
+      }
+      const lensLabel = LENS_LABELS_W26[state.lens] || state.lens;
+      if (state.lens === "hotspots") {
+        const maxCc = entity.kind === "context" ? getHotspotMaxCc(d, "context") : (d.complexity_max ?? d.complexity ?? 0);
+        grid.appendChild(el("dt", { text: `${lensLabel}` }));
+        grid.appendChild(el("dd", { text: `Max CC ${maxCc} · Churn ${d.recent_churn_20 ?? d.churn ?? 0}` }));
+      } else if (d.docstring_coverage !== undefined) {
+        grid.appendChild(el("dt", { text: `${lensLabel}` }));
+        grid.appendChild(el("dd", { text: `Doc ${Math.round(d.docstring_coverage * 100)}%` }));
+      }
+      card.appendChild(grid);
+      card.appendChild(el("div", {
+        className: "hover-card-limit",
+        text: "Click to select · Double-click to drill down · Esc dismisses preview",
+      }));
+    } else if (payload.kind === "edge" && payload.edgeData) {
+      const ed = payload.edgeData;
+      const src = ed.source || "source";
+      const tgt = ed.target || "target";
+      const edgeKind = ed.edgeKind || "dependency";
+      card.appendChild(el("div", { className: "hover-card-header" },
+        el("span", { className: "hover-card-title", text: `${src} → ${tgt}` }),
+        el("span", { className: "hover-card-badge", text: edgeKind })
+      ));
+      const grid = el("dl", { className: "hover-card-grid" });
+      grid.appendChild(el("dt", { text: "Direction" }));
+      grid.appendChild(el("dd", { text: `${src} depends on ${tgt}` }));
+      grid.appendChild(el("dt", { text: "Weight" }));
+      grid.appendChild(el("dd", { text: String(ed.weight || 1) }));
+      grid.appendChild(el("dt", { text: "Scope" }));
+      grid.appendChild(el("dd", { text: ed.isInternal ? "Internal" : "Cross-context" }));
+      if (ed.isCycle) {
+        grid.appendChild(el("dt", { text: "Cycle" }));
+        grid.appendChild(el("dd", { text: "Part of dependency cycle" }));
+      }
+      const evs = Array.isArray(ed.evidences) ? ed.evidences : [];
+      if (evs.length > 0) {
+        const firstEv = evs[0];
+        const loc = typeof firstEv === "string"
+          ? firstEv
+          : `${firstEv.file || firstEv.path || ""}:${firstEv.line || ""}`;
+        grid.appendChild(el("dt", { text: "Evidence" }));
+        grid.appendChild(el("dd", { text: evs.length > 1 ? `${loc} (+${evs.length - 1} more)` : loc }));
+      }
+      card.appendChild(grid);
+      card.appendChild(el("div", {
+        className: "hover-card-limit",
+        text: "Click edge to pin full evidence in Inspector",
+      }));
+    } else if (payload.kind === "group" && payload.target) {
+      const grp = payload.target;
+      const children = grp.children ? grp.children("[!isGroup]") : [];
+      const total = children.length || 0;
+      let stubs = 0;
+      let generated = 0;
+      if (children.forEach) {
+        children.forEach((ch) => {
+          const e = ch.data && ch.data("entity");
+          const d = (e && e.data) || {};
+          if (d.is_stub) stubs += 1;
+          if (d.is_generated) generated += 1;
+        });
+      }
+      const label = (grp.data && (grp.data("label") || grp.id())) || "Area";
+      card.appendChild(el("div", { className: "hover-card-header" },
+        el("span", { className: "hover-card-title", text: String(label) }),
+        el("span", { className: "hover-card-badge", text: "area" })
+      ));
+      const grid = el("dl", { className: "hover-card-grid" });
+      grid.appendChild(el("dt", { text: "Visible / Total" }));
+      grid.appendChild(el("dd", { text: `${total} / ${total}` }));
+      grid.appendChild(el("dt", { text: "Stubs" }));
+      grid.appendChild(el("dd", { text: String(stubs) }));
+      grid.appendChild(el("dt", { text: "Generated" }));
+      grid.appendChild(el("dd", { text: String(generated) }));
+      card.appendChild(grid);
+    } else if (payload.kind === "info") {
+      card.appendChild(el("div", { className: "hover-card-header" },
+        el("span", { className: "hover-card-title", text: String(payload.title || "Info") }),
+        payload.badge ? el("span", { className: "hover-card-badge", text: String(payload.badge) }) : el("span", { text: "" })
+      ));
+      if (payload.body) {
+        card.appendChild(el("div", { className: "hover-card-desc", text: String(payload.body) }));
+      }
+      if (Array.isArray(payload.rows) && payload.rows.length > 0) {
+        const grid = el("dl", { className: "hover-card-grid" });
+        for (const [k, v] of payload.rows) {
+          grid.appendChild(el("dt", { text: String(k) }));
+          grid.appendChild(el("dd", { text: String(v) }));
+        }
+        card.appendChild(grid);
+      }
+    }
+
+    card.hidden = false;
+    positionHoverCard(payload.rect, card);
+  }
+
+  function hideAtlasHoverCard() {
+    const card = document.getElementById("atlas-hover-card");
+    if (card) card.hidden = true;
+  }
+
+  function renderLensGuideActiveSummary() {
+    const box = document.getElementById("lens-guide-active-summary");
+    if (!box) return;
+    clear(box);
+    const activeLens = activePreviewLens || state.lens;
+    const idx = Math.max(0, LENS_KEYS_ORDER.indexOf(activeLens));
+    const row = LENS_GUIDE_ROWS[idx] || LENS_GUIDE_ROWS[0];
+    if (!row) return;
+    const fields = [
+      ["Active Lens", row[0]],
+      ["Question", row[1]],
+      ["Source", row[2]],
+      ["Formula / Scale", row[3]],
+      ["Denominator", row[4]],
+      ["Limit", row[5]],
+    ];
+    for (const [k, v] of fields) {
+      box.appendChild(el("div", {},
+        el("strong", { text: `${k}: ` }),
+        el("span", { text: v })
+      ));
+    }
+  }
+
+  function renderLensGuideOptions() {
+    const wrap = document.getElementById("lens-guide-options");
+    if (!wrap) return;
+    clear(wrap);
+    for (const key of LENS_KEYS_ORDER) {
+      const label = LENS_LABELS_W26[key] || key;
+      const btn = el("button", {
+        type: "button",
+        role: "option",
+        className: "lens-guide-option-row",
+        "aria-selected": String(key === state.lens),
+        text: label,
+      });
+      if (key === state.lens) btn.classList.add("is-active-lens");
+      if (key === activePreviewLens) btn.classList.add("is-preview-lens");
+      btn.addEventListener("pointerenter", () => {
+        if (lensPreviewController) lensPreviewController.enter(key);
+      });
+      btn.addEventListener("pointerleave", () => {
+        if (lensPreviewController) lensPreviewController.leave();
+      });
+      btn.addEventListener("focus", () => {
+        if (lensPreviewController) lensPreviewController.enter(key);
+      });
+      btn.addEventListener("blur", () => {
+        if (lensPreviewController) lensPreviewController.leave();
+      });
+      btn.addEventListener("click", () => {
+        revertLensPreview();
+        const lensSel = document.getElementById("lens-select");
+        if (lensSel) {
+          lensSel.value = key;
+          lensSel.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        if (lensGuideController) lensGuideController.dismiss();
+      });
+      wrap.appendChild(btn);
+    }
+  }
+
+  function activateLensPreview(lensKey) {
+    if (!lensKey || lensKey === state.lens) {
+      revertLensPreview();
+      return;
+    }
+    activePreviewLens = lensKey;
+    const badge = document.getElementById("lens-preview-badge");
+    if (badge) {
+      const label = LENS_LABELS_W26[lensKey] || lensKey;
+      badge.textContent = `Preview: ${label}`;
+      badge.hidden = false;
+    }
+    if (cyInstance && !(typeof cyInstance.destroyed === "function" && cyInstance.destroyed())) {
+      const commit = getActiveCommit();
+      const diff = getActiveDiff();
+      if (!savedLensNodeStyles) {
+        savedLensNodeStyles = new Map();
+        cyInstance.nodes("[!isGroup]").forEach((n) => {
+          savedLensNodeStyles.set(n.id(), {
+            bg: n.style("background-color"),
+            border: n.style("border-color"),
+            color: n.style("color"),
+          });
+        });
+      }
+      cyInstance.batch(() => {
+        cyInstance.nodes("[!isGroup]").forEach((n) => {
+          const entity = n.data("entity");
+          if (!entity) return;
+          const st = lensStyle(entity, entity.kind, commit, diff, lensKey);
+          if (st && st.bg) n.style("background-color", st.bg);
+          if (st && st.border) n.style("border-color", st.border);
+          if (st && st.text) n.style("color", st.text);
+        });
+      });
+    }
+    renderLensGuideActiveSummary();
+    renderLensGuideOptions();
+  }
+
+  function revertLensPreview() {
+    activePreviewLens = null;
+    const badge = document.getElementById("lens-preview-badge");
+    if (badge) {
+      badge.textContent = "";
+      badge.hidden = true;
+    }
+    if (savedLensNodeStyles && cyInstance && !(typeof cyInstance.destroyed === "function" && cyInstance.destroyed())) {
+      cyInstance.batch(() => {
+        savedLensNodeStyles.forEach((st, id) => {
+          const n = cyInstance.getElementById(id);
+          if (n && n.length) {
+            if (st.bg) n.style("background-color", st.bg);
+            if (st.border) n.style("border-color", st.border);
+            if (st.color) n.style("color", st.color);
+          }
+        });
+      });
+    }
+    savedLensNodeStyles = null;
+    renderLensGuideActiveSummary();
+    renderLensGuideOptions();
+  }
+
+  function renderConfigPreviewPopover() {
+    const pop = document.getElementById("config-preview-popover");
+    const grid = document.getElementById("config-preview-grid");
+    const btn = document.getElementById("btn-toggle-config-strip");
+    if (!pop || !grid || !btn) return;
+    clear(grid);
+    const activeCommit = getActiveCommit();
+    const sha = activeCommit ? (activeCommit.short_sha || String(activeCommit.sha || "").slice(0, 7)) : "—";
+    const scopeParts = [];
+    if (state.scope && state.scope.context) scopeParts.push(state.scope.context);
+    if (state.scope && state.scope.module) scopeParts.push(state.scope.module);
+    if (state.scope && state.scope.cls) scopeParts.push(state.scope.cls);
+    const rows = [
+      ["Project", String((payload && payload.repo_name) || "—")],
+      ["Branch", String(state.branch || "—")],
+      ["Commit", sha],
+      ["Timeline", `${commits.length} snapshots`],
+      ["Diff", state.mode === "diff" ? "Active (A/B)" : "Snapshot"],
+      ["Projection", TAB_LABELS_W26[state.activeTab] || state.activeTab || "Blueprint"],
+      ["Lens", LENS_LABELS_W26[state.lens] || state.lens || "Architecture"],
+      ["Z-level", `Z${state.zoomLevel}`],
+      ["Scope", scopeParts.length ? scopeParts.join(" / ") : "Repository root"],
+      ["Filters", state.showStubs ? "Stubs shown" : "Stubs hidden"],
+    ];
+    for (const [k, v] of rows) {
+      grid.appendChild(el("dt", { text: k }));
+      grid.appendChild(el("dd", { text: v }));
+    }
+    pop.hidden = false;
+    positionExportsPopover(btn, pop);
+  }
+
+  function hideConfigPreviewPopover() {
+    const pop = document.getElementById("config-preview-popover");
+    if (pop) pop.hidden = true;
+  }
+
+  function cancelAllHoverPreviews() {
+    if (hoverCardController) hoverCardController.reset();
+    hideAtlasHoverCard();
+    if (lensPreviewController) lensPreviewController.reset();
+    revertLensPreview();
+    if (lensGuideController) lensGuideController.reset();
+    if (configPreviewController) configPreviewController.reset();
+    hideConfigPreviewPopover();
+    for (const entry of topbarMenuControllers) {
+      entry.controller.reset();
+    }
+    activeTopbarMenuId = null;
+    if (cyInstance && !(typeof cyInstance.destroyed === "function" && cyInstance.destroyed())) {
+      clearCanvasHoverHighlight(cyInstance);
+    }
+  }
+
+  function dismissTopHoverSurface() {
+    if (lensPreviewController && lensPreviewController.dismiss()) {
+      revertLensPreview();
+      return true;
+    }
+    if (hoverCardController && hoverCardController.dismiss()) {
+      hideAtlasHoverCard();
+      clearCanvasHoverHighlight(cyInstance);
+      return true;
+    }
+    if (configPreviewController && configPreviewController.dismiss()) {
+      hideConfigPreviewPopover();
+      return true;
+    }
+    if (lensGuideController && lensGuideController.dismiss()) {
+      closeAllTopbarPopovers("");
+      return true;
+    }
+    for (const entry of topbarMenuControllers) {
+      if (entry.controller.getState() !== "IDLE") {
+        entry.controller.dismiss();
+        activeTopbarMenuId = null;
+        closeAllTopbarPopovers("");
+        const trigger = document.getElementById(entry.btnId);
+        if (trigger && typeof trigger.focus === "function") trigger.focus();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function openPopoverSurface(btn, pop) {
+    const supportsPopover = "popover" in HTMLElement.prototype && typeof pop.showPopover === "function";
+    closeAllTopbarPopovers(pop.id);
+    positionExportsPopover(btn, pop);
+    if (supportsPopover) {
+      try { if (!pop.matches(":popover-open")) pop.showPopover(); } catch (_err) { pop.classList.add("is-open"); }
+    } else {
+      pop.classList.add("is-open");
+    }
+    positionExportsPopover(btn, pop);
+    btn.setAttribute("aria-expanded", "true");
+  }
+
+  function closePopoverSurface(btn, pop) {
+    const supportsPopover = "popover" in HTMLElement.prototype && typeof pop.hidePopover === "function";
+    if (supportsPopover) {
+      try { if (pop.matches(":popover-open")) pop.hidePopover(); } catch (_err) { /* ignore */ }
+    }
+    pop.classList.remove("is-open");
+    if (btn) btn.setAttribute("aria-expanded", "false");
+  }
+
+  function initWave31HoverEngine() {
+    hoverCardController = createHoverIntentController({
+      delayMs: HOVER_TIMINGS.cardMs,
+      exitGraceMs: HOVER_TIMINGS.exitGraceMs,
+      onOpen: (payload) => renderHoverCardContent(payload),
+      onClose: () => {
+        hideAtlasHoverCard();
+        clearCanvasHoverHighlight(cyInstance);
+      },
+    });
+    const card = document.getElementById("atlas-hover-card");
+    if (card) {
+      card.addEventListener("pointerenter", () => hoverCardController.panelEnter());
+      card.addEventListener("pointerleave", () => hoverCardController.panelLeave());
+    }
+
+    lensPreviewController = createHoverIntentController({
+      delayMs: HOVER_TIMINGS.lensPreviewMs,
+      exitGraceMs: HOVER_TIMINGS.exitGraceMs,
+      onOpen: (lensKey) => activateLensPreview(lensKey),
+      onClose: () => revertLensPreview(),
+    });
+
+    const lensTrigger = document.getElementById("lens-label-trigger");
+    const lensPop = document.getElementById("lens-guide-popover");
+    if (lensTrigger && lensPop) {
+      lensGuideController = createHoverIntentController({
+        delayMs: HOVER_TIMINGS.menuMs,
+        exitGraceMs: HOVER_TIMINGS.exitGraceMs,
+        onOpen: () => {
+          renderLensGuideActiveSummary();
+          renderLensGuideOptions();
+          renderLensGuideTable();
+          openPopoverSurface(lensTrigger, lensPop);
+        },
+        onClose: () => {
+          revertLensPreview();
+          closePopoverSurface(lensTrigger, lensPop);
+        },
+      });
+      lensTrigger.addEventListener("pointerenter", () => lensGuideController.enter());
+      lensTrigger.addEventListener("pointerleave", () => lensGuideController.leave());
+      lensTrigger.addEventListener("focus", () => lensGuideController.enter());
+      lensTrigger.addEventListener("blur", () => lensGuideController.leave());
+      lensPop.addEventListener("pointerenter", () => lensGuideController.panelEnter());
+      lensPop.addEventListener("pointerleave", () => lensGuideController.panelLeave());
+    }
+
+    const configBtn = document.getElementById("btn-toggle-config-strip");
+    const configPop = document.getElementById("config-preview-popover");
+    if (configBtn && configPop) {
+      configPreviewController = createHoverIntentController({
+        delayMs: HOVER_TIMINGS.menuMs,
+        exitGraceMs: HOVER_TIMINGS.exitGraceMs,
+        onOpen: () => {
+          if (state.configStripCollapsed) renderConfigPreviewPopover();
+        },
+        onClose: () => hideConfigPreviewPopover(),
+      });
+      configBtn.addEventListener("pointerenter", () => {
+        if (state.configStripCollapsed) configPreviewController.enter();
+      });
+      configBtn.addEventListener("pointerleave", () => configPreviewController.leave());
+      configBtn.addEventListener("focus", () => {
+        if (state.configStripCollapsed) configPreviewController.enter();
+      });
+      configBtn.addEventListener("blur", () => configPreviewController.leave());
+      configBtn.addEventListener("click", () => {
+        configPreviewController.dismiss();
+        hideConfigPreviewPopover();
+      });
+      configPop.addEventListener("pointerenter", () => configPreviewController.panelEnter());
+      configPop.addEventListener("pointerleave", () => configPreviewController.panelLeave());
+    }
+
+    const menuPairs = [
+      ["btn-project-actions-menu", "project-actions-popover"],
+      ["btn-tools-menu", "tools-popover"],
+      ["btn-exports-menu", "exports-popover"],
+      ["btn-atlas-menu", "atlas-popover"],
+    ];
+    topbarMenuControllers = [];
+    for (const [btnId, popId] of menuPairs) {
+      const btn = document.getElementById(btnId);
+      const pop = document.getElementById(popId);
+      if (!btn || !pop) continue;
+      const controller = createHoverIntentController({
+        delayMs: HOVER_TIMINGS.menuMs,
+        exitGraceMs: HOVER_TIMINGS.exitGraceMs,
+        onOpen: () => {
+          activeTopbarMenuId = popId;
+          openPopoverSurface(btn, pop);
+        },
+        onClose: () => {
+          if (activeTopbarMenuId === popId) activeTopbarMenuId = null;
+          closePopoverSurface(btn, pop);
+        },
+      });
+      topbarMenuControllers.push({ btnId, popId, controller });
+      btn.addEventListener("pointerenter", () => {
+        const siblingOpen = activeTopbarMenuId !== null && activeTopbarMenuId !== popId;
+        if (siblingOpen) {
+          for (const other of topbarMenuControllers) {
+            if (other.popId !== popId) other.controller.reset();
+          }
+          controller.enter(undefined, 0);
+        } else {
+          controller.enter();
+        }
+      });
+      btn.addEventListener("pointerleave", () => controller.leave());
+      pop.addEventListener("pointerenter", () => controller.panelEnter());
+      pop.addEventListener("pointerleave", () => controller.panelLeave());
+    }
+
+    // Inspector-to-canvas hover synchronization for relation items.
+    const inspectorBody = document.getElementById("inspector-body");
+    if (inspectorBody) {
+      inspectorBody.addEventListener("pointerover", (ev) => {
+        const target = ev.target && ev.target.closest ? ev.target.closest("[data-node-id], .rel-item, .blast-item") : null;
+        if (!target || !cyInstance || (typeof cyInstance.destroyed === "function" && cyInstance.destroyed())) return;
+        const nid = target.getAttribute("data-node-id");
+        if (nid) {
+          const cyNode = cyInstance.getElementById(nid);
+          if (cyNode && cyNode.length && !cyNode.data("isGroup")) {
+            applyCanvasNodeHoverHighlight(cyInstance, cyNode);
+          }
+        }
+      });
+      inspectorBody.addEventListener("pointerout", (ev) => {
+        const target = ev.target && ev.target.closest ? ev.target.closest("[data-node-id], .rel-item, .blast-item") : null;
+        if (!target) return;
+        clearCanvasHoverHighlight(cyInstance);
+      });
+    }
+
+    // Keyboard navigation on the Blueprint Graph canvas container.
+    const graphContainer = document.getElementById("graph-cy");
+    if (graphContainer) {
+      if (!graphContainer.hasAttribute("tabindex")) graphContainer.setAttribute("tabindex", "0");
+      graphContainer.addEventListener("keydown", (ev) => {
+        if (!cyInstance || (typeof cyInstance.destroyed === "function" && cyInstance.destroyed())) return;
+        const nodes = cyInstance.nodes("[!isGroup]");
+        if (!nodes || !nodes.length) return;
+        if (ev.key === "ArrowRight" || ev.key === "ArrowLeft") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const delta = ev.key === "ArrowRight" ? 1 : -1;
+          keyboardGraphNodeIdx = (keyboardGraphNodeIdx + delta + nodes.length) % nodes.length;
+          const node = nodes[keyboardGraphNodeIdx];
+          applyCanvasNodeHoverHighlight(cyInstance, node);
+          hoverCardController.enter({
+            kind: "node",
+            target: node,
+            entity: node.data("entity"),
+            rect: getCyElementViewportRect(node, graphContainer),
+          }, 0);
+        } else if (ev.key === "Enter" && keyboardGraphNodeIdx >= 0 && keyboardGraphNodeIdx < nodes.length) {
+          ev.preventDefault();
+          const node = nodes[keyboardGraphNodeIdx];
+          if (ev.shiftKey) {
+            node.emit("dbltap");
+          } else {
+            node.emit("tap");
+          }
+        }
+      });
+    }
+
+    // Cancel stale hover previews whenever committed lens changes.
+    const lensSel = document.getElementById("lens-select");
+    if (lensSel) {
+      lensSel.addEventListener("change", () => cancelAllHoverPreviews());
+    }
   }
 
   function renderProjectDocPreviewPanel(body, docKey, commit) {

@@ -135,6 +135,13 @@
             Collapse config
           </button>
           <div class="config-collapsed-summary" id="config-collapsed-summary" hidden>atl · commit — · #b1 HEAD · Blueprint Z0 · Architecture</div>
+          <div id="config-preview-popover" class="exports-popover config-preview-popover" role="region" aria-label="Configuration preview" hidden>
+            <div class="config-preview-header">
+              <strong class="config-preview-title">Configuration Summary</strong>
+              <span class="pill pill-slate">Click Expand config to edit</span>
+            </div>
+            <dl id="config-preview-grid" class="config-preview-grid"></dl>
+          </div>
         </div>
 
         <section class="config-strip" id="config-strip" aria-label="Configuration controls">
@@ -310,31 +317,17 @@
       <!-- Left-Aligned Lens + Guide | Prominent Main Projection Menu -->
       <nav class="axis-bar" aria-label="Lens and projection controls">
         <div class="lens-controls lens-controls-left">
-          <label for="lens-select" class="inline-label lens-label">Lens</label>
-          <select id="lens-select" class="select-input lens-select">
-            <option value="architecture">Architecture</option>
-            <option value="diff">Diff (+/~/-)</option>
-            <option value="hotspots">Hotspots</option>
-            <option value="quality">Quality (Tests &amp; Docs)</option>
-            <option value="adr">ADR / SPEC</option>
-            <option value="effects">Effects &amp; Purity</option>
-            <option value="config">Configuration</option>
-            <option value="persistence">Persistence</option>
-            <option value="errors">Errors</option>
-            <option value="concurrency">Concurrency</option>
-            <option value="ownership">Ownership</option>
-            <option value="runtime">Runtime Overlay</option>
-          </select>
-
           <div class="lens-guide-wrap">
-            <button type="button" class="btn btn-sm btn-lens-guide" id="btn-lens-guide" aria-haspopup="true" aria-expanded="false" aria-controls="lens-guide-popover" title="Open deterministic Lens Guide">
-              Guide ?
+            <button type="button" class="lens-label-trigger" id="lens-label-trigger" aria-haspopup="true" aria-expanded="false" aria-controls="lens-guide-popover">
+              <label for="lens-select" class="inline-label lens-label">Lens</label>
             </button>
             <div id="lens-guide-popover" class="exports-popover lens-guide-popover" popover="auto" role="region" aria-labelledby="lens-guide-title">
               <div class="lens-guide-header">
                 <strong id="lens-guide-title" class="lens-guide-title">Deterministic Lens Guide</strong>
-                <span class="pill pill-slate">Pre-click reference</span>
+                <span class="pill pill-slate">Hover option to preview</span>
               </div>
+              <div id="lens-guide-active-summary" class="lens-guide-active-summary"></div>
+              <div id="lens-guide-options" class="lens-guide-options" role="listbox" aria-label="Interactive lens preview options"></div>
               <div class="table-wrap lens-guide-table-wrap">
                 <table class="data-table lens-guide-table">
                   <caption class="visually-hidden">All analytical lenses with deterministic source, formula, denominator, and limits</caption>
@@ -353,6 +346,21 @@
               </div>
             </div>
           </div>
+          <select id="lens-select" class="select-input lens-select">
+            <option value="architecture">Architecture</option>
+            <option value="diff">Diff (+/~/-)</option>
+            <option value="hotspots">Hotspots</option>
+            <option value="quality">Quality (Tests &amp; Docs)</option>
+            <option value="adr">ADR / SPEC</option>
+            <option value="effects">Effects &amp; Purity</option>
+            <option value="config">Configuration</option>
+            <option value="persistence">Persistence</option>
+            <option value="errors">Errors</option>
+            <option value="concurrency">Concurrency</option>
+            <option value="ownership">Ownership</option>
+            <option value="runtime">Runtime Overlay</option>
+          </select>
+          <span id="lens-preview-badge" class="pill pill-amber lens-preview-badge" role="status" aria-live="polite" hidden></span>
         </div>
 
         <div class="tablist" role="tablist" aria-label="Atlas projections">
@@ -2273,6 +2281,9 @@
       </div>
     </div>
   </dialog>
+
+  <!-- Singleton WCAG 2.2 SC 1.4.13 Hover/Focus Quick Card (CLS = 0, non-focus-stealing) -->
+  <div id="atlas-hover-card" class="atlas-hover-card" role="tooltip" hidden></div>
 
   <script id="atlas-data" type="application/json">__ATLAS_DATA_JSON__</script>
   <script>
