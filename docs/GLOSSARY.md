@@ -423,3 +423,15 @@ _Avoid_: Downstream, ambiguous callees label
 **Store Evidence Threshold**:
 The static classification requirement enforced in `persistence_analyzer.py` whereby a candidate cache or persistence symbol is emitted in `persistence_map["stores"]` only when backed by actual read/write call evidence or an explicit mutable cache constructor/decorator (`{}`, `dict()`, `OrderedDict()`, `defaultdict()`, `TTLCache()`, `LRUCache()`, `LFUCache()`, `Cache()`, `@lru_cache`, `@cache`). Bare immutable constants (such as filename strings, note strings, tuples, or frozensets) are never classified as stores, and `summary["total_stores"] == len(stores)` always holds.
 _Avoid_: Name-only cache match, constant-as-store false positive
+
+**Quality Complete Rule**:
+The canonical threshold specification owned by `src/atl/atlas_synthesis/domain/coverage.py` (`QUALITY_DOCSTRING_THRESHOLD = 0.80` / `80%`, `QUALITY_COVERAGE_THRESHOLD_PCT = 80.0`) emitted on every commit under `commit["quality_rules"]` and paired with `module["coverage_pct"]`. Every rendered `Complete` badge always discloses numerator, denominator, threshold, and source under a shared backend/UI contract test.
+_Avoid_: Hardcoded UI threshold, opaque Complete badge
+
+**Max CC Owner**:
+The structured attribution record (`{module, symbol, file, line, cc} | None`) emitted on both `module` and `context` payloads identifying the exact single callable responsible for `complexity_max`. For contexts, `complexity_max` strictly equals `max_cc_owner["cc"]` (never `complexity_sum`).
+_Avoid_: Summed context complexity, anonymous peak CC
+
+**Progressive Backfill Queue**:
+The background Phase 2 ingestion queue that consumes `_priority_shas` first (requested commit plus its immediate DAG neighbors) and then drains remaining `"queued"` commits in monotonic order without stepping progress counters backward, updating ETA continuously and persisting final `provisional_metrics: False` upon completion.
+_Avoid_: Blocking full-history ingestion, regressing progress counter

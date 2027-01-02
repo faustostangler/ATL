@@ -10,6 +10,7 @@ and optional GitHub REST API fallback. All cached artifacts live under
 import re
 import threading
 import time
+from collections.abc import Sequence
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -282,6 +283,9 @@ class WorkspaceProjectService:
         self._progress_by_slug: dict[str, dict[str, Any]] = {}
         self._cancel_events: dict[str, threading.Event] = {}
         self._active_build_slug: str = ""
+        self._previous_project_slug: str = ""
+        self._current_project_slug: str = ""
+        self._last_stage_currents: dict[str, dict[str, int]] = {}
         self._bg_threads: list[threading.Thread] = []
 
         # Persist initial workspace directory so tracked roots survive restarts.
@@ -659,6 +663,13 @@ class WorkspaceProjectService:
         self._store.save_metadata(updated)
         return updated
 
+    def _record_active_project(self, slug: str) -> None:
+        """Track previous and current active project slugs across project switches."""
+        with self._bg_lock:
+            if self._current_project_slug and self._current_project_slug != slug:
+                self._previous_project_slug = self._current_project_slug
+            self._current_project_slug = slug
+
     def _load_remote_project(
         self,
         url: str,
@@ -669,6 +680,7 @@ class WorkspaceProjectService:
         """Load remote repository via instant SWR cache or synchronous synthesis."""
         repo_name = derive_repo_name_from_url(url)
         slug = build_project_slug(url, repo_name)
+        self._record_active_project(slug)
         self._store.unhide_project_path(url)
 
         # Serve cached remote payload immediately without running ls-remote on the request path.
@@ -881,6 +893,7 @@ class WorkspaceProjectService:
         self._store.unhide_project_path(resolved.as_posix())
         layout = detect_repo_layout(resolved)
         slug = build_project_slug(resolved, layout.repo_name)
+        self._record_active_project(slug)
 
         # Return cached local payload immediately without running git status/log on request path.
         if not force_rebuild:
@@ -956,6 +969,20 @@ class WorkspaceProjectService:
             refreshing=refreshing,
             error=error,
         )
+
+        # Enforce monotonic current counters per stage across status polls.
+        with self._bg_lock:
+            prev_currents = self._last_stage_currents.setdefault(valid_slug, {})
+            for stage in stages:
+                stage_id = str(stage["id"])
+                stage_cur = int(stage.get("current", 0) or 0)
+                prev_cur = prev_currents.get(stage_id, 0)
+                if stage_cur < prev_cur:
+                    stage["current"] = prev_cur
+                    stage["pct"] = _stage_pct(prev_cur, stage.get("total"))
+                else:
+                    prev_currents[stage_id] = stage_cur
+            previous_project = self._previous_project_slug
         raw_elapsed = progress_copy.get("elapsed_s", 0.0)
         elapsed_s = float(raw_elapsed) if isinstance(raw_elapsed, int | float) else 0.0
         current_item = str(progress_copy.get("label", "")) if refreshing else ""
@@ -985,6 +1012,7 @@ class WorkspaceProjectService:
             "errors": errors,
             "skipped": skipped,
             "provisional_metrics": provisional_metrics,
+            "previous_project": previous_project,
         }
 
     def get_active_progress(self) -> dict[str, Any]:
@@ -1098,6 +1126,50 @@ class WorkspaceProjectService:
             queue.insert(0, cleaned_sha)
 
         return {"ok": True, "slug": valid_slug, "sha": cleaned_sha}
+
+    def consume_priority_backfill(self, slug: str, ordered_shas: Sequence[str]) -> list[str]:
+        """Return backfill commit order draining priority SHAs and neighbors first.
+
+        Args:
+            slug: Validated project slug whose priority queue should be consumed.
+            ordered_shas: Remaining commit SHAs in baseline chronological order.
+
+        Returns:
+            Deduplicated list placing queued priority SHAs (and their immediate
+            neighbors in `ordered_shas`) ahead of remaining commits.
+        """
+        valid_slug = validate_project_slug(slug)
+        ordered = [sha.strip().lower() for sha in ordered_shas if sha.strip()]
+        index_by_sha = {sha: idx for idx, sha in enumerate(ordered)}
+
+        # Drain queued priority SHAs under lock before expanding immediate neighbors.
+        with self._bg_lock:
+            queued_priority = list(self._priority_shas.pop(valid_slug, []))
+
+        result: list[str] = []
+        seen: set[str] = set()
+
+        def _append(candidate: str) -> None:
+            if candidate in index_by_sha and candidate not in seen:
+                seen.add(candidate)
+                result.append(candidate)
+
+        # Emit each prioritized SHA followed by its immediate ordered neighbors.
+        for prio in queued_priority:
+            idx = index_by_sha.get(prio)
+            if idx is None:
+                continue
+            _append(prio)
+            if idx - 1 >= 0:
+                _append(ordered[idx - 1])
+            if idx + 1 < len(ordered):
+                _append(ordered[idx + 1])
+
+        # Append remaining commits preserving baseline monotonic order.
+        for sha in ordered:
+            _append(sha)
+
+        return result
 
     def remove_project_from_list(
         self,

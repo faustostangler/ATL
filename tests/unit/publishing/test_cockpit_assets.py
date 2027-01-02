@@ -5898,3 +5898,228 @@ assert.strictEqual(formatMetricWithDenominator(1, 4, "modules", 2), "25% (1/4 mo
     )
     res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr or res.stdout
+
+
+def test_wave30_template_css_and_js_hooks() -> None:
+    """Confirm Wave 30 template, CSS, and JS hooks for overlay, SSOT, and hotspots."""
+    html = _read_asset(TEMPLATE_PATH)
+    css = _read_asset(CSS_PATH)
+    js = _read_asset(JS_PATH)
+
+    assert 'id="atlas-loading-prev-project"' in html
+    assert ".atlas-loading-prev-project" in css
+
+    required_js_tokens = (
+        "DEFAULT_QUALITY_RULES",
+        "function getQualityRules(",
+        "function getModuleCoveragePct(",
+        "function getCoverageSourceLabel(",
+        "function getHotspotChurnValue(",
+        "function getHotspotMaxCc(",
+        "function computeHotspotScore(",
+        "function formatMaxCcOwner(",
+        "function updateLoadingPrevProject(",
+        "function resetMonotonicProgress(",
+        "Viewing previous project:",
+        "Provisional historical metrics (",
+        "Score = Recent Churn (20 commits) \u00d7 Max CC",
+        "Last 20 commits",
+        "All-time churn fallback (recent_churn_20 unavailable)",
+        "stageMaxProgress",
+        "maxProgressPct",
+        "maxProgressCurrent",
+        "previous_project",
+    )
+    for token in required_js_tokens:
+        assert token in js, f"Missing required Wave 30 JS token: {token}"
+
+    assert "innerHTML" not in js
+    assert "eval(" not in js
+    assert "new Function(" not in js
+
+
+def test_wave30_coverage_ssot_contract() -> None:
+    """Verify `atlas.js` DEFAULT_QUALITY_RULES matches `coverage.py` SSOT constants."""
+    import importlib
+
+    js = _read_asset(JS_PATH)
+    assert 'coverage_field: "coverage_pct"' in js
+    assert "docstring_threshold: 0.8" in js
+    assert "coverage_threshold_pct: 80.0" in js
+
+    coverage_mod = importlib.import_module("atl.atlas_synthesis.domain.coverage")
+    doc_threshold = getattr(coverage_mod, "QUALITY_DOCSTRING_THRESHOLD", None)
+    cov_threshold_pct = getattr(coverage_mod, "QUALITY_COVERAGE_THRESHOLD_PCT", None)
+    if doc_threshold is None or cov_threshold_pct is None:
+        pytest.skip("Backend QUALITY_DOCSTRING_THRESHOLD not yet merged into this worktree")
+
+    doc_match = re.search(r"docstring_threshold:\s*([0-9.]+)", js)
+    cov_match = re.search(r"coverage_threshold_pct:\s*([0-9.]+)", js)
+    assert doc_match is not None
+    assert cov_match is not None
+    assert float(doc_match.group(1)) == float(doc_threshold)
+    assert float(cov_match.group(1)) == float(cov_threshold_pct)
+
+
+def test_wave30_js_hotspots_context_max_cc_and_recent_churn_unit() -> None:
+    """Execute Wave 30 Hotspot helpers via Node.js verifying true Max CC and recent_churn_20."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    churn_fn = re.search(r"function getHotspotChurnValue\(entity\)\s*\{.*?\n  \}", js, re.DOTALL)
+    maxcc_fn = re.search(r"function getHotspotMaxCc\(entity,\s*kind\)\s*\{.*?\n  \}", js, re.DOTALL)
+    score_fn = re.search(
+        r"function computeHotspotScore\(entity,\s*kind\)\s*\{.*?\n  \}", js, re.DOTALL
+    )
+    owner_fn = re.search(r"function formatMaxCcOwner\(owner\)\s*\{.*?\n  \}", js, re.DOTALL)
+    assert churn_fn is not None
+    assert maxcc_fn is not None
+    assert score_fn is not None
+    assert owner_fn is not None
+
+    script = "\n".join(
+        [
+            churn_fn.group(0),
+            maxcc_fn.group(0),
+            score_fn.group(0),
+            owner_fn.group(0),
+            """
+const assert = require("assert");
+
+// Context must use complexity_max (never complexity_sum) and recent_churn_20.
+const ctx = {
+  id: "core",
+  complexity_max: 9,
+  complexity_sum: 42,
+  recent_churn_20: 4,
+  churn: 15,
+  max_cc_owner: {
+    module: "atl.core.engine",
+    symbol: "run_cycle",
+    file: "src/atl/core/engine.py",
+    line: 88,
+    cc: 9,
+  },
+};
+const ctxScore = computeHotspotScore(ctx, "context");
+assert.strictEqual(ctxScore.maxCc, 9);
+assert.notStrictEqual(ctxScore.maxCc, 42);
+assert.strictEqual(ctxScore.churn, 4);
+assert.strictEqual(ctxScore.score, 36);
+assert.strictEqual(ctxScore.isFallback, false);
+assert.strictEqual(ctxScore.windowLabel, "Last 20 commits");
+
+// Fallback when recent_churn_20 is undefined uses all-time churn explicitly.
+const fallbackCtx = {
+  id: "legacy",
+  complexity_max: 7,
+  complexity_sum: 30,
+  churn: 10,
+};
+const fbScore = computeHotspotScore(fallbackCtx, "context");
+assert.strictEqual(fbScore.maxCc, 7);
+assert.strictEqual(fbScore.churn, 10);
+assert.strictEqual(fbScore.score, 70);
+assert.strictEqual(fbScore.isFallback, true);
+assert.ok(fbScore.windowLabel.includes("fallback"));
+
+// Missing max_cc_owner returns empty string; valid owner formats symbol, file:line, CC.
+assert.strictEqual(formatMaxCcOwner(null), "");
+assert.strictEqual(
+  formatMaxCcOwner(ctx.max_cc_owner),
+  "run_cycle · src/atl/core/engine.py:88 · CC 9"
+);
+""",
+        ]
+    )
+    res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr or res.stdout
+
+
+def test_wave30_effective_contexts_excludes_hidden_assets_max_cc_node() -> None:
+    """Verify getEffectiveContexts filters complexity_max and max_cc_owner for visible modules."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    pick_fn = re.search(
+        r"function pickMaxCcOwnerCandidate\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    eff_fn = re.search(
+        r"function getEffectiveContexts\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert pick_fn is not None, "pickMaxCcOwnerCandidate not found"
+    assert eff_fn is not None, "getEffectiveContexts not found"
+
+    script = "\n".join(
+        [
+            "const state = { includeGenerated: false };",
+            "const normCtx = (s) => String(s || '').replace(/^ctx:/, '');",
+            "const getVisibleModules = (c) => (c.modules || []).filter("
+            "(m) => state.includeGenerated || !m.is_generated);",
+            pick_fn.group(0),
+            eff_fn.group(0),
+            """
+const assert = require("assert");
+const jsOwner = {
+  module: "atlas.js",
+  symbol: "buildCytoscapeElements",
+  file: "atlas.js",
+  line: 6799,
+  cc: 327,
+};
+const commit = {
+  contexts: [
+    {
+      id: "ctx:publishing",
+      loc: 22764,
+      files: 18,
+      populated_files: 14,
+      complexity_sum: 626,
+      complexity_max: 327,
+      max_cc_owner: jsOwner,
+    },
+  ],
+  modules: [
+    {
+      id: "mod:py1",
+      context: "ctx:publishing",
+      loc: 100,
+      is_populated: true,
+      is_generated: false,
+      complexity_sum: 18,
+      complexity_max: 7,
+      max_cc_owner: { module: "mod:py1", symbol: "render", file: "render.py", line: 12, cc: 7 },
+    },
+    {
+      id: "mod:js1",
+      context: "ctx:publishing",
+      loc: 20000,
+      is_populated: true,
+      is_generated: true,
+      complexity_sum: 327,
+      complexity_max: 327,
+      max_cc_owner: jsOwner,
+    },
+  ],
+};
+const filtered = getEffectiveContexts(commit);
+assert.strictEqual(filtered[0].complexity_sum, 18);
+assert.strictEqual(filtered[0].complexity_max, 7);
+assert.strictEqual(filtered[0].max_cc_owner.symbol, "render");
+state.includeGenerated = true;
+const unfiltered = getEffectiveContexts(commit);
+assert.strictEqual(unfiltered[0].complexity_max, 327);
+assert.strictEqual(unfiltered[0].max_cc_owner.symbol, "buildCytoscapeElements");
+""",
+        ]
+    )
+    res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr or res.stdout

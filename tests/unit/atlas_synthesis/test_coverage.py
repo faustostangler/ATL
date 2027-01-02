@@ -7,6 +7,8 @@ import json
 import pytest
 
 from atl.atlas_synthesis.domain.coverage import (
+    QUALITY_COVERAGE_THRESHOLD_PCT,
+    QUALITY_DOCSTRING_THRESHOLD,
     CoverageReport,
     classify_module_quality,
     parse_coverage_report,
@@ -149,11 +151,13 @@ def test_parse_malformed_coverage_falls_back_to_next_source() -> None:
         "expected",
     ),
     [
-        (False, False, 0, 0.0, None, "not_applicable"),
-        (True, True, 1, 1.0, 100.0, "not_applicable"),
+        (False, False, 0, 0.0, None, "na_stub_or_generated"),
+        (True, True, 1, 1.0, 100.0, "na_stub_or_generated"),
         (True, False, 2, 0.8, None, "complete"),
-        (True, False, 0, 0.9, 60.0, "complete"),
+        (True, False, 0, 0.9, 80.0, "complete"),
+        (True, False, 0, 0.9, 60.0, "missing_tests"),
         (True, False, 0, 0.9, None, "missing_tests"),
+        (True, False, 1, 0.79, 95.0, "missing_docs"),
         (True, False, 1, 0.0, 50.0, "missing_docs"),
         (True, False, 0, 0.0, 0.0, "missing_both"),
     ],
@@ -175,3 +179,46 @@ def test_classify_module_quality_five_states(
         line_coverage_pct=line_coverage_pct,
     )
     assert result == expected
+
+
+def test_quality_threshold_constants_and_stub_classification() -> None:
+    """Verify SSOT threshold constants, 0.79/0.80 boundary, and stub handling."""
+    assert QUALITY_DOCSTRING_THRESHOLD == 0.8
+    assert QUALITY_COVERAGE_THRESHOLD_PCT == 80.0
+
+    # Docstring coverage just below 0.80 must not classify as complete.
+    assert (
+        classify_module_quality(
+            is_populated=True,
+            is_generated=False,
+            mapped_tests_count=1,
+            docstring_coverage=0.79,
+            line_coverage_pct=100.0,
+        )
+        == "missing_docs"
+    )
+
+    # Docstring coverage at exactly 0.80 with mapped tests classifies as complete.
+    assert (
+        classify_module_quality(
+            is_populated=True,
+            is_generated=False,
+            mapped_tests_count=1,
+            docstring_coverage=0.80,
+            line_coverage_pct=None,
+        )
+        == "complete"
+    )
+
+    # Stub and generated modules always classify as na_stub_or_generated.
+    assert (
+        classify_module_quality(
+            is_populated=True,
+            is_generated=False,
+            mapped_tests_count=3,
+            docstring_coverage=1.0,
+            line_coverage_pct=100.0,
+            is_stub=True,
+        )
+        == "na_stub_or_generated"
+    )

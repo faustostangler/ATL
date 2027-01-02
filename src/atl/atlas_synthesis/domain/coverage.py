@@ -26,7 +26,10 @@ import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Final
+
+QUALITY_DOCSTRING_THRESHOLD: Final[float] = 0.8
+QUALITY_COVERAGE_THRESHOLD_PCT: Final[float] = 80.0
 
 _UNAVAILABLE_REASON = (
     "No structured coverage report (coverage.xml, coverage.json, or lcov.info) found."
@@ -330,6 +333,7 @@ def classify_module_quality(
     mapped_tests_count: int,
     docstring_coverage: float | None,
     line_coverage_pct: float | None,
+    is_stub: bool = False,
 ) -> str:
     """Classify a module into one of five Quality states.
 
@@ -339,18 +343,19 @@ def classify_module_quality(
         mapped_tests_count: Number of test files mapped to this module.
         docstring_coverage: Docstring coverage fraction in `[0.0, 1.0]`.
         line_coverage_pct: Line coverage percentage in `[0.0, 100.0]`, if known.
+        is_stub: Whether the module is a stub without runtime implementation.
 
     Returns:
-        One of `"not_applicable"`, `"complete"`, `"missing_tests"`,
+        One of `"na_stub_or_generated"`, `"complete"`, `"missing_tests"`,
         `"missing_docs"`, or `"missing_both"`.
     """
-    if is_generated or not is_populated:
-        return "not_applicable"
+    if is_stub or is_generated or not is_populated:
+        return "na_stub_or_generated"
 
     has_tests = mapped_tests_count > 0 or (
-        line_coverage_pct is not None and line_coverage_pct > 0.0
+        line_coverage_pct is not None and line_coverage_pct >= QUALITY_COVERAGE_THRESHOLD_PCT
     )
-    has_docs = docstring_coverage is not None and docstring_coverage >= 0.5
+    has_docs = docstring_coverage is not None and docstring_coverage >= QUALITY_DOCSTRING_THRESHOLD
 
     if has_tests and has_docs:
         return "complete"
@@ -362,6 +367,8 @@ def classify_module_quality(
 
 
 __all__: list[str] = [
+    "QUALITY_COVERAGE_THRESHOLD_PCT",
+    "QUALITY_DOCSTRING_THRESHOLD",
     "CoverageEntry",
     "CoverageReport",
     "classify_module_quality",
