@@ -167,8 +167,16 @@ class WorkspaceServicePort(Protocol):
         """Update the persisted display-name alias for a validated project slug."""
         ...
 
-    def remove_project_from_list(self, slug: str) -> dict[str, Any]:
-        """Hide project from repertoire and delete its cache without touching git repo."""
+    def remove_project_from_list(self, slug: str, *, delete_cache: bool = False) -> dict[str, Any]:
+        """Hide project from repertoire and optionally delete cache without touching git repo."""
+        ...
+
+    def prioritize_commit(self, slug: str, sha: str) -> dict[str, Any]:
+        """Record a priority commit SHA for background backfill of `slug`."""
+        ...
+
+    def enrich_project_entry(self, meta: ProjectMetadata) -> dict[str, Any]:
+        """Serialize `ProjectMetadata` enriched with Wave 28 cache health fields."""
         ...
 
 

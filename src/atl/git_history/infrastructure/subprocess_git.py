@@ -5,8 +5,11 @@ Runs read-only local `git` CLI commands with `shell=False`, explicit `cwd`,
 containment validation.
 """
 
+import contextlib
 import subprocess
+import threading
 from pathlib import Path
+from typing import IO, Self
 
 from atl.contracts.git_types import WORKTREE_REV, CommitRecord, FileChange
 from atl.git_history.domain.dag import extract_adr_spec_refs
@@ -28,6 +31,168 @@ class SubprocessGitAdapter:
         """Initialize adapter targeting `repo_root`."""
         self._repo_root = repo_root
         self._is_bare: bool | None = None
+        self._batch_lock = threading.Lock()
+        self._batch_proc: subprocess.Popen[bytes] | None = None
+
+    def __enter__(self) -> Self:
+        """Enter context manager returning this adapter."""
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        """Exit context manager closing any persistent git batch subprocess."""
+        self.close()
+
+    def _close_batch_locked(self) -> None:
+        """Terminate persistent `git cat-file --batch` process while holding `_batch_lock`."""
+        proc = self._batch_proc
+        self._batch_proc = None
+        if proc is None:
+            return
+
+        # Close pipes before terminating so the child sees EOF cleanly.
+        for stream in (proc.stdin, proc.stdout):
+            if stream is not None:
+                with contextlib.suppress(OSError):
+                    stream.close()
+
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2.0)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    proc.kill()
+                    proc.wait(timeout=1.0)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+
+    def close(self) -> None:
+        """Close the persistent `git cat-file --batch` reader idempotently."""
+        with self._batch_lock:
+            self._close_batch_locked()
+
+    def _ensure_batch_process_locked(self) -> subprocess.Popen[bytes] | None:
+        """Start or reuse persistent `git cat-file --batch` subprocess under lock."""
+        if self._batch_proc is not None and self._batch_proc.poll() is None:
+            return self._batch_proc
+
+        self._close_batch_locked()
+        try:
+            proc = subprocess.Popen(
+                ["git", "cat-file", "--batch"],
+                cwd=self._repo_root,
+                shell=False,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            return None
+        self._batch_proc = proc
+        return proc
+
+    @staticmethod
+    def _read_exact_bytes(stream: IO[bytes], count: int) -> bytes | None:
+        """Read exactly `count` bytes from `stream`, returning None on premature EOF."""
+        if count == 0:
+            return b""
+        chunks: list[bytes] = []
+        remaining = count
+        while remaining > 0:
+            chunk = stream.read(remaining)
+            if not chunk:
+                return None
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+
+    def _read_blob_via_batch(self, rev: str, repo_path: str) -> str | None:
+        """Read blob text via thread-safe persistent `git cat-file --batch`.
+
+        Restarts the batch process once on broken pipe or protocol errors and
+        falls back to single-shot `git show` if batch reading fails.
+
+        Args:
+            rev: Git revision label or commit SHA.
+            repo_path: Repository-relative POSIX path to the blob.
+
+        Returns:
+            UTF-8 decoded file contents, or `None` when absent or not a blob.
+        """
+        # Reject newline or NUL bytes that cannot be framed in batch line protocol.
+        if (
+            "\n" in rev
+            or "\r" in rev
+            or "\x00" in rev
+            or "\n" in repo_path
+            or "\r" in repo_path
+            or "\x00" in repo_path
+        ):
+            proc = self._run_git("show", f"{rev}:{repo_path}", check=False)
+            return proc.stdout if proc.returncode == 0 else None
+
+        spec = f"{rev}:{repo_path}\n".encode()
+
+        # Attempt batch read with one transparent restart on pipe or framing failure.
+        for _attempt in range(2):
+            with self._batch_lock:
+                batch_proc = self._ensure_batch_process_locked()
+                if batch_proc is None or batch_proc.stdin is None or batch_proc.stdout is None:
+                    self._close_batch_locked()
+                    break
+
+                try:
+                    batch_proc.stdin.write(spec)
+                    batch_proc.stdin.flush()
+                    header_bytes = batch_proc.stdout.readline()
+                except (BrokenPipeError, OSError, ValueError):
+                    self._close_batch_locked()
+                    continue
+
+                if not header_bytes:
+                    self._close_batch_locked()
+                    continue
+
+                header = header_bytes.decode("utf-8", errors="replace").strip()
+                if header.endswith(" missing"):
+                    return None
+
+                parts = header.split()
+                if len(parts) != 3:
+                    self._close_batch_locked()
+                    continue
+
+                _oid, obj_type, size_str = parts
+                try:
+                    size = int(size_str)
+                except ValueError:
+                    self._close_batch_locked()
+                    continue
+
+                if size < 0:
+                    self._close_batch_locked()
+                    continue
+
+                try:
+                    payload = self._read_exact_bytes(batch_proc.stdout, size)
+                    trailer = self._read_exact_bytes(batch_proc.stdout, 1)
+                except (BrokenPipeError, OSError, ValueError):
+                    self._close_batch_locked()
+                    continue
+
+                if payload is None or trailer != b"\n":
+                    self._close_batch_locked()
+                    continue
+
+                if obj_type != "blob":
+                    return None
+                return payload.decode("utf-8", errors="replace")
+
+        # Fall back to single-shot `git show` when the batch reader cannot satisfy the query.
+        fallback = self._run_git("show", f"{rev}:{repo_path}", check=False)
+        if fallback.returncode != 0:
+            return None
+        return fallback.stdout
 
     def _run_git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
         """Execute a read-only git command scoped to `_repo_root`."""
@@ -228,7 +393,11 @@ class SubprocessGitAdapter:
 
     def read_file_at_rev(self, rev: str, repo_path: str) -> str | None:
         """Return UTF-8 text of `repo_path` at `rev`, or None if absent or unsafe."""
-        self._ensure_repository()
+        # Skip repeated repository probing while the batch subprocess is already verified alive.
+        with self._batch_lock:
+            batch_alive = self._batch_proc is not None and self._batch_proc.poll() is None
+        if not batch_alive or rev == WORKTREE_REV:
+            self._ensure_repository()
 
         # Enforce repository-root containment for live WORKTREE reads.
         if rev == WORKTREE_REV:
@@ -237,10 +406,7 @@ class SubprocessGitAdapter:
                 return None
             return resolved.read_text(encoding="utf-8", errors="replace")
 
-        proc = self._run_git("show", f"{rev}:{repo_path}", check=False)
-        if proc.returncode != 0:
-            return None
-        return proc.stdout
+        return self._read_blob_via_batch(rev, repo_path)
 
     def get_head_info(self) -> tuple[str, bool]:
         """Return `(short_head_sha, is_working_tree_dirty)`."""
