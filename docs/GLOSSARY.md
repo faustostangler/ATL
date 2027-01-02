@@ -499,3 +499,15 @@ _Avoid_: Scattered ad-hoc keys, text-only symbol list
 **Viewport Expand Graph**:
 The full-viewport canvas toggle (`#btn-expand-graph`) that temporarily expands the graph stage above surrounding chrome to maximize spatial exploration and exits cleanly on toggle or `Escape`.
 _Avoid_: Fullscreen API lock, destructive chrome removal
+
+**Continuous Semantic Zoom**:
+The camera-scale label density progression (`computeSemanticZoomTier(zoom)`) that adapts node labels across `"macro"` (`< 0.35`, concise title only), `"meso"` (`0.35..0.75`, title plus primary metric or kind), and `"micro"` (`>= 0.75`, full multi-line label with inventory) without triggering layout recomputation.
+_Avoid_: Fixed-detail zoom, relayout-on-wheel
+
+**Degree-of-Interest Neighborhood**:
+The explicit 2-hop subgraph projection activated when a Z-level exceeds `DENSE_GRAPH_DOI_THRESHOLD = 200`, centered on the focused entity or highest-degree hub and disclosed via `#doi-density-banner` (`"Showing K of N nodes (DOI 2-hop neighborhood)"`) with a `"Show all N"` toggle button.
+_Avoid_: Silent truncation, hairball dump
+
+**Hide-Edges-On-Move Guard**:
+The Cytoscape performance safeguard (`hideEdgesOnMove: true`) enabled automatically above density thresholds (`>= 200` nodes or `>= 500` edges) to hide edge geometry during active pan/zoom gestures and preserve smooth frame rates.
+_Avoid_: Always-on heavy edge redraw, manual perf mode
