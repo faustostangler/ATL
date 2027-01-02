@@ -6708,3 +6708,188 @@ def test_wave33_ooux_chrome_scented_widgets_global_legend_and_url_ssot() -> None
         ".insp-zero-line",
     ):
         assert css_token in css, f"Missing Wave 33 CSS token: {css_token}"
+
+
+def _hex_to_relative_luminance(hex_color: str) -> float:
+    """Compute WCAG 2.2 relative luminance for a #rrggbb hex color."""
+    cleaned = hex_color.lstrip("#")
+    assert len(cleaned) == 6, f"Expected 6-digit hex color, got {hex_color!r}"
+    channels = [int(cleaned[i : i + 2], 16) / 255.0 for i in (0, 2, 4)]
+    linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def _contrast_ratio(fg_hex: str, bg_hex: str) -> float:
+    """Compute WCAG 2.2 contrast ratio between two #rrggbb colors."""
+    l1 = _hex_to_relative_luminance(fg_hex)
+    l2 = _hex_to_relative_luminance(bg_hex)
+    lighter, darker = (l1, l2) if l1 >= l2 else (l2, l1)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def test_wave34_wcag_aa_contrast_audit() -> None:
+    """Enforce WCAG 2.2 AA contrast ratios on atlas.css custom properties and focus ring."""
+    css = _read_asset(CSS_PATH)
+    root_match = re.search(r":root\s*\{([^}]+)\}", css)
+    assert root_match is not None, "Missing :root block in atlas.css"
+    tokens = dict(
+        re.findall(r"(--[a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;", root_match.group(1))
+    )
+
+    for required in (
+        "--bg-canvas",
+        "--bg-surface",
+        "--bg-subtle",
+        "--text-primary",
+        "--text-secondary",
+        "--text-muted",
+        "--border-strong",
+    ):
+        assert required in tokens, f"Missing CSS token {required}"
+
+    # Verify core text tokens achieve >= 4.5:1 against canvas and surface.
+    for fg in ("--text-primary", "--text-secondary", "--text-muted"):
+        for bg in ("--bg-surface", "--bg-canvas"):
+            ratio = _contrast_ratio(tokens[fg], tokens[bg])
+            assert ratio >= 4.5, f"{fg} on {bg} contrast {ratio:.2f}:1 < 4.5:1"
+
+    sec_subtle = _contrast_ratio(tokens["--text-secondary"], tokens["--bg-subtle"])
+    assert sec_subtle >= 4.5, f"--text-secondary on --bg-subtle contrast {sec_subtle:.2f}:1 < 4.5:1"
+
+    # Verify semantic pill text/fill pairs achieve >= 4.5:1.
+    for family in ("hero", "amber", "purple", "blue", "green", "teal", "rose", "slate"):
+        fg_key = f"--{family}-text"
+        bg_key = f"--{family}-fill"
+        ratio = _contrast_ratio(tokens[fg_key], tokens[bg_key])
+        assert ratio >= 4.5, f"{fg_key} on {bg_key} contrast {ratio:.2f}:1 < 4.5:1"
+
+    # Verify functional UI boundary (--border-strong) achieves >= 3.0:1 (SC 1.4.11).
+    for bg in ("--bg-surface", "--bg-canvas"):
+        border_ratio = _contrast_ratio(tokens["--border-strong"], tokens[bg])
+        assert border_ratio >= 3.0, f"--border-strong on {bg} contrast {border_ratio:.2f}:1 < 3.0:1"
+
+    # Verify :focus-visible outline color achieves >= 3.0:1.
+    focus_match = re.search(
+        r":where\(button,[^)]+\):focus-visible\s*\{[^}]*outline:\s*[\d.]+px\s+solid\s+(#[0-9a-fA-F]{6})",
+        css,
+    )
+    assert focus_match is not None, "Missing :focus-visible outline hex color"
+    focus_hex = focus_match.group(1)
+    for bg in ("--bg-surface", "--bg-canvas"):
+        focus_ratio = _contrast_ratio(focus_hex, tokens[bg])
+        assert focus_ratio >= 3.0, f":focus-visible on {bg} contrast {focus_ratio:.2f}:1 < 3.0:1"
+
+
+def test_wave34_doi_banner_and_hover_detail_template_contract() -> None:
+    """Verify #doi-density-banner, #btn-doi-show-all, and migrated data-hover-detail pills."""
+    html = _read_asset(TEMPLATE_PATH)
+    css = _read_asset(CSS_PATH)
+    js = _read_asset(JS_PATH)
+
+    banner_match = re.search(r'<div[^>]*id="doi-density-banner"[^>]*>', html)
+    assert banner_match is not None, "Missing #doi-density-banner in template"
+    banner_tag = banner_match.group(0)
+    assert 'class="doi-density-banner"' in banner_tag
+    assert 'role="status"' in banner_tag
+    assert "hidden" in banner_tag
+    assert 'id="btn-doi-show-all"' in html
+    assert ".doi-density-banner" in css
+
+    # Migrated analytical status pills must carry data-hover-detail and no native title.
+    for pill_id in (
+        "identity-languages-pill",
+        "header-commit-pill",
+        "cycle-status-pill",
+        "rules-status-pill",
+        "dsm-rules-status-pill",
+    ):
+        pill_match = re.search(rf'<[^>]*id="{pill_id}"[^>]*>', html)
+        assert pill_match is not None, f"Missing #{pill_id}"
+        tag = pill_match.group(0)
+        assert "data-hover-detail=" in tag, f"#{pill_id} missing data-hover-detail"
+        assert "title=" not in tag, f"#{pill_id} still has competing native title"
+
+    for token in (
+        "const DENSE_GRAPH_DOI_THRESHOLD = 200;",
+        "function computeSemanticZoomTier(",
+        "function applySemanticLabelZoom(",
+        "function computeDoiNeighborhood(",
+        "hideEdgesOnMove",
+        "requestAnimationFrame",
+        "DOI 2-hop neighborhood",
+        "Use DOI focus",
+        "data-hover-detail",
+    ):
+        assert token in js, f"Missing Wave 34 JS token: {token}"
+
+
+def test_wave34_semantic_zoom_and_doi_neighborhood_node() -> None:
+    """Verify computeSemanticZoomTier and computeDoiNeighborhood behavior via Node.js."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    start = js.index("  const DENSE_GRAPH_DOI_THRESHOLD = 200;")
+    end = js.index("  // Update the explicit DOI density disclosure banner")
+    extracted = js[start:end]
+
+    script = (
+        'const assert = require("node:assert/strict");\n'
+        + extracted
+        + """
+assert.equal(computeSemanticZoomTier(0.2), "minimal");
+assert.equal(computeSemanticZoomTier(0), "minimal");
+assert.equal(computeSemanticZoomTier(Number.NaN), "minimal");
+assert.equal(computeSemanticZoomTier(0.35), "compact");
+assert.equal(computeSemanticZoomTier(0.5), "compact");
+assert.equal(computeSemanticZoomTier(0.74), "compact");
+assert.equal(computeSemanticZoomTier(0.75), "full");
+assert.equal(computeSemanticZoomTier(1.0), "full");
+
+const sampleNode = { origLabel: "ModA\\nLOC: 42\\n3 classes" };
+assert.equal(formatLabelForZoomTier(sampleNode, "minimal"), "ModA");
+assert.equal(formatLabelForZoomTier(sampleNode, "compact"), "ModA\\nLOC: 42");
+assert.equal(formatLabelForZoomTier(sampleNode, "full"), "ModA\\nLOC: 42\\n3 classes");
+
+// Small graph (<= 200 nodes): DOI mode stays inactive and all nodes remain visible.
+const smallNodes = Array.from({ length: 10 }, (_, i) => ({ data: { id: "n" + i } }));
+const smallEdges = [{ data: { source: "n0", target: "n1" } }];
+const smallDoi = computeDoiNeighborhood(smallNodes, smallEdges, "n0", 2);
+assert.equal(smallDoi.active, false);
+assert.equal(smallDoi.totalCount, 10);
+assert.equal(smallDoi.visibleCount, 10);
+assert.equal(smallDoi.focusId, "n0");
+
+// Dense graph (> 200 nodes): explicit focusId yields exact 2-hop BFS neighborhood.
+const denseNodes = Array.from({ length: 210 }, (_, i) => ({ data: { id: "n" + i } }));
+const denseEdges = [];
+for (let i = 0; i < 209; i += 1) {
+  denseEdges.push({ data: { source: "n" + i, target: "n" + (i + 1) } });
+}
+// Connect n50 to 4 extra nodes so n50 is the highest-degree hub.
+denseEdges.push({ data: { source: "n50", target: "n200" } });
+denseEdges.push({ data: { source: "n50", target: "n201" } });
+denseEdges.push({ data: { source: "n50", target: "n202" } });
+
+const focusedDoi = computeDoiNeighborhood(denseNodes, denseEdges, "n0", 2);
+assert.equal(focusedDoi.active, true);
+assert.equal(focusedDoi.focusId, "n0");
+assert.equal(focusedDoi.totalCount, 210);
+assert.equal(focusedDoi.visibleCount, 3);
+assert.deepEqual([...focusedDoi.visibleIds].sort(), ["n0", "n1", "n2"]);
+
+// Dense graph without focusId selects highest-degree hub (n50) and returns its 2-hop neighborhood.
+const hubDoi = computeDoiNeighborhood(denseNodes, denseEdges, null, 2);
+assert.equal(hubDoi.active, true);
+assert.equal(hubDoi.focusId, "n50");
+assert.equal(hubDoi.totalCount, 210);
+assert.ok(hubDoi.visibleIds.has("n50"));
+assert.ok(hubDoi.visibleIds.has("n48"));
+assert.ok(hubDoi.visibleIds.has("n52"));
+assert.ok(hubDoi.visibleIds.has("n200"));
+assert.ok(!hubDoi.visibleIds.has("n0"));
+"""
+    )
+    res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr or res.stdout
