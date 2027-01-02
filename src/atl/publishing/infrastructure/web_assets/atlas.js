@@ -1103,6 +1103,81 @@
     return "N/A";
   }
 
+  // Wave 36: Format explicit tested/total adequacy ratio (never percentage alone).
+  function formatAdequacyRatio(tested, total) {
+    if (total === null || total === undefined || Number.isNaN(Number(total))) {
+      return "N/A";
+    }
+    const denom = Math.max(0, Math.round(Number(total)));
+    if (denom === 0) return "0/0 (N/A)";
+    const num = Math.max(0, Math.round(Number(tested || 0)));
+    return `${num}/${denom}`;
+  }
+
+  // Wave 36: Format branch coverage ratio alongside explicit commit freshness state.
+  function formatBranchCoverageStatus(branchCov) {
+    if (!branchCov || typeof branchCov !== "object") {
+      return "Not measured (no artifact)";
+    }
+    const status = String(branchCov.status || "not_measured").trim().toLowerCase();
+    const freshness = String(branchCov.freshness || "none").trim().toLowerCase();
+    if (status === "not_measured" || freshness === "none") {
+      return "Not measured (no artifact)";
+    }
+    const hasBranchTotals =
+      typeof branchCov.covered === "number" && Number.isFinite(branchCov.covered)
+      && typeof branchCov.total === "number" && Number.isFinite(branchCov.total);
+    const hasLineTotals =
+      typeof branchCov.line_covered === "number" && Number.isFinite(branchCov.line_covered)
+      && typeof branchCov.line_total === "number" && Number.isFinite(branchCov.line_total);
+    const rawCommit = String(branchCov.artifact_commit || "").trim();
+    const shortCommit = rawCommit ? rawCommit.slice(0, 7) : "unknown commit";
+    if (status === "stale") {
+      const ratioPart = hasBranchTotals ? `${branchCov.covered}/${branchCov.total} · ` : "";
+      return `${ratioPart}stale (${freshness} · ${shortCommit})`;
+    }
+    if (status === "partial") {
+      if (hasBranchTotals) {
+        return `${branchCov.covered}/${branchCov.total} · partial (${freshness})`;
+      }
+      if (hasLineTotals) {
+        return `line ${branchCov.line_covered}/${branchCov.line_total} · partial (${freshness})`;
+      }
+      return `partial (${freshness})`;
+    }
+    if (status === "measured" && hasBranchTotals) {
+      return `${branchCov.covered}/${branchCov.total} · ${freshness}`;
+    }
+    if (hasBranchTotals) {
+      return `${branchCov.covered}/${branchCov.total} · ${status} (${freshness})`;
+    }
+    return "Not measured (no artifact)";
+  }
+
+  // Wave 36: Format descriptive cases-per-path ratio without claiming coverage proof.
+  function formatCasesPerPath(casesPerPath, mappedTestCases, ccSum) {
+    const paths = ccSum !== undefined && ccSum !== null ? Number(ccSum) : null;
+    if (paths === 0) {
+      return "N/A (0 paths)";
+    }
+    if (casesPerPath === null || casesPerPath === undefined) {
+      return "N/A";
+    }
+    const ratio = Number(casesPerPath);
+    if (!Number.isFinite(ratio)) {
+      return "N/A";
+    }
+    const formatted = ratio.toFixed(2);
+    if (
+      mappedTestCases !== undefined && mappedTestCases !== null
+      && Number.isFinite(Number(mappedTestCases))
+      && paths !== null && Number.isFinite(paths)
+    ) {
+      return `${formatted} (${Math.round(Number(mappedTestCases))}/${Math.round(paths)})`;
+    }
+    return formatted;
+  }
+
   function classifyHotspotBand(churn, maxCc, loc, isStub, maxScore) {
     const c = Number(churn || 0);
     const cc = Number(maxCc || 0);
@@ -1626,6 +1701,9 @@
     runtimeStatusFilter: "all",
     runtimeSearchQuery: "",
     runtimeUploadError: "",
+    liveRiskFilter: "",
+    liveRiskSortCol: "default",
+    liveRiskSortDir: "asc",
     querySpec: {
       entityKind: "module",
       combinator: "AND",
@@ -6699,6 +6777,14 @@
       { color: "#3b82f6", label: "Measured: connected method components sharing self.<attr>", glyph: "◇" },
       { color: "#94a3b8", label: "N/A: dataclass, Protocol/ABC, Enum, < 2 methods, stub, or dynamic self", dashed: true, glyph: "○" },
     ], "Each component groups eligible instance methods connected by shared attribute reads, writes, or deletes. N/A states are neutral and never quality alerts."));
+
+    body.appendChild(makeSection("Test Adequacy & Freshness", [
+      { color: "#14b8a6", label: "Measured: execution artifact matches snapshot commit (same_commit)", glyph: "●" },
+      { color: "#3b82f6", label: "Statically mapped: static-v2 AST test-to-source linkage without runtime proof", glyph: "◇" },
+      { color: "#94a3b8", label: "Not measured: denominator exists, no execution artifact (never coerced to 0%)", dashed: true, glyph: "○" },
+      { color: "#f59e0b", label: "Stale: artifact commit is ancestor, divergent, or unknown vs snapshot commit", glyph: "◆" },
+      { color: "#6366f1", label: "Controlled double: mock, patch, monkeypatch, Fake, or Stub isolating a side effect", glyph: "■" },
+    ], "All adequacy metrics disclose numerator/denominator pairs explicitly. Cases per path is descriptive only and never proof of coverage."));
 
     body.appendChild(makeSection("Effects, Config, Concurrency & Errors", [
       { color: "#10b981", label: "Pure / no observed effects", glyph: "●" },
@@ -12976,6 +13062,122 @@
       ));
     };
 
+    // Wave 36: Render neutral Test Adequacy section with explicit denominators and missing-proof lists.
+    const renderTestAdequacySection = (parent, entityData) => {
+      const ta = entityData && entityData.test_adequacy;
+      if (!ta || typeof ta !== "object") return;
+
+      const doublesCount = Number(ta.effects_with_doubles || 0);
+      const effectsValue = doublesCount > 0
+        ? `${formatAdequacyRatio(ta.effects_proven, ta.effects_total)} (${doublesCount} controlled ${doublesCount === 1 ? "double" : "doubles"})`
+        : formatAdequacyRatio(ta.effects_proven, ta.effects_total);
+      const branchCov = ta.branch_coverage && typeof ta.branch_coverage === "object"
+        ? ta.branch_coverage
+        : null;
+      const branchDetail = branchCov && branchCov.status === "stale"
+        ? `Artifact commit ${branchCov.artifact_commit || "unknown"}${branchCov.artifact_date ? ` · ${branchCov.artifact_date}` : ""}${branchCov.artifact_tool ? ` · ${branchCov.artifact_tool}` : ""}. Freshness checked via git ancestry.`
+        : branchCov && branchCov.status === "not_measured"
+          ? "No structured coverage artifact available for this snapshot. Never coerced to 0%."
+          : `Branch coverage artifact (${(branchCov && branchCov.artifact_tool) || "unknown tool"}) anchored to snapshot commit ancestry.`;
+
+      const rows = [
+        [
+          "Public functions",
+          formatAdequacyRatio(ta.public_functions_tested, ta.public_functions_total),
+          "Public functions and methods matched by static-v2 test cases (numerator/denominator).",
+        ],
+        [
+          "Public entrypoints",
+          formatAdequacyRatio(ta.public_entrypoints_tested, ta.public_entrypoints_total),
+          "Exposed public entrypoints matched by static-v2 test cases (numerator/denominator).",
+        ],
+        [
+          "Declared errors",
+          formatAdequacyRatio(ta.declared_errors_proven, ta.declared_errors_total),
+          "Declared exceptions asserted specifically via pytest.raises or assertRaises in mapped tests.",
+        ],
+        [
+          "Side effects",
+          effectsValue,
+          "Side effects exercised by mapped tests or controlled doubles (patch, monkeypatch, MagicMock, Fake/Stub).",
+        ],
+        [
+          "Branch coverage",
+          formatBranchCoverageStatus(branchCov),
+          branchDetail,
+        ],
+        [
+          "Cases per path",
+          formatCasesPerPath(ta.cases_per_path, ta.mapped_test_cases, ta.cc_sum),
+          "Descriptive ratio only (mapped_test_cases / cc_sum), never proof of coverage or branch verification.",
+        ],
+      ];
+
+      const sec = el("div", { className: "insp-section insp-test-adequacy-section" },
+        el("h4", { className: "insp-section-title", text: "Test Adequacy" }),
+        el("p", {
+          className: "insp-adequacy-subtitle",
+          text: `Mapping: ${ta.mapping_rule_version || "static-v2"} (statically mapped, non-runtime proof)`,
+        }),
+        buildMetricsTable(rows)
+      );
+
+      const makeMissingGroup = (title, items, formatMeta, formatHover) => {
+        if (!Array.isArray(items) || !items.length) return null;
+        const details = el("details", { className: "insp-adequacy-missing-group" });
+        details.appendChild(el("summary", { text: `${title} (${items.length})` }));
+        const list = el("div", { className: "insp-adequacy-missing-list" });
+        for (const item of items) {
+          const sym = String(item.symbol || item.module || item.file || "unknown");
+          const hover = formatHover ? formatHover(item) : `${item.module || ""} · ${item.file || ""}:${item.line || 1}`;
+          list.appendChild(el("button", {
+            type: "button",
+            className: "insp-adequacy-missing-row",
+            "data-hover-detail": hover,
+            onClick: () => navigateToCallableOwner(item),
+          },
+          el("span", { className: "insp-adequacy-missing-symbol mono", text: sym }),
+          el("span", { className: "insp-adequacy-missing-meta", text: formatMeta(item) })));
+        }
+        details.appendChild(list);
+        return details;
+      };
+
+      const groups = [
+        makeMissingGroup(
+          "High CC untested",
+          ta.high_cc_untested,
+          (item) => `CC ${item.cc ?? "N/A"} · ${item.file || ""}:${item.line || 1}`
+        ),
+        makeMissingGroup(
+          "Public functions missing",
+          ta.public_functions_missing,
+          (item) => `CC ${item.cc ?? "N/A"} · churn ${item.recent_churn_20 ?? 0} · fan-in ${item.fan_in ?? 0}`
+        ),
+        makeMissingGroup(
+          "Declared errors missing",
+          ta.declared_errors_missing,
+          (item) => `${item.error_type || "Error"} · ${item.file || ""}:${item.line || 1}`
+        ),
+        makeMissingGroup(
+          "Side effects missing",
+          ta.effects_missing,
+          (item) => `${item.category || "effect"} · ${item.file || ""}:${item.line || 1}`
+        ),
+        makeMissingGroup(
+          "Uncovered branches",
+          branchCov && branchCov.uncovered_branches,
+          (item) => `${item.condition || "branch"} · CC ${item.cc ?? "N/A"} · ${item.file || ""}:${item.line || 1}`
+        ),
+      ].filter(Boolean);
+
+      for (const group of groups) {
+        sec.appendChild(group);
+      }
+
+      parent.appendChild(sec);
+    };
+
     const churnState = getCommitChurnState(commit);
     if (sel.kind === "context" && commit) {
       renderDeclaredContextDoc(body, data, commit);
@@ -13028,6 +13230,7 @@
       ));
       renderCcDistributionSection(body, data);
       renderMovementAndFanSection(body, data);
+      renderTestAdequacySection(body, data);
 
       const ctxById = new Map((commit.contexts || []).map((c) => [c.id, c]));
       const outgoing = [];
@@ -13215,6 +13418,9 @@
     }
     if (sel.kind === "module" || sel.kind === "class" || sel.kind === "function" || sel.kind === "method") {
       renderMovementAndFanSection(body, data);
+    }
+    if (sel.kind === "module") {
+      renderTestAdequacySection(body, data);
     }
 
     // Wave 35: Z2 Class Structural Cohesion connected components with neutral N/A guards.
@@ -21520,8 +21726,197 @@
     }
   }
 
+  function renderLiveRiskPane() {
+    const tbody = document.getElementById("live-risk-tbody");
+    const countEl = document.getElementById("live-risk-count-summary");
+    if (!tbody) return;
+    clear(tbody);
+
+    const commit = getActiveCommit();
+    const rawRows = commit && Array.isArray(commit.live_risk_rows) ? commit.live_risk_rows : [];
+    const q = String(state.liveRiskFilter || "").trim().toLowerCase();
+
+    const filtered = rawRows.filter((row) => {
+      if (!q) return true;
+      const reasonsText = Array.isArray(row.missing_proof_reasons) ? row.missing_proof_reasons.join(" ") : "";
+      const hay = `${row.symbol || ""} ${row.module || ""} ${row.file || ""} ${row.branch_status || ""} ${reasonsText}`.toLowerCase();
+      return hay.includes(q);
+    });
+
+    const sortCol = state.liveRiskSortCol || "default";
+    const sortDir = state.liveRiskSortDir === "desc" ? -1 : 1;
+    const compareStrings = (a, b) => String(a || "").localeCompare(String(b || ""));
+    const compareNumbers = (a, b) => {
+      const na = a === null || a === undefined ? Number.NEGATIVE_INFINITY : Number(a);
+      const nb = b === null || b === undefined ? Number.NEGATIVE_INFINITY : Number(b);
+      if (na === nb) return 0;
+      return na < nb ? -1 : 1;
+    };
+
+    const sorted = filtered.slice().sort((a, b) => {
+      if (sortCol !== "default") {
+        let cmp = 0;
+        if (sortCol === "symbol") cmp = compareStrings(a.symbol || a.module, b.symbol || b.module);
+        else if (sortCol === "branch_status") cmp = compareStrings(a.branch_status, b.branch_status);
+        else if (sortCol === "reasons") {
+          cmp = compareNumbers(
+            Array.isArray(a.missing_proof_reasons) ? a.missing_proof_reasons.length : 0,
+            Array.isArray(b.missing_proof_reasons) ? b.missing_proof_reasons.length : 0
+          );
+        } else {
+          cmp = compareNumbers(a[sortCol], b[sortCol]);
+        }
+        if (cmp !== 0) return cmp * sortDir;
+      }
+      // Deterministic tie-breaker matching SPEC-0033 Section 6.1 (no composite score).
+      const rLen = (Array.isArray(b.missing_proof_reasons) ? b.missing_proof_reasons.length : 0)
+        - (Array.isArray(a.missing_proof_reasons) ? a.missing_proof_reasons.length : 0);
+      if (rLen !== 0) return rLen;
+      const ccCmp = compareNumbers(b.cc, a.cc);
+      if (ccCmp !== 0) return ccCmp;
+      const churnCmp = compareNumbers(b.recent_churn_20, a.recent_churn_20);
+      if (churnCmp !== 0) return churnCmp;
+      const fanCmp = compareNumbers(b.fan_in_direct, a.fan_in_direct);
+      if (fanCmp !== 0) return fanCmp;
+      const modCmp = compareStrings(a.module, b.module);
+      if (modCmp !== 0) return modCmp;
+      const symCmp = compareStrings(a.symbol, b.symbol);
+      if (symCmp !== 0) return symCmp;
+      return compareNumbers(a.line, b.line);
+    });
+
+    document.querySelectorAll(".live-risk-sort-btn").forEach((btn) => {
+      const th = btn.closest("th");
+      if (!th) return;
+      if (btn.dataset.sort === sortCol) {
+        th.setAttribute("aria-sort", state.liveRiskSortDir === "desc" ? "descending" : "ascending");
+      } else {
+        th.setAttribute("aria-sort", "none");
+      }
+    });
+
+    if (countEl) {
+      countEl.textContent = `${sorted.length} of ${rawRows.length} rows`;
+    }
+
+    if (!sorted.length) {
+      tbody.appendChild(el("tr", {}, el("td", {
+        colSpan: 9,
+        className: "empty-cell",
+        text: rawRows.length
+          ? "No live risk rows match the current filter."
+          : "No live risk rows available in this snapshot.",
+      })));
+      return;
+    }
+
+    const selectLiveRiskRow = (row) => {
+      if (!row || !commit) return;
+      const mods = commit.modules || [];
+      if (row.kind === "module") {
+        const mod = mods.find((m) => m.id === row.module || m.module_name === row.module || m.repo_path === row.file);
+        if (mod) {
+          selectEntity({
+            kind: "module",
+            id: mod.id,
+            name: mod.short_name || mod.module_name || mod.id,
+            module: mod.id,
+            context: mod.context,
+            data: mod,
+          });
+          return;
+        }
+      }
+      const mod = mods.find((m) => m.id === row.module || m.module_name === row.module || m.repo_path === row.file);
+      const symName = String(row.symbol || "");
+      const shortName = symName.split(".").pop();
+      if (mod) {
+        for (const fn of (mod.functions || [])) {
+          if (fn.qualified_name === symName || fn.name === symName || fn.name === shortName) {
+            selectEntity({
+              kind: "function",
+              id: fn.id || `${mod.id}::${fn.name}`,
+              name: fn.qualified_name || fn.name,
+              module: mod.id,
+              context: mod.context,
+              data: Object.assign({}, fn, { file: mod.repo_path }),
+            });
+            return;
+          }
+        }
+        for (const cls of (mod.classes || [])) {
+          for (const method of (cls.methods || [])) {
+            const qName = method.qualified_name || `${cls.name}.${method.name}`;
+            if (qName === symName || method.name === shortName) {
+              selectEntity({
+                kind: "method",
+                id: method.id || `${mod.id}::${qName}`,
+                name: qName,
+                module: mod.id,
+                context: mod.context,
+                data: Object.assign({}, method, { file: mod.repo_path }),
+              });
+              return;
+            }
+          }
+        }
+        selectEntity({
+          kind: "module",
+          id: mod.id,
+          name: mod.short_name || mod.module_name || mod.id,
+          module: mod.id,
+          context: mod.context,
+          data: mod,
+        });
+        return;
+      }
+      selectEntity({
+        kind: row.kind === "module" ? "module" : "function",
+        id: row.id || row.module || symName,
+        name: symName || row.module || "unknown",
+        module: row.module || "",
+        context: "",
+        data: row,
+      });
+    };
+
+    for (const row of sorted) {
+      const displayLabel = row.symbol ? `${row.module}::${row.symbol}` : String(row.module || row.file || "");
+      const reasons = Array.isArray(row.missing_proof_reasons) ? row.missing_proof_reasons : [];
+      const tr = el("tr", {
+        className: "live-risk-row",
+        tabindex: "0",
+        onClick: () => selectLiveRiskRow(row),
+        onKeydown: (ev) => {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            selectLiveRiskRow(row);
+          }
+        },
+      },
+      el("td", { className: "mono", text: displayLabel }),
+      el("td", { text: String(row.cc ?? "N/A") }),
+      el("td", { text: String(row.max_nesting_depth ?? "N/A") }),
+      el("td", { text: String(row.recent_churn_20 ?? "N/A") }),
+      el("td", { text: String(row.fan_in_direct ?? "N/A") }),
+      el("td", { text: String(row.errors_missing_count ?? 0) }),
+      el("td", { text: String(row.effects_missing_count ?? 0) }),
+      el("td", {}, el("span", {
+        className: "live-risk-branch-badge",
+        text: String(row.branch_status || "not_measured"),
+      })),
+      el("td", {}, reasons.length
+        ? el("div", { className: "live-risk-reasons-list" }, reasons.map((r) => el("span", {
+            className: "live-risk-reason-chip",
+            text: String(r),
+          })))
+        : el("span", { className: "insp-meta", text: "None" })));
+      tbody.appendChild(tr);
+    }
+  }
+
   function setInvestigateMode(mode) {
-    const valid = ["query", "compare", "paths", "simulate", "notebook", "effects", "config", "surface", "deps", "persistence", "events", "errors", "concurrency", "ownership", "duplication", "delivery", "runtime"];
+    const valid = ["query", "compare", "paths", "simulate", "notebook", "effects", "config", "surface", "deps", "persistence", "events", "errors", "concurrency", "ownership", "duplication", "delivery", "runtime", "live-risk"];
     const next = valid.includes(mode) ? mode : "query";
     state.investigateMode = next;
     document.querySelectorAll(".inv-mode-btn").forEach((btn) => {
@@ -21549,6 +21944,7 @@
       else if (next === "duplication") renderDuplicationPane();
       else if (next === "delivery") renderDeliveryPane();
       else if (next === "runtime") renderRuntimePane();
+      else if (next === "live-risk") renderLiveRiskPane();
     }
   }
 
@@ -23416,6 +23812,27 @@
         renderRuntimePane();
       });
     }
+
+    const liveRiskFilter = document.getElementById("live-risk-filter-input");
+    if (liveRiskFilter) {
+      liveRiskFilter.addEventListener("input", () => {
+        state.liveRiskFilter = liveRiskFilter.value || "";
+        renderLiveRiskPane();
+      });
+    }
+
+    document.querySelectorAll(".live-risk-sort-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const col = btn.dataset.sort || "default";
+        if (state.liveRiskSortCol === col) {
+          state.liveRiskSortDir = state.liveRiskSortDir === "asc" ? "desc" : "asc";
+        } else {
+          state.liveRiskSortCol = col;
+          state.liveRiskSortDir = col === "symbol" || col === "branch_status" ? "asc" : "desc";
+        }
+        renderLiveRiskPane();
+      });
+    });
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initUI);

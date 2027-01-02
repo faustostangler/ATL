@@ -869,8 +869,9 @@
                 <button type="button" class="seg-btn inv-mode-btn" data-mode="duplication" aria-pressed="false">Duplication</button>
                 <button type="button" class="seg-btn inv-mode-btn" data-mode="delivery" aria-pressed="false">Delivery</button>
                 <button type="button" class="seg-btn inv-mode-btn" data-mode="runtime" aria-pressed="false">Runtime</button>
+                <button type="button" class="seg-btn inv-mode-btn" data-mode="live-risk" aria-pressed="false">Live Risk</button>
               </div>
-              <span class="subbar-note" id="investigate-mode-hint">Deterministic query builder, neutral comparator, path discovery, cut simulation, notebook, effects, config, public surface, external dependencies, persistence, events, errors, concurrency, ownership, duplication, delivery, and runtime overlay.</span>
+              <span class="subbar-note" id="investigate-mode-hint">Deterministic query builder, neutral comparator, path discovery, cut simulation, notebook, effects, config, public surface, external dependencies, persistence, events, errors, concurrency, ownership, duplication, delivery, runtime overlay, and live risk axes.</span>
             </div>
 
             <!-- Sub-mode 1: N7 Deterministic Query Builder & Synchronized Table -->
@@ -2038,6 +2039,46 @@
                       </tr>
                     </thead>
                     <tbody id="runtime-modules-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sub-mode 18: Wave 36 Live Risk Axes (Composite-Free) -->
+            <div id="inv-pane-live-risk" class="inv-pane" role="region" aria-label="Composite-free live risk axes explorer" hidden>
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h2 class="card-title">Live Risk Axes</h2>
+                  <span class="pill pill-slate">No composite score · Raw orthogonal axes</span>
+                </div>
+                <div class="live-risk-note" role="note">
+                  Sorted strictly by user-selected column axis and deterministic tie-breakers. Missing proof counts and branch statuses remain distinct and unblended.
+                </div>
+                <div class="live-risk-filters">
+                  <label for="live-risk-filter-input" class="visually-hidden">Filter live risk rows</label>
+                  <input type="search" id="live-risk-filter-input" class="text-input" placeholder="Filter symbol, module, branch status, or reason...">
+                  <span id="live-risk-count-summary" class="live-risk-count-summary" role="status" aria-live="polite">0 rows</span>
+                </div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="table-wrap live-risk-table-wrap">
+                  <table id="live-risk-table" class="data-table live-risk-table">
+                    <caption class="visually-hidden">Callable and module live risk axes with zero hidden composite score</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col" aria-sort="none"><button type="button" class="sort-header-btn live-risk-sort-btn" data-sort="symbol">Symbol</button></th>
+                        <th scope="col" aria-sort="none"><button type="button" class="sort-header-btn live-risk-sort-btn" data-sort="cc">CC</button></th>
+                        <th scope="col" aria-sort="none"><button type="button" class="sort-header-btn live-risk-sort-btn" data-sort="max_nesting_depth">Nesting</button></th>
+                        <th scope="col" aria-sort="none"><button type="button" class="sort-header-btn live-risk-sort-btn" data-sort="recent_churn_20">Churn (20)</button></th>
+                        <th scope="col" aria-sort="none"><button type="button" class="sort-header-btn live-risk-sort-btn" data-sort="fan_in_direct">Fan-In</button></th>
+                        <th scope="col" aria-sort="none"><button type="button" class="sort-header-btn live-risk-sort-btn" data-sort="errors_missing_count">Missing Errors</button></th>
+                        <th scope="col" aria-sort="none"><button type="button" class="sort-header-btn live-risk-sort-btn" data-sort="effects_missing_count">Missing Effects</button></th>
+                        <th scope="col" aria-sort="none"><button type="button" class="sort-header-btn live-risk-sort-btn" data-sort="branch_status">Branch Status</button></th>
+                        <th scope="col" aria-sort="none"><button type="button" class="sort-header-btn live-risk-sort-btn" data-sort="reasons">Reasons</button></th>
+                      </tr>
+                    </thead>
+                    <tbody id="live-risk-tbody"></tbody>
                   </table>
                 </div>
               </div>
