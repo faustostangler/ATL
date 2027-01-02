@@ -7187,6 +7187,7 @@ button.legend-filter-btn[aria-pressed="true"] {
 
 .insp-metrics-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -7198,19 +7199,24 @@ button.legend-filter-btn[aria-pressed="true"] {
 }
 
 .insp-metrics-table th {
+  width: 42%;
   text-align: left;
   font-weight: 500;
   color: var(--text-secondary, #475569);
   padding: 4px 6px 4px 0;
   vertical-align: top;
+  overflow-wrap: anywhere;
 }
 
 .insp-metrics-table td {
+  width: 58%;
   text-align: right;
   font-weight: 600;
   color: var(--text-primary, #0f172a);
   padding: 4px 0 4px 6px;
   vertical-align: top;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .insp-zero-line {
