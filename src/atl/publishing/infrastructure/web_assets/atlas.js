@@ -15184,10 +15184,17 @@
       const evs = Array.isArray(ed.evidences) ? ed.evidences : [];
       if (evs.length > 0) {
         const firstEv = evs[0];
-        const loc = typeof firstEv === "string"
-          ? firstEv
-          : `${firstEv.file || firstEv.path || ""}:${firstEv.line || ""}`;
-        appendHoverCardRow(grid, "Evidence", evs.length > 1 ? `${loc} (+${evs.length - 1} more)` : loc);
+        let loc = "";
+        if (typeof firstEv === "string") {
+          loc = firstEv.trim();
+        } else if (firstEv && typeof firstEv === "object") {
+          const evFile = firstEv.source_path || firstEv.file || firstEv.path || firstEv.source_module || "";
+          const evLine = firstEv.lineno || firstEv.line || "";
+          loc = evFile && evLine ? `${evFile}:${evLine}` : String(evFile || evLine || "");
+        }
+        if (loc) {
+          appendHoverCardRow(grid, "Evidence", evs.length > 1 ? `${loc} (+${evs.length - 1} more)` : loc);
+        }
       }
       card.appendChild(grid);
       card.appendChild(el("div", {
@@ -15652,7 +15659,7 @@
     }
 
     // Keyboard navigation on the Blueprint Graph canvas container.
-    const graphContainer = document.getElementById("graph-cy");
+    const graphContainer = document.getElementById("cy-container") || document.getElementById("graph-cy");
     if (graphContainer) {
       if (!graphContainer.hasAttribute("tabindex")) graphContainer.setAttribute("tabindex", "0");
       graphContainer.addEventListener("keydown", (ev) => {
