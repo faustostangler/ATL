@@ -113,6 +113,8 @@ def test_synthesize_atlas_memoizes_source_reads_and_persists(tmp_path: Path) -> 
         (rev, "Makefile"): 1,
         (rev, "ci_results.json"): 1,
         (rev, "runtime_overlay.json"): 1,
+        (rev, ".atl/mutation.json"): 1,
+        (rev, ".atl/suite.json"): 1,
         (rev, "README.md"): 1,
         (rev, "CONTEXT-MAP.md"): 1,
         (rev, "docs/CONTEXT-MAP.md"): 1,

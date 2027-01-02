@@ -49,6 +49,14 @@ from atl.atlas_synthesis.domain.effects_analyzer import (
 from atl.atlas_synthesis.domain.errors import SnapshotMismatchError
 from atl.atlas_synthesis.domain.errors_analyzer import analyze_commit_errors
 from atl.atlas_synthesis.domain.events_analyzer import analyze_commit_events
+from atl.atlas_synthesis.domain.execution_artifacts import (
+    MUTATION_ARTIFACT_PATHS,
+    SUITE_ARTIFACT_PATHS,
+    aggregate_context_mutation_adequacy,
+    build_mutation_adequacy_by_module,
+    build_suite_execution,
+    parse_json_artifact,
+)
 from atl.atlas_synthesis.domain.external_deps import (
     analyze_external_dependencies,
     diff_external_dependencies,
@@ -1074,6 +1082,7 @@ def _build_commit_entry(
     root_pkg: str,
     zone_policy: ZonePolicy,
     source_lookup: SourceLookup | None,
+    ancestor_shas: set[str] | None = None,
 ) -> dict[str, Any]:
     """Serialize one commit entry matching `schema_version: "1.1"`."""
     # Parse repository coverage and architecture rule artifacts when source_lookup exists.
@@ -1628,6 +1637,42 @@ def _build_commit_entry(
         )
     live_risk_rows = build_live_risk_rows(modules_payload)
 
+    # Read optional Wave 37 mutation and suite execution artifacts offline.
+    mutation_raw: dict[str, Any] | None = None
+    suite_raw: dict[str, Any] | None = None
+    if source_lookup is not None:
+        for candidate in MUTATION_ARTIFACT_PATHS:
+            raw_text = source_lookup(snapshot.rev, candidate)
+            if raw_text is not None:
+                mutation_raw = parse_json_artifact(raw_text)
+                if mutation_raw is not None:
+                    break
+        for candidate in SUITE_ARTIFACT_PATHS:
+            raw_text = source_lookup(snapshot.rev, candidate)
+            if raw_text is not None:
+                suite_raw = parse_json_artifact(raw_text)
+                if suite_raw is not None:
+                    break
+
+    mutation_by_module = build_mutation_adequacy_by_module(
+        modules_payload,
+        mutation_raw,
+        commit.sha,
+        ancestor_shas=ancestor_shas,
+    )
+    for mod_dict in modules_payload:
+        mod_dict["mutation_adequacy"] = mutation_by_module[str(mod_dict["module_name"])]
+    for ctx_dict in contexts_payload:
+        ctx_name = str(ctx_dict["name"])
+        ctx_dict["mutation_adequacy"] = aggregate_context_mutation_adequacy(
+            [m["mutation_adequacy"] for m in modules_by_ctx.get(ctx_name, ())]
+        )
+    suite_execution_payload = build_suite_execution(
+        suite_raw,
+        commit.sha,
+        ancestor_shas=ancestor_shas,
+    )
+
     # Probe static delivery pipeline manifests, workflows, and optional runtime/CI artifacts.
     workflow_files: dict[str, str | None] = {
         path: (source_lookup(snapshot.rev, path) if source_lookup else None)
@@ -1769,6 +1814,7 @@ def _build_commit_entry(
         "delivery_map": delivery_map_payload,
         "runtime_overlay": runtime_overlay_payload,
         "live_risk_rows": live_risk_rows,
+        "suite_execution": suite_execution_payload,
         "project_docs": project_docs_payload,
     }
 
@@ -1829,6 +1875,7 @@ def build_atlas_payload(
 
     # Walk timeline unioning all parent states while keeping sibling branches isolated.
     state_by_sha: dict[str, CumulativeState] = {}
+    ancestors_by_sha: dict[str, set[str]] = {}
     public_surface_by_sha: dict[str, dict[str, Any]] = {}
     external_deps_by_sha: dict[str, dict[str, Any]] = {}
     persistence_map_by_sha: dict[str, dict[str, Any]] = {}
@@ -1855,6 +1902,11 @@ def build_atlas_payload(
         parent_shas = (
             commit.parents if commit.parents else ((commit.parent,) if commit.parent else ())
         )
+        ancestors: set[str] = set()
+        for p_sha in parent_shas:
+            ancestors.add(p_sha)
+            ancestors.update(ancestors_by_sha.get(p_sha, ()))
+        ancestors_by_sha[commit.sha] = ancestors
         parent_states = [state_by_sha[p] for p in parent_shas if p in state_by_sha]
         state = (
             CumulativeState.merge_from(parent_states) if parent_states else CumulativeState.empty()
@@ -1879,6 +1931,7 @@ def build_atlas_payload(
             root_pkg=root_pkg,
             zone_policy=policy,
             source_lookup=source_lookup,
+            ancestor_shas=ancestors,
         )
         parent_surface = public_surface_by_sha.get(parent_shas[0]) if parent_shas else None
         entry["public_surface_diff"] = (

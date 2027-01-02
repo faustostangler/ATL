@@ -7338,3 +7338,211 @@ assert.equal(formatCasesPerPath(Number.NaN, 1, 5), "N/A");
     )
     res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr or res.stdout
+
+
+def test_wave37_mutation_suite_markers_and_contrast_tokens() -> None:
+    """Verify Wave 37 JS/CSS tokens, legend entries, and safe DOM invariants."""
+    css = _read_asset(CSS_PATH)
+    js = _read_asset(JS_PATH)
+
+    assert "innerHTML" not in js
+    assert "eval(" not in js
+    assert "new Function(" not in js
+
+    for token in (
+        "function formatMutationStatus(",
+        "function formatSuiteExecutionStatus(",
+        "function collectSourceLineMarkers(",
+        "function focusSourcePreviewLine(",
+        "Mutation & Suite Execution",
+        "Surviving mutant",
+        "Uncovered branch",
+        "Stale execution artifact",
+        "Surviving mutants (",
+        "Suite execution",
+        "Slowest tests",
+        "Flaky tests",
+        "Skipped tests",
+        "source-preview-marker-mutant",
+        "source-preview-marker-branch",
+        "data-mutant-count",
+        "data-uncovered-branch",
+        "survivor-row-btn",
+    ):
+        assert token in js, f"Missing Wave 37 JS token: {token}"
+
+    for css_token in (
+        ".source-preview-line.is-surviving-mutant",
+        ".source-preview-line.is-uncovered-branch",
+        ".source-preview-line.is-marker-focused",
+        ".source-preview-marker-mutant",
+        ".source-preview-marker-branch",
+        ".source-preview-out-of-window",
+        ".suite-exec-row",
+        ".axis-tab.is-active",
+        '.tab-btn[aria-selected="true"]',
+    ):
+        assert css_token in css, f"Missing Wave 37 CSS token: {css_token}"
+
+    # Verify Wave 36 active axis-tab contrast fix avoids var(--text-primary) trap with #ffffff.
+    assert "background: #0f172a;\n  color: #f8fafc;" in css
+    assert "background: #e2e8f0;\n    color: #0f172a;" in css
+
+
+def test_wave37_mutation_suite_and_marker_helpers_node() -> None:
+    """Verify Wave 37 formatting and Source Preview marker helpers via Node.js."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    helpers = []
+    for name in (
+        "formatMutationStatus",
+        "formatSuiteExecutionStatus",
+        "collectSourceLineMarkers",
+    ):
+        match = re.search(rf"function {name}\([^)]*\)\s*\{{[\s\S]*?\n  \}}", js)
+        assert match is not None, f"{name} not found in atlas.js"
+        helpers.append(match.group(0))
+
+    script = "\n".join(
+        [
+            'const assert = require("node:assert/strict");',
+            *helpers,
+            """
+// formatMutationStatus
+assert.equal(formatMutationStatus(null), "Not measured (no artifact)");
+assert.equal(
+  formatMutationStatus({
+    status: "not_measured",
+    freshness: "none",
+    killed: null,
+    generated: null,
+    survived: null,
+  }),
+  "Not measured (no artifact)"
+);
+assert.equal(
+  formatMutationStatus({
+    status: "measured",
+    freshness: "same_commit",
+    killed: 8,
+    generated: 10,
+    survived: 2,
+  }),
+  "8/10 killed (2 survived) · same_commit"
+);
+assert.equal(
+  formatMutationStatus({
+    status: "stale",
+    freshness: "ancestor",
+    killed: 7,
+    generated: 10,
+    survived: 3,
+    artifact_commit: "abcdef1234567890",
+  }),
+  "7/10 killed (3 survived) · stale (ancestor · abcdef1)"
+);
+assert.equal(
+  formatMutationStatus({
+    status: "partial",
+    freshness: "same_commit",
+    killed: 3,
+    generated: 4,
+    survived: 1,
+    scope_files_included: 2,
+    scope_files_total: 5,
+  }),
+  "3/4 killed (1 survived) · partial (same_commit · 2/5 files)"
+);
+
+// formatSuiteExecutionStatus
+assert.equal(formatSuiteExecutionStatus(null), "Not measured (no artifact)");
+assert.equal(
+  formatSuiteExecutionStatus({
+    status: "not_measured",
+    freshness: "none",
+    total: null,
+    passed: null,
+  }),
+  "Not measured (no artifact)"
+);
+assert.equal(
+  formatSuiteExecutionStatus({
+    status: "measured",
+    freshness: "same_commit",
+    total: 50,
+    passed: 48,
+    failed: 1,
+    skipped: 1,
+    duration_seconds: 12.34,
+  }),
+  "48/50 passed · 1 failed · 1 skipped · 12.3s · same_commit"
+);
+assert.equal(
+  formatSuiteExecutionStatus({
+    status: "stale",
+    freshness: "divergent",
+    total: 20,
+    passed: 20,
+    failed: 0,
+    skipped: 0,
+    duration_seconds: 3.0,
+    artifact_commit: "1234567890abcdef",
+  }),
+  "20/20 passed · 0 failed · 0 skipped · 3.0s · stale (divergent · 1234567)"
+);
+
+// collectSourceLineMarkers
+const markers = collectSourceLineMarkers(
+  {
+    mutation_adequacy: {
+      survivors: [
+        {
+          id: "m1",
+          file: "src/app.py",
+          line: 12,
+          operator: "negate_cond",
+          symbol: "run",
+          diff_hint: "if x -> if not x",
+        },
+        {
+          id: "m2",
+          file: "src/other.py",
+          line: 5,
+          operator: "const",
+          symbol: "other",
+          diff_hint: "1 -> 2",
+        },
+      ],
+    },
+    test_adequacy: {
+      branch_coverage: {
+        uncovered_branches: [
+          { file: "./src/app.py", line: 12, condition: "x > 0", cc: 3 },
+          { file: "src/app.py", line: 20, condition: "y is None", cc: 2 },
+        ],
+      },
+    },
+  },
+  "src/app.py"
+);
+assert.equal(markers instanceof Map, true);
+assert.equal(markers.size, 2);
+const line12 = markers.get(12);
+assert.equal(line12.length, 2);
+assert.equal(line12[0].kind, "survivor");
+assert.equal(line12[0].label, "Survivor: negate_cond");
+assert.ok(line12[0].detail.includes("if x -> if not x"));
+assert.equal(line12[1].kind, "uncovered_branch");
+assert.equal(line12[1].label, "Uncovered branch");
+assert.ok(line12[1].detail.includes("x > 0"));
+assert.equal(markers.get(20).length, 1);
+assert.equal(markers.has(5), false);
+assert.equal(collectSourceLineMarkers(null, "src/app.py").size, 0);
+""",
+        ]
+    )
+    res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr or res.stdout
