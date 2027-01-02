@@ -5586,7 +5586,7 @@ def test_wave26_css_config_content_stage_and_permanent_inspector_styles() -> Non
 
 
 def test_wave27_template_lens_labels_filter_ref_and_settings_table() -> None:
-    """Verify Wave 27 template renames Hotspots lens, labels Filter by Ref, and adds Settings table."""
+    """Verify Wave 27 template renames Hotspots lens, Filter by Ref, and Settings table."""
     html = _read_asset(TEMPLATE_PATH)
 
     assert '<option value="hotspots">Hotspots</option>' in html
@@ -5608,7 +5608,10 @@ def test_wave27_js_lens_truth_ref_evidences_and_natural_levels() -> None:
         "function normalizeAnalysisScope(",
         "function formatAnalysisScopeText(",
         "function renderRefEvidencesSection(",
-        "Base structural lens · Zones from declared ZonePolicy / architecture rules (undeclared contexts remain Undeclared; names never infer layers)",
+        (
+            "Base structural lens · Zones from declared ZonePolicy / architecture rules "
+            "(undeclared contexts remain Undeclared; names never infer layers)"
+        ),
         "No comparison base (root commit)",
         "Base: parent[0]",
         "zero_cc_or_low_mass",
@@ -5634,7 +5637,7 @@ def test_wave27_js_lens_truth_ref_evidences_and_natural_levels() -> None:
 
 
 def test_wave27_js_classify_hotspot_band_unit() -> None:
-    """Execute `classifyHotspotBand` via Node.js verifying zero-CC and low-mass never return critical."""
+    """Verify `classifyHotspotBand` via Node.js: zero-CC and low-mass never return critical."""
     node_bin = shutil.which("node")
     if node_bin is None:
         pytest.skip("node binary not installed in environment")
