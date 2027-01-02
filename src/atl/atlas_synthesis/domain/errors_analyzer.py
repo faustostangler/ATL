@@ -39,6 +39,15 @@ CATCH_BEHAVIORS: tuple[str, ...] = (
     "handle",
 )
 
+ERRORS_NATURAL_LEVEL: str = "Z3 (functions, raises & handlers)"
+
+ERRORS_MARKERS_SEARCHED: tuple[str, ...] = (
+    "raise",
+    "try/except",
+    "docstring Raises:",
+    "Exception hierarchy",
+)
+
 _BROAD_EXCEPTION_NAMES: frozenset[str] = frozenset({"Exception", "BaseException"})
 _EXC_SUFFIXES: tuple[str, ...] = ("Error", "Exception", "Warning")
 _DYNAMIC_RAISE_REASON = "Dynamic exception expression cannot be resolved statically."
@@ -456,6 +465,7 @@ def analyze_commit_errors(modules: Sequence[Mapping[str, Any]]) -> dict[str, Any
     raw_classes: list[_RawClass] = []
     unresolved_external: list[dict[str, Any]] = []
     module_summaries: dict[str, dict[str, int]] = {}
+    analyzed_modules = 0
 
     for mod in sorted_modules:
         mod_name = str(mod.get("module_name", ""))
@@ -474,6 +484,8 @@ def analyze_commit_errors(modules: Sequence[Mapping[str, Any]]) -> dict[str, Any
             tree = ast.parse(source, filename=repo_path)
         except SyntaxError:
             continue
+
+        analyzed_modules += 1
 
         # Collect module-level and class-level functions and class inheritance.
         def _collect_scope(
@@ -574,6 +586,14 @@ def analyze_commit_errors(modules: Sequence[Mapping[str, Any]]) -> dict[str, Any
             "exception_hierarchy": exception_hierarchy,
             "broad_catches": broad_catches,
             "unresolved_external": unresolved_external,
+            "analysis_scope": {
+                "natural_level": ERRORS_NATURAL_LEVEL,
+                "analyzed_modules": analyzed_modules,
+                "total_modules": len(sorted_modules),
+                "analyzed_classes": len(raw_classes),
+                "analyzed_functions": len(all_records),
+                "markers_searched": list(ERRORS_MARKERS_SEARCHED),
+            },
             "summary": {
                 "total_raises": total_raises,
                 "total_catches": total_catches,
@@ -591,5 +611,7 @@ def analyze_commit_errors(modules: Sequence[Mapping[str, Any]]) -> dict[str, Any
 __all__: list[str] = [
     "CATCH_BEHAVIORS",
     "ERRORS_CAVEAT",
+    "ERRORS_MARKERS_SEARCHED",
+    "ERRORS_NATURAL_LEVEL",
     "analyze_commit_errors",
 ]

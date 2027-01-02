@@ -269,3 +269,30 @@ def test_empty_and_unparseable_sources_are_safe_and_deterministic() -> None:
         ]
     )
     assert json.dumps(result, sort_keys=True) == json.dumps(again, sort_keys=True)
+
+
+def test_persistence_analysis_scope_counts_and_natural_level() -> None:
+    """Emit analysis_scope with natural level, denominators, and searched markers."""
+    valid_src = (
+        "class Repo:\n"
+        "    def save(self, path):\n"
+        '        path.write_text("ok")\n'
+        "    def load(self, path):\n"
+        "        return path.read_text()\n"
+    )
+    result = analyze_commit_persistence(
+        [
+            _mod("atl.repo", "src/atl/repo.py", valid_src),
+            _mod("atl.empty", "src/atl/empty.py", ""),
+            _mod("atl.bad", "src/atl/bad.py", "def broken(:\n"),
+        ]
+    )
+
+    scope = result["persistence_map"]["analysis_scope"]
+    assert scope["natural_level"] == "Z1/Z3 (stores & read/write modules)"
+    assert scope["analyzed_modules"] == 1
+    assert scope["total_modules"] == 3
+    assert scope["analyzed_classes"] == 1
+    assert scope["analyzed_functions"] == 2
+    assert isinstance(scope["markers_searched"], list)
+    assert len(scope["markers_searched"]) > 0

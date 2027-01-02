@@ -40,6 +40,10 @@ MARKER_KINDS: tuple[str, ...] = (
     "class_mutable",
 )
 
+CONCURRENCY_NATURAL_LEVEL: str = "Z1/Z3 (functions, locks, threads & shared state)"
+
+CONCURRENCY_MARKERS_SEARCHED: tuple[str, ...] = MARKER_KINDS
+
 _TASK_SPAWN_APIS: frozenset[str] = frozenset(
     {
         "asyncio.create_task",
@@ -345,12 +349,21 @@ def _record_accesses_in_function(
         _visit(stmt)
 
 
-def _analyze_module(mod_name: str, repo_path: str, source: str) -> dict[str, Any] | None:
-    """Analyze a single Python module and return its concurrency record if active."""
+def _analyze_module(
+    mod_name: str,
+    repo_path: str,
+    source: str,
+) -> tuple[bool, int, int, dict[str, Any] | None]:
+    """Analyze a single Python module and return parse stats plus active concurrency record."""
     try:
         tree = ast.parse(source, filename=repo_path)
     except SyntaxError:
-        return None
+        return False, 0, 0, None
+
+    class_count = sum(1 for node in ast.walk(tree) if isinstance(node, ast.ClassDef))
+    function_count = sum(
+        1 for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    )
 
     aliases = _collect_import_aliases(tree)
     markers: list[dict[str, Any]] = []
@@ -519,7 +532,7 @@ def _analyze_module(mod_name: str, repo_path: str, source: str) -> dict[str, Any
 
     has_shared_mutable_state = bool(shared_states)
     if not (markers or shared_states):
-        return None
+        return True, class_count, function_count, None
 
     markers.sort(key=lambda item: (item["lineno"], item["kind"], item["api"], item["symbol"]))
     nearby_sync = sorted(sync_apis)
@@ -536,17 +549,22 @@ def _analyze_module(mod_name: str, repo_path: str, source: str) -> dict[str, Any
         for st in sorted(shared_states, key=lambda item: (item.lineno, item.name))
     ]
 
-    return {
-        "module": mod_name,
-        "path": repo_path,
-        "has_async": has_async,
-        "has_threads": has_threads,
-        "has_processes": has_processes,
-        "has_locks": has_locks,
-        "has_shared_mutable_state": has_shared_mutable_state,
-        "markers": markers,
-        "shared_states": serialized_states,
-    }
+    return (
+        True,
+        class_count,
+        function_count,
+        {
+            "module": mod_name,
+            "path": repo_path,
+            "has_async": has_async,
+            "has_threads": has_threads,
+            "has_processes": has_processes,
+            "has_locks": has_locks,
+            "has_shared_mutable_state": has_shared_mutable_state,
+            "markers": markers,
+            "shared_states": serialized_states,
+        },
+    )
 
 
 def analyze_commit_concurrency(modules: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -571,16 +589,24 @@ def analyze_commit_concurrency(modules: Sequence[Mapping[str, Any]]) -> dict[str
     shared_mutable_modules = 0
     total_markers = 0
     total_shared_states = 0
+    analyzed_modules = 0
+    analyzed_classes = 0
+    analyzed_functions = 0
 
     for mod in sorted_modules:
         mod_name = str(mod.get("module_name", ""))
         repo_path = str(mod.get("repo_path", ""))
         source = mod.get("source")
-        entry = (
-            _analyze_module(mod_name, repo_path, source)
-            if isinstance(source, str) and source
-            else None
-        )
+        if isinstance(source, str) and source:
+            parsed_ok, mod_classes, mod_functions, entry = _analyze_module(
+                mod_name, repo_path, source
+            )
+            if parsed_ok:
+                analyzed_modules += 1
+                analyzed_classes += mod_classes
+                analyzed_functions += mod_functions
+        else:
+            entry = None
         if entry is None:
             module_summaries[mod_name] = {
                 "has_async": False,
@@ -623,6 +649,14 @@ def analyze_commit_concurrency(modules: Sequence[Mapping[str, Any]]) -> dict[str
     return {
         "concurrency_map": {
             "by_module": by_module,
+            "analysis_scope": {
+                "natural_level": CONCURRENCY_NATURAL_LEVEL,
+                "analyzed_modules": analyzed_modules,
+                "total_modules": len(sorted_modules),
+                "analyzed_classes": analyzed_classes,
+                "analyzed_functions": analyzed_functions,
+                "markers_searched": list(CONCURRENCY_MARKERS_SEARCHED),
+            },
             "summary": {
                 "async_modules": async_modules,
                 "thread_modules": thread_modules,
@@ -640,6 +674,8 @@ def analyze_commit_concurrency(modules: Sequence[Mapping[str, Any]]) -> dict[str
 
 __all__: list[str] = [
     "CONCURRENCY_CAVEAT",
+    "CONCURRENCY_MARKERS_SEARCHED",
+    "CONCURRENCY_NATURAL_LEVEL",
     "MARKER_KINDS",
     "analyze_commit_concurrency",
 ]
