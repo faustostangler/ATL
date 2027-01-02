@@ -543,3 +543,19 @@ _Avoid_: Implicit mock credit, unverified side-effect test
 **Live Risk Axes**:
 The orthogonal, composite-free set of raw factual metrics published per row in `commit["live_risk_rows"]` (`cc`, `max_nesting_depth`, `recent_churn_20`, `last_touch_days`, `fan_in_direct`, `fan_out_direct`, `errors_missing_count`, `effects_missing_count`, `branch_status`, `uncovered_branch_count`, `missing_proof_reasons`) ordered lexicographically without any hidden weighted score.
 _Avoid_: Composite risk score, opaque health index, weighted badness rank
+
+**Mutation Adequacy Artifact**:
+A pre-generated offline report produced by a mutation testing tool (`mutmut`, Stryker, `cargo-mutants`, or normalized ATL mutation JSON) ingested into per-module and per-context `mutation_adequacy` with commit-ancestry freshness verification; absence always emits `status: "not_measured"` with `None` core totals.
+_Avoid_: Estimated mutation score, assumed fault detection, zero-filled mutation report
+
+**Surviving Mutant Evidence**:
+An immutable structured survivor record (`id`, `file`, `line`, `operator`, `symbol`, `module`, `diff_hint`) extracted from a Mutation Adequacy Artifact, rendered as a clickable Inspector row and mapped to an annotated `.source-preview-line` marker at the target `file:line`.
+_Avoid_: Unlocated mutant count, plain-text survivor dump
+
+**Suite Execution Artifact**:
+A pre-generated offline test execution report (JUnit XML with strict DTD/ENTITY rejection, `pytest-json-report`, or normalized ATL suite JSON) ingested into top-level `commit["suite_execution"]` with exact outcome totals, duration, provenance, slowest tests, skipped reasons, and commit-ancestry freshness.
+_Avoid_: Live test run log, estimated pass rate, AST test count
+
+**Suite Flakiness Window**:
+The explicit multi-run observation horizon (`divergent_runs`, `window_runs`, `window_label`) required before attributing nondeterministic behavior to any entry in `commit["suite_execution"]["flaky_tests"]`, enforcing `1 <= divergent_runs <= window_runs` with `window_runs >= 2`.
+_Avoid_: Single-run retry guess, unanchored flaky flag
