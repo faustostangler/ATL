@@ -77,6 +77,12 @@ from atl.atlas_synthesis.domain.public_surface import (
     extract_public_surface,
 )
 from atl.atlas_synthesis.domain.runtime_overlay import analyze_runtime_overlay
+from atl.atlas_synthesis.domain.test_adequacy import (
+    build_context_test_adequacy,
+    build_live_risk_rows,
+    build_module_test_adequacy,
+    detect_test_double_modules,
+)
 from atl.contracts.ast_types import (
     ClassInfo,
     FunctionInfo,
@@ -1579,6 +1585,49 @@ def _build_commit_entry(
         )
         mod_dict["ref_evidences"] = mod_ref_evidences.get(mod_name, {})
 
+    # Compute Wave 36 test adequacy denominators, branch freshness, and live risk rows.
+    test_double_modules = detect_test_double_modules(
+        snapshot.test_modules,
+        source_lookup,
+        snapshot.rev,
+    )
+    coverage_artifact: dict[str, Any] | None = (
+        {
+            "artifact_commit": "",
+            "artifact_date": coverage_report.measured_at or "",
+            "artifact_tool": coverage_report.source or "",
+            "by_path": {
+                path: {
+                    "covered": None,
+                    "total": None,
+                    "line_covered": entry.covered_lines,
+                    "line_total": entry.total_lines,
+                    "uncovered_branches": [],
+                }
+                for path, entry in coverage_report.by_path.items()
+            },
+        }
+        if coverage_report.available
+        else None
+    )
+    errors_by_function = errors_analysis["errors_map"]["by_function"]
+    modules_by_ctx: dict[str, list[dict[str, Any]]] = {}
+    for mod_dict in modules_payload:
+        mod_dict["test_adequacy"] = build_module_test_adequacy(
+            mod_dict,
+            errors_by_function=errors_by_function,
+            coverage_artifact=coverage_artifact,
+            commit_sha=commit.sha,
+            test_double_modules=test_double_modules,
+        )
+        modules_by_ctx.setdefault(str(mod_dict["context"]), []).append(mod_dict)
+    for ctx_dict in contexts_payload:
+        ctx_name = str(ctx_dict["name"])
+        ctx_dict["test_adequacy"] = build_context_test_adequacy(
+            modules_by_ctx.get(ctx_name, ()),
+        )
+    live_risk_rows = build_live_risk_rows(modules_payload)
+
     # Probe static delivery pipeline manifests, workflows, and optional runtime/CI artifacts.
     workflow_files: dict[str, str | None] = {
         path: (source_lookup(snapshot.rev, path) if source_lookup else None)
@@ -1719,6 +1768,7 @@ def _build_commit_entry(
         "duplication_map": duplication_analysis["duplication_map"],
         "delivery_map": delivery_map_payload,
         "runtime_overlay": runtime_overlay_payload,
+        "live_risk_rows": live_risk_rows,
         "project_docs": project_docs_payload,
     }
 
