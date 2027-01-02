@@ -5898,4 +5898,3 @@ assert.strictEqual(formatMetricWithDenominator(1, 4, "modules", 2), "25% (1/4 mo
     )
     res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr or res.stdout
-
