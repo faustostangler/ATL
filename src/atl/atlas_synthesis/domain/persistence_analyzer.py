@@ -43,6 +43,7 @@ ASYMMETRY_STATES: tuple[str, ...] = (
     "balanced",
     "write_only",
     "read_only",
+    "declared_only",
     "schema_mismatch",
 )
 
@@ -135,6 +136,21 @@ _CACHE_NO_INV_NOTE = (
 _CACHE_HAS_INV_NOTE = "Invalidation or TTL declaration detected in static AST."
 
 
+_MUTABLE_MAPPING_CONSTRUCTORS: frozenset[str] = frozenset({"dict", "OrderedDict", "defaultdict"})
+_EXPLICIT_CACHE_CONSTRUCTORS: frozenset[str] = frozenset(
+    {"TTLCache", "LRUCache", "LFUCache", "Cache"}
+)
+_CACHE_DECORATORS: frozenset[str] = frozenset({"lru_cache", "cache"})
+
+
+@dataclass(frozen=True, slots=True)
+class _CacheCandidate:
+    """Static metadata for one mutable cache variable or decorated function."""
+
+    invalidation_declared: bool
+    explicit_declared: bool
+
+
 @dataclass(slots=True)
 class _StoreAccumulator:
     """Mutable accumulator for one discovered persistence store."""
@@ -152,6 +168,7 @@ class _StoreAccumulator:
     writer_schemas: set[str] = field(default_factory=set)
     reader_schemas: set[str] = field(default_factory=set)
     invalidation_declared: bool = False
+    explicit_declared: bool = False
 
 
 def _dotted_name(node: ast.AST) -> str | None:
@@ -355,27 +372,91 @@ def _open_mode_is_write(call: ast.Call) -> bool:
     return False
 
 
-def _detect_cache_vars(tree: ast.Module) -> dict[str, bool]:
-    """Discover cache variables and whether their definition declares TTL/eviction."""
-    caches: dict[str, bool] = {}
-    for stmt in ast.walk(tree):
+def _classify_cache_constructor(value_node: ast.AST | None) -> tuple[bool, bool]:
+    """Return ``(is_mutable_candidate, is_explicit_cache)`` for an assignment value."""
+    if value_node is None:
+        return False, False
+    if isinstance(value_node, ast.Dict):
+        return True, False
+    if isinstance(value_node, ast.Call):
+        short_name = (_dotted_name(value_node.func) or "").rsplit(".", 1)[-1]
+        if short_name in _EXPLICIT_CACHE_CONSTRUCTORS:
+            return True, True
+        if short_name in _MUTABLE_MAPPING_CONSTRUCTORS:
+            return True, False
+    return False, False
+
+
+def _detect_cache_vars(tree: ast.Module) -> dict[str, _CacheCandidate]:
+    """Discover mutable cache variables and cache-decorated functions.
+
+    Rejects bare immutable constants (strings, numbers, booleans, None, tuples,
+    lists/sets of constants, ``frozenset(...)``, ``set(...)``) even when their
+    names contain ``CACHE``. Accepts only mutable mapping/cache constructors
+    (``{}``, ``dict()``, ``OrderedDict()``, ``defaultdict()``, ``TTLCache()``,
+    ``LRUCache()``, ``LFUCache()``, ``Cache()``) and functions decorated with
+    ``@lru_cache`` or ``@cache``.
+    """
+    caches: dict[str, _CacheCandidate] = {}
+    for node in ast.walk(tree):
+        # Detect functions decorated with `@lru_cache` or `@cache`.
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            has_cache_dec = False
+            has_inv = False
+            for dec in node.decorator_list:
+                dec_target = dec.func if isinstance(dec, ast.Call) else dec
+                short_name = (_dotted_name(dec_target) or "").rsplit(".", 1)[-1]
+                if short_name not in _CACHE_DECORATORS:
+                    continue
+                has_cache_dec = True
+                if short_name == "lru_cache":
+                    unbounded = False
+                    if isinstance(dec, ast.Call):
+                        for kw in dec.keywords:
+                            if (
+                                kw.arg == "maxsize"
+                                and isinstance(kw.value, ast.Constant)
+                                and kw.value.value is None
+                            ):
+                                unbounded = True
+                    if not unbounded:
+                        has_inv = True
+            if has_cache_dec:
+                prev = caches.get(node.name)
+                prev_inv = prev.invalidation_declared if prev else False
+                caches[node.name] = _CacheCandidate(
+                    invalidation_declared=prev_inv or has_inv,
+                    explicit_declared=True,
+                )
+            continue
+
+        # Detect assignments binding a mutable mapping or explicit cache constructor.
         target_name: str | None = None
         value_node: ast.AST | None = None
-        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
-            if isinstance(stmt.targets[0], ast.Name):
-                target_name = stmt.targets[0].id
-                value_node = stmt.value
-        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-            target_name = stmt.target.id
-            value_node = stmt.value
-        if target_name is None or "cache" not in target_name.lower():
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            if isinstance(node.targets[0], ast.Name):
+                target_name = node.targets[0].id
+                value_node = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            target_name = node.target.id
+            value_node = node.value
+        if target_name is None:
             continue
-        has_inv = caches.get(target_name, False)
+        is_mutable, is_explicit = _classify_cache_constructor(value_node)
+        if not is_mutable:
+            continue
+        if not is_explicit and "cache" not in target_name.lower():
+            continue
+        prev = caches.get(target_name)
+        has_inv = prev.invalidation_declared if prev else False
         if value_node is not None:
             val_text = _safe_unparse(value_node).lower()
             if any(hint in val_text for hint in _CACHE_INVALIDATION_HINTS):
                 has_inv = True
-        caches[target_name] = has_inv
+        caches[target_name] = _CacheCandidate(
+            invalidation_declared=has_inv,
+            explicit_declared=(prev.explicit_declared if prev else False) or is_explicit,
+        )
     return caches
 
 
@@ -462,11 +543,20 @@ def _scan_module_persistence(
     has_write = False
     has_read = False
 
-    # Pre-register declared cache variables with definition-level TTL/eviction flags.
-    for cache_name, def_inv in cache_vars.items():
+    def _ensure_cache_store(cache_name: str) -> _StoreAccumulator:
         store = _get_or_create_store(stores, name=cache_name, default_kind="cache")
-        if def_inv:
-            store.invalidation_declared = True
+        candidate = cache_vars.get(cache_name)
+        if candidate is not None:
+            if candidate.invalidation_declared:
+                store.invalidation_declared = True
+            if candidate.explicit_declared:
+                store.explicit_declared = True
+        return store
+
+    # Pre-register only explicit cache constructors and cache-decorated functions.
+    for cache_name, candidate in cache_vars.items():
+        if candidate.explicit_declared:
+            _ensure_cache_store(cache_name)
 
     # Collect `with open(...) as fh:` bindings scoped to each With block's body.
     file_handle_by_call_id: dict[int, tuple[str, bool]] = {}
@@ -532,7 +622,7 @@ def _scan_module_persistence(
                     and isinstance(tgt.value, ast.Name)
                     and tgt.value.id in cache_vars
                 ):
-                    store = _get_or_create_store(stores, name=tgt.value.id, default_kind="cache")
+                    store = _ensure_cache_store(tgt.value.id)
                     _record_site(
                         store,
                         op="write",
@@ -557,7 +647,7 @@ def _scan_module_persistence(
             and node.value.id in cache_vars
             and isinstance(node.ctx, ast.Load)
         ):
-            store = _get_or_create_store(stores, name=node.value.id, default_kind="cache")
+            store = _ensure_cache_store(node.value.id)
             _record_site(
                 store,
                 op="read",
@@ -732,7 +822,7 @@ def _scan_module_persistence(
             and isinstance(func.value, ast.Name)
             and func.value.id in cache_vars
         ):
-            store = _get_or_create_store(stores, name=func.value.id, default_kind="cache")
+            store = _ensure_cache_store(func.value.id)
             if func.attr in _CACHE_INVALIDATION_METHODS:
                 store.invalidation_declared = True
             elif func.attr in ("set", "put"):
@@ -790,7 +880,9 @@ def _compute_asymmetry(acc: _StoreAccumulator) -> str:
         return "balanced"
     if acc.writers:
         return "write_only"
-    return "read_only"
+    if acc.readers:
+        return "read_only"
+    return "declared_only"
 
 
 def analyze_commit_persistence(
@@ -843,17 +935,26 @@ def analyze_commit_persistence(
             module_roles[mod_name] = "none"
 
     stores_payload: list[dict[str, Any]] = []
+    balanced_count = 0
     write_only_count = 0
     read_only_count = 0
+    declared_only_count = 0
     schema_mismatch_count = 0
     cache_without_invalidation_count = 0
 
     for acc in sorted(stores.values(), key=lambda s: (s.name, s.store_id)):
+        # Enforce Store Evidence Threshold: skip entries with no R/W sites or explicit cache.
+        if not acc.writers and not acc.readers and not acc.explicit_declared:
+            continue
         asymmetry = _compute_asymmetry(acc)
-        if asymmetry == "write_only":
+        if asymmetry == "balanced":
+            balanced_count += 1
+        elif asymmetry == "write_only":
             write_only_count += 1
         elif asymmetry == "read_only":
             read_only_count += 1
+        elif asymmetry == "declared_only":
+            declared_only_count += 1
         elif asymmetry == "schema_mismatch":
             schema_mismatch_count += 1
 
@@ -926,8 +1027,10 @@ def analyze_commit_persistence(
         },
         "summary": {
             "total_stores": len(stores_payload),
+            "balanced_count": balanced_count,
             "write_only_count": write_only_count,
             "read_only_count": read_only_count,
+            "declared_only_count": declared_only_count,
             "schema_mismatch_count": schema_mismatch_count,
             "cache_without_invalidation_count": cache_without_invalidation_count,
             "unresolved_dynamic_count": len(unresolved_sorted),
