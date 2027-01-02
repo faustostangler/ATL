@@ -2083,3 +2083,129 @@ def test_build_atlas_payload_emits_deterministic_ref_evidences() -> None:
         for r in contexts_by_name["alpha"]["ref_evidences"]["ADR-0023"]
     )
     assert contexts_by_name["beta"]["ref_evidences"] == {}
+
+
+def test_build_atlas_payload_wave30_quality_rules_max_cc_owner_and_provisional() -> None:
+    """Verify Wave 30 quality_rules, true context complexity_max, max_cc_owner, and provisional."""
+    sha1 = "d" * 40
+    c1 = _commit(sha1, paths=("src/atl/alpha/a.py", "src/atl/alpha/b.py", "src/atl/empty.py"))
+    mod_a = ModuleSnapshot(
+        module="atl.alpha.a",
+        path="src/atl/alpha/a.py",
+        context="alpha",
+        layer="domain",
+        loc=20,
+        functions=(
+            FunctionInfo(
+                name="low_fn",
+                qualified_name="low_fn",
+                signature="() -> None",
+                lineno=10,
+                end_lineno=15,
+                complexity=2,
+            ),
+            FunctionInfo(
+                name="mid_fn",
+                qualified_name="mid_fn",
+                signature="() -> None",
+                lineno=20,
+                end_lineno=30,
+                complexity=3,
+            ),
+        ),
+    )
+    mod_b = ModuleSnapshot(
+        module="atl.alpha.b",
+        path="src/atl/alpha/b.py",
+        context="alpha",
+        layer="domain",
+        loc=30,
+        functions=(
+            FunctionInfo(
+                name="peak_fn",
+                qualified_name="peak_fn",
+                signature="() -> None",
+                lineno=42,
+                end_lineno=60,
+                complexity=9,
+            ),
+            FunctionInfo(
+                name="zeta_tied",
+                qualified_name="zeta_tied",
+                signature="() -> None",
+                lineno=5,
+                end_lineno=10,
+                complexity=9,
+            ),
+        ),
+    )
+    mod_empty = ModuleSnapshot(
+        module="atl.empty",
+        path="src/atl/empty.py",
+        context="empty",
+        layer="domain",
+        loc=1,
+    )
+    s1 = RepoSnapshot(
+        rev=sha1,
+        commit_sha=sha1,
+        modules=(mod_a, mod_b, mod_empty),
+    )
+
+    payload = build_atlas_payload(
+        commits=(c1,),
+        snapshots=(s1,),
+        deltas_list=((),),
+        repo_name="ATL",
+        root_pkg="atl",
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    assert payload["provisional_metrics"] is False
+    commit_entry = payload["commits"][0]
+    assert commit_entry["quality_rules"] == {
+        "docstring_threshold": 0.8,
+        "coverage_threshold_pct": 80.0,
+        "coverage_field": "coverage_pct",
+        "complete_rule": (
+            "mapped_tests > 0 AND docstring_coverage >= 80% "
+            "(or coverage_pct >= 80% when artifact supplied)"
+        ),
+    }
+
+    mods = {m["module_name"]: m for m in commit_entry["modules"]}
+    assert mods["atl.alpha.a"]["quality_status"] == mods["atl.alpha.a"]["quality_state"]
+    assert mods["atl.alpha.a"]["coverage_pct"] is None
+    assert mods["atl.alpha.a"]["max_cc_owner"] == {
+        "module": "atl.alpha.a",
+        "symbol": "mid_fn",
+        "file": "src/atl/alpha/a.py",
+        "line": 20,
+        "cc": 3,
+    }
+    assert mods["atl.alpha.b"]["max_cc_owner"] == {
+        "module": "atl.alpha.b",
+        "symbol": "peak_fn",
+        "file": "src/atl/alpha/b.py",
+        "line": 42,
+        "cc": 9,
+    }
+    assert mods["atl.empty"]["complexity_max"] == 0
+    assert mods["atl.empty"]["max_cc_owner"] is None
+
+    ctxs = {c["name"]: c for c in commit_entry["contexts"]}
+    alpha_ctx = ctxs["alpha"]
+    assert alpha_ctx["complexity_sum"] == 23
+    assert alpha_ctx["complexity_max"] == 9
+    assert alpha_ctx["complexity_max"] < alpha_ctx["complexity_sum"]
+    assert alpha_ctx["max_cc_owner"] == {
+        "module": "atl.alpha.b",
+        "symbol": "peak_fn",
+        "file": "src/atl/alpha/b.py",
+        "line": 42,
+        "cc": 9,
+    }
+
+    empty_ctx = ctxs["empty"]
+    assert empty_ctx["complexity_max"] == 0
+    assert empty_ctx["max_cc_owner"] is None
