@@ -411,3 +411,15 @@ _Avoid_: Blocking full-history scan, opaque background load
 **Provisional Metric**:
 An analytical count or graph metric surfaced while Progressive Ingestion is incomplete (`provisional_metrics: true` prior to `backfill` completion), explicitly flagged so viewers distinguish partial snapshots from finalized repository totals.
 _Avoid_: Unmarked partial count, silent incomplete total
+
+**Dependents (↑)**:
+The unified direction label naming entities that import, call, or rely on the selected entity (incoming dependency edges into the selected node). Replaces ambiguous `Upstream` labels across Graph, Inspector, Blast Radius, and Legend under the convention `A → B` means "`A` depends on `B`".
+_Avoid_: Upstream, ambiguous callers label
+
+**Dependencies (↓)**:
+The unified direction label naming entities that the selected entity imports, calls, or relies on (outgoing dependency edges from the selected node). Replaces ambiguous `Downstream` labels across Graph, Inspector, Blast Radius, and Legend under the convention `A → B` means "`A` depends on `B`".
+_Avoid_: Downstream, ambiguous callees label
+
+**Store Evidence Threshold**:
+The static classification requirement enforced in `persistence_analyzer.py` whereby a candidate cache or persistence symbol is emitted in `persistence_map["stores"]` only when backed by actual read/write call evidence or an explicit mutable cache constructor/decorator (`{}`, `dict()`, `OrderedDict()`, `defaultdict()`, `TTLCache()`, `LRUCache()`, `LFUCache()`, `Cache()`, `@lru_cache`, `@cache`). Bare immutable constants (such as filename strings, note strings, tuples, or frozensets) are never classified as stores, and `summary["total_stores"] == len(stores)` always holds.
+_Avoid_: Name-only cache match, constant-as-store false positive
