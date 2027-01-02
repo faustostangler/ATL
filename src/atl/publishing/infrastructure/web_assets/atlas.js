@@ -1312,6 +1312,9 @@
     blastMode: "all", // "all" | "direct" | "upstream" | "downstream"
     blastScope: null, // { entityId: string, zoomLevel: number }
     z1DepFilter: "all", // "all" | "internal" | "cross" | "cycles"
+    legendCategoryFilter: "",
+    graphExpanded: false,
+    lastInspectorEntityId: null,
     collapsedZ1Contexts: new Set(),
     expandedDenseGroups: new Set(),
     showCyclesInInspector: false,
@@ -1617,7 +1620,7 @@
     if (mismatchZoom || mismatchEntity) {
       state.blastRadius = false;
       state.blastScope = null;
-      announce("Blast Radius cleared after changing zoom level or selection.");
+      announce("Reach outlines cleared after changing zoom level or selection.");
       return true;
     }
     return false;
@@ -1663,7 +1666,7 @@
       renderUniversalLegend(document.getElementById("universal-legend-bar"), state.activeTab, getActiveCommit());
     }
     if (typeof renderInspector === "function") renderInspector();
-    if (typeof announce === "function") announce("Selection and Blast Radius cleared.");
+    if (typeof announce === "function") announce("Selection cleared.");
   }
 
   function isModuleGenerated(mod) {
@@ -3612,11 +3615,9 @@
     if (brandNode && !brandNode.textContent.trim()) brandNode.textContent = "ATL";
     const titleNode = document.getElementById("atlas-title");
     if (titleNode) titleNode.textContent = repoLabel;
-    const selfBadge = document.getElementById("identity-self-badge");
-    if (selfBadge) selfBadge.hidden = !selfView;
     const langPill = document.getElementById("identity-languages-pill");
     if (langPill) langPill.textContent = detectedLangs.join(" · ") || "Unknown";
-    document.title = `${repoLabel}${selfView ? " (Self-view)" : ""} | Code Atlas`;
+    document.title = `${repoLabel} | Code Atlas`;
 
     // Sync controls to reset state without duplicating listeners.
     const diffToggleBtn = document.getElementById("btn-diff-toggle");
@@ -3851,6 +3852,8 @@
       extBoundaryChk.checked = Boolean(state.showExternalBoundary);
       extBoundaryChk.addEventListener("change", () => {
         state.showExternalBoundary = extBoundaryChk.checked;
+        syncAtlasHashState();
+        updateGraphFilterCounts(getActiveCommit());
         renderBlueprintGraph();
       });
     }
@@ -4094,6 +4097,8 @@
     if (z1DepSel) {
       z1DepSel.addEventListener("change", () => {
         state.z1DepFilter = z1DepSel.value || "all";
+        syncAtlasHashState();
+        updateGraphFilterCounts(getActiveCommit());
         renderBlueprintGraph();
       });
     }
@@ -4965,6 +4970,7 @@
 
   function setMode(mode) {
     state.mode = mode;
+    if (typeof syncAtlasHashState === "function") syncAtlasHashState();
     const diffToggleBtn = document.getElementById("btn-diff-toggle");
     if (diffToggleBtn) diffToggleBtn.setAttribute("aria-pressed", String(mode === "diff"));
     const diffPickers = document.getElementById("diff-pickers");
@@ -5331,11 +5337,19 @@
     syncAtlasHashState();
   }
 
-  // ── Wave 19b: URL Hash State Serialization & Saved Views (P2-03 / ATLAS-D03) ─
+  // ── Wave 19b / Wave 33: Complete URL Hash State Serialization & Saved Views ─
   function serializeAtlasHashState(stateObj, commit) {
     const s = stateObj && typeof stateObj === "object" ? stateObj : {};
     const scope = s.scope && typeof s.scope === "object" ? s.scope : {};
     const sha = commit && (commit.short_sha || (commit.sha ? String(commit.sha).slice(0, 7) : ""));
+    const modeVal = s.mode === "diff" ? "diff" : "snapshot";
+    const baseRaw = s.diffBase !== undefined && s.diffBase !== null && s.diffBase !== ""
+      ? String(s.diffBase)
+      : (modeVal === "diff" && Number.isFinite(Number(s.baseIndex)) ? String(Math.trunc(Number(s.baseIndex))) : "");
+    const targetRaw = s.diffTarget !== undefined && s.diffTarget !== null && s.diffTarget !== ""
+      ? String(s.diffTarget)
+      : (modeVal === "diff" && Number.isFinite(Number(s.targetIndex)) ? String(Math.trunc(Number(s.targetIndex))) : "");
+    const lfiltRaw = String(s.legendCategoryFilter || s.legendFilter || "");
     const params = [
       ["v", "1"],
       ["tab", s.activeTab || "panel-graph"],
@@ -5352,6 +5366,12 @@
       ["gen", s.includeGenerated ? "1" : "0"],
       ["stubs", s.showStubs === false ? "0" : "1"],
       ["inv", s.investigateMode || "query"],
+      ["mode", modeVal],
+      ["base", baseRaw],
+      ["target", targetRaw],
+      ["ext", s.showExternalBoundary ? "1" : "0"],
+      ["dep", s.z1DepFilter || "all"],
+      ["lfilt", lfiltRaw],
     ];
     return "#" + params.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`).join("&");
   }
@@ -5360,6 +5380,7 @@
     const raw = String(hashStr || "").trim().replace(/^#/, "");
     if (!raw) return null;
     const out = {};
+    const validDep = new Set(["all", "internal", "cross", "cycles"]);
     for (const pair of raw.split("&")) {
       if (!pair) continue;
       const eq = pair.indexOf("=");
@@ -5379,10 +5400,17 @@
         out.gen = v === "1" || v === "true";
       } else if (k === "stubs") {
         out.stubs = !(v === "0" || v === "false");
+      } else if (k === "ext") {
+        out.ext = v === "1" || v === "true";
+      } else if (k === "mode") {
+        out.mode = v === "diff" ? "diff" : "snapshot";
+      } else if (k === "dep") {
+        out.dep = validDep.has(v) ? v : "all";
       } else if (
         k === "v" || k === "tab" || k === "lens" || k === "ctx" ||
         k === "mod" || k === "cls" || k === "branch" || k === "sha" ||
-        k === "sel" || k === "size" || k === "attn" || k === "inv"
+        k === "sel" || k === "size" || k === "attn" || k === "inv" ||
+        k === "base" || k === "target" || k === "lfilt"
       ) {
         out[k] = v;
       }
@@ -5505,6 +5533,60 @@
       state.showStubs = parsed.stubs;
       const stubChk = document.getElementById("chk-show-stubs");
       if (stubChk) stubChk.checked = parsed.stubs;
+    }
+
+    if (typeof parsed.ext === "boolean") {
+      state.showExternalBoundary = parsed.ext;
+      const extChk = document.getElementById("chk-show-external-boundary");
+      if (extChk) extChk.checked = parsed.ext;
+    }
+
+    if (parsed.dep) {
+      state.z1DepFilter = parsed.dep;
+      const depSel = document.getElementById("z1-dep-filter");
+      if (depSel) depSel.value = parsed.dep;
+    }
+
+    if (typeof parsed.lfilt === "string") {
+      state.legendCategoryFilter = parsed.lfilt;
+    }
+
+    if (parsed.mode === "diff" || parsed.mode === "snapshot") {
+      state.mode = parsed.mode;
+      const diffToggleBtn = document.getElementById("btn-diff-toggle");
+      const diffPickers = document.getElementById("diff-pickers");
+      if (diffToggleBtn) diffToggleBtn.setAttribute("aria-pressed", String(state.mode === "diff"));
+      if (diffPickers) diffPickers.hidden = state.mode !== "diff";
+    }
+
+    const resolveCommitRef = (ref) => {
+      if (!ref) return null;
+      const asStr = String(ref).trim().toLowerCase();
+      if (/^\d+$/.test(asStr)) {
+        const idx = Number(asStr);
+        return commits.find((c) => c.index === idx) || null;
+      }
+      return commits.find((c) => {
+        const s = String(c.sha || "").toLowerCase();
+        const ss = String(c.short_sha || "").toLowerCase();
+        return ss === asStr || (s && s.startsWith(asStr));
+      }) || null;
+    };
+    if (parsed.base) {
+      const baseCommit = resolveCommitRef(parsed.base);
+      if (baseCommit) {
+        state.baseIndex = baseCommit.index;
+      } else {
+        missing.push(`base commit "${parsed.base}"`);
+      }
+    }
+    if (parsed.target) {
+      const targetCommit = resolveCommitRef(parsed.target);
+      if (targetCommit) {
+        state.targetIndex = targetCommit.index;
+      } else {
+        missing.push(`target commit "${parsed.target}"`);
+      }
     }
 
     if (parsed.branch) {
@@ -5896,12 +5978,105 @@
   }
 
   function renderShowStubsLabel(commit) {
-    const labelEl = document.getElementById("show-stubs-label");
-    if (!labelEl) return;
-    const mods = getVisibleModules(commit);
+    updateGraphFilterCounts(commit);
+  }
+
+  function updateGraphFilterCounts(commit) {
+    const c = commit || getActiveCommit();
+    const mods = c ? getVisibleModules(c) : [];
     const stubCount = mods.filter((m) => !m.is_populated).length;
-    labelEl.textContent = `Show Stubs (${stubCount} empty/init files)`;
-    labelEl.title = "Stubs are modules with zero extracted classes, functions, constants, or type aliases (e.g. package __init__.py files)";
+    const labelEl = document.getElementById("show-stubs-label");
+    if (labelEl) {
+      labelEl.textContent = state.showStubs === false
+        ? `Show Stubs (${stubCount} hidden)`
+        : `Show Stubs (${stubCount})`;
+      labelEl.title = "Stubs are modules with zero extracted classes, functions, constants, or type aliases (e.g. package __init__.py files)";
+    }
+
+    const extPkgs = (c && c.external_deps && Array.isArray(c.external_deps.packages))
+      ? c.external_deps.packages.filter((p) => {
+        if (!p || !p.name) return false;
+        const isDirect = p.direct === true || p.is_direct === true || p.relation === "direct";
+        return isDirect && String(p.scope || "").toLowerCase() === "production";
+      })
+      : [];
+    const extLabelEl = document.getElementById("show-external-boundary-label");
+    if (extLabelEl) {
+      extLabelEl.textContent = `External Boundary (${extPkgs.length})`;
+    }
+
+    const attSel = document.getElementById("attention-filter-select");
+    if (attSel && c) {
+      const popMods = mods.filter((m) => m.is_populated);
+      let hotCount = 0;
+      let dormantCount = 0;
+      let riskDormCount = 0;
+      let orphanCount = 0;
+      let frozenCount = 0;
+      for (const m of popMods) {
+        const flags = typeof classifyAttentionFlags === "function" ? classifyAttentionFlags(m, c) : null;
+        if (flags) {
+          if (flags.isHotspot) hotCount += 1;
+          if (flags.isDormant) dormantCount += 1;
+          if (flags.isRiskDormancy) riskDormCount += 1;
+          if (flags.isOrphan) orphanCount += 1;
+          if (flags.isFrozen) frozenCount += 1;
+        } else {
+          const hs = computeHotspotScore(m, "module");
+          if (hs && hs.score > 0 && Number(m.loc || 0) >= 10) hotCount += 1;
+        }
+      }
+      const optLabels = {
+        all: `All entities (${mods.length})`,
+        hotspots: `Hotspots (${hotCount})`,
+        dormant: `All Dormant (${dormantCount})`,
+        risk_dormancy: `Risk Dormancy (${riskDormCount})`,
+        orphans: `Structural Orphans (${orphanCount})`,
+        hide_frozen: `Hide Frozen (${Math.max(0, mods.length - frozenCount)})`,
+      };
+      for (const opt of Array.from(attSel.options)) {
+        if (optLabels[opt.value]) opt.textContent = optLabels[opt.value];
+      }
+    }
+
+    const z1DepSel = document.getElementById("z1-dep-filter");
+    if (z1DepSel && c) {
+      const modById = new Map((c.modules || []).map((m) => [m.id, m]));
+      const edges = (c.edges && Array.isArray(c.edges.module_deps)) ? c.edges.module_deps : [];
+      const cycleInfo = typeof computeCycleInfo === "function" ? computeCycleInfo(c, 1) : { edgeSet: new Set() };
+      let internalCount = 0;
+      let crossCount = 0;
+      let cycleCount = 0;
+      for (const e of edges) {
+        const s = e.source || e[0];
+        const t = e.target || e[1];
+        if (!s || !t || s === t) continue;
+        const sm = modById.get(s);
+        const tm = modById.get(t);
+        if (sm && tm && normCtx(sm.context) === normCtx(tm.context)) internalCount += 1;
+        else crossCount += 1;
+        if (cycleInfo.edgeSet && cycleInfo.edgeSet.has(`${s}->${t}`)) cycleCount += 1;
+      }
+      const depLabels = {
+        all: `All dependencies (${edges.length})`,
+        internal: `Internal to context (${internalCount})`,
+        cross: `Cross-context only (${crossCount})`,
+        cycles: `Cycles only (${cycleCount})`,
+      };
+      for (const opt of Array.from(z1DepSel.options)) {
+        if (depLabels[opt.value]) opt.textContent = depLabels[opt.value];
+      }
+    }
+
+    const filtersBtn = document.getElementById("btn-graph-filters");
+    if (filtersBtn) {
+      let activeCount = 0;
+      if (state.showStubs === false) activeCount += 1;
+      if (state.showExternalBoundary) activeCount += 1;
+      if (state.attentionFilter && state.attentionFilter !== "all") activeCount += 1;
+      if (state.z1DepFilter && state.z1DepFilter !== "all") activeCount += 1;
+      filtersBtn.textContent = `Filters (${activeCount} active)`;
+    }
   }
 
   function collectExportLegendEntries(viewKind, commit) {
@@ -6113,20 +6288,97 @@
     return { title, subtitle, swatches };
   }
 
+  function getLegendShapeGlyph(label, dashed) {
+    const low = String(label || "").toLowerCase();
+    if (dashed || low.includes("stub") || low.includes("unchanged") || low.includes("external")) return "◇";
+    if (low.includes("cycle") || low.includes("violation") || low.includes("removed") || low.includes("error")) return "▲";
+    if (low.includes("hotspot") || low.includes("modified") || low.includes("risk")) return "◆";
+    if (low.includes("complete") || low.includes("added") || low.includes("pure")) return "●";
+    return "■";
+  }
+
+  function applyLegendCategoryFilterToCy() {
+    if (!cyInstance || cyInstance.destroyed()) return;
+    const key = String(state.legendCategoryFilter || "").trim().toLowerCase();
+    cyInstance.batch(() => {
+      cyInstance.nodes("[!isGroup]").forEach((n) => {
+        if (!key) {
+          n.removeClass("legend-dimmed");
+          n.style("opacity", 1);
+          return;
+        }
+        const label = String(n.data("label") || "").toLowerCase();
+        const isCycle = Boolean(n.data("isCycle"));
+        const isExt = Boolean(n.data("isExternalBoundary"));
+        const entity = n.data("entity") || {};
+        const data = entity.data || {};
+        const isStub = data.is_stub === true || data.is_populated === false;
+        let matches = false;
+        if (key.includes("cycle")) matches = isCycle;
+        else if (key.includes("external")) matches = isExt;
+        else if (key.includes("stub") || key.includes("empty")) matches = isStub;
+        else if (key.includes("violation")) matches = n.hasClass("violation-node");
+        else if (label.includes(key)) matches = true;
+        else if (data.layer && String(data.layer).toLowerCase().includes(key)) matches = true;
+        else if (data.zone && String(data.zone).toLowerCase().includes(key)) matches = true;
+        n.toggleClass("legend-dimmed", !matches);
+        n.style("opacity", matches ? 1 : 0.22);
+      });
+    });
+  }
+
+  function countLegendMatches(label, viewKind) {
+    if (viewKind !== "panel-graph" || !cyInstance || cyInstance.destroyed()) return null;
+    const key = String(label || "").toLowerCase();
+    let count = 0;
+    cyInstance.nodes("[!isGroup]").forEach((n) => {
+      const nLabel = String(n.data("label") || "").toLowerCase();
+      const entity = n.data("entity") || {};
+      const data = entity.data || {};
+      if (key.includes("cycle") && n.data("isCycle")) count += 1;
+      else if (key.includes("external") && n.data("isExternalBoundary")) count += 1;
+      else if ((key.includes("stub") || key.includes("empty")) && (data.is_stub === true || data.is_populated === false)) count += 1;
+      else if (data.layer && key.includes(String(data.layer).toLowerCase())) count += 1;
+      else if (data.zone && key.includes(String(data.zone).toLowerCase())) count += 1;
+      else if (key.includes("domain") && nLabel.includes("domain")) count += 1;
+    });
+    return count;
+  }
+
   function renderUniversalLegend(container, viewKind, commit) {
     if (!container) return;
     clear(container);
 
     const legend = collectExportLegendEntries(viewKind, commit);
-    const swatches = legend.swatches.map((sw) =>
-      el("span", { className: "legend-item" },
+    const activeFilter = String(state.legendCategoryFilter || "").toLowerCase();
+    const swatches = legend.swatches.map((sw) => {
+      const filterKey = String(sw.label || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+      const isPressed = Boolean(activeFilter && activeFilter === filterKey);
+      const count = countLegendMatches(sw.label, viewKind);
+      const glyph = getLegendShapeGlyph(sw.label, sw.dashed);
+      return el("button", {
+        type: "button",
+        className: "legend-item legend-filter-btn",
+        "aria-pressed": String(isPressed),
+        "data-legend-key": filterKey,
+        title: `Toggle filter: ${sw.label}`,
+        onClick: () => {
+          state.legendCategoryFilter = state.legendCategoryFilter === filterKey ? "" : filterKey;
+          syncAtlasHashState();
+          renderUniversalLegend(container, viewKind, getActiveCommit());
+          applyLegendCategoryFilterToCy();
+        },
+      },
         el("span", {
           className: sw.dashed ? "legend-swatch legend-swatch-dashed" : "legend-swatch",
           style: sw.dashed ? "" : `background:${sw.color}`,
+          "aria-hidden": "true",
         }),
-        sw.label
-      )
-    );
+        el("span", { className: "legend-shape-glyph", text: glyph, "aria-hidden": "true" }),
+        el("span", { text: sw.label }),
+        count !== null ? el("span", { className: "legend-chip-count", text: `(${count})` }) : null
+      );
+    });
 
     container.appendChild(el("span", { className: "legend-question", text: legend.title }));
     if (swatches.length) {
@@ -6135,6 +6387,76 @@
     if (legend.subtitle) {
       container.appendChild(el("span", { className: "legend-scale-note", text: legend.subtitle }));
     }
+  }
+
+  function renderGlobalLegendDialog(commit) {
+    const body = document.getElementById("global-legend-body");
+    if (!body) return;
+    clear(body);
+    const activeLegend = collectExportLegendEntries(state.activeTab, commit);
+
+    const makeSection = (title, entries, note) => {
+      const sec = el("section", { className: "global-legend-section" });
+      sec.appendChild(el("h2", { className: "global-legend-section-title", text: title }));
+      const grid = el("div", { className: "global-legend-grid" });
+      for (const item of entries) {
+        grid.appendChild(el("div", { className: "global-legend-entry" },
+          el("span", {
+            className: item.dashed ? "legend-swatch legend-swatch-dashed" : "legend-swatch",
+            style: item.dashed ? "" : `background:${item.color}`,
+            "aria-hidden": "true",
+          }),
+          el("span", { className: "legend-shape-glyph", text: item.glyph || getLegendShapeGlyph(item.label, item.dashed), "aria-hidden": "true" }),
+          el("span", { text: item.label })
+        ));
+      }
+      sec.appendChild(grid);
+      if (note) sec.appendChild(el("p", { className: "global-legend-note", text: note }));
+      return sec;
+    };
+
+    body.appendChild(makeSection("Boxes & Edges", [
+      { color: "#e0f2fe", label: "Territory / Context (Z0)", glyph: "▢" },
+      { color: "#ffffff", label: "Module (Z1)", glyph: "□" },
+      { color: "#ede9fe", label: "Type / Class (Z2)", glyph: "◇" },
+      { color: "#f0fdfa", label: "External Boundary", dashed: true, glyph: "◇" },
+      { color: "#64748b", label: "Solid dependency (A → B)", glyph: "→" },
+      { color: "#dc2626", label: "Cycle SCC edge", glyph: "↻" },
+      { color: "#be123c", label: "Forbidden rule violation", glyph: "▲" },
+      { color: "#7c3aed", label: "Missing expected rule", dashed: true, glyph: "…" },
+    ], "Double-click compound boxes to drill down across Z0 Territories, Z1 Modules, Z2 Types, and Z3 Calls."));
+
+    body.appendChild(makeSection(
+      `Active Lens: ${LENS_LABELS_W26[state.lens] || state.lens}`,
+      activeLegend.swatches.map((s) => ({ color: s.color, label: s.label, dashed: s.dashed })),
+      activeLegend.subtitle || "Active lens fill colors remain intact when selecting a node; reach appears as outlines and badges."
+    ));
+
+    body.appendChild(makeSection("Metrics & Buckets", [
+      { color: "#f59e0b", label: "Hotspot Score = Churn × Max CC", glyph: "◆" },
+      { color: "#3b82f6", label: "Max CC: peak callable complexity", glyph: "■" },
+      { color: "#14b8a6", label: "Populated / Total files (n / m)", glyph: "●" },
+      { color: "#94a3b8", label: "N/A = unmeasured (distinct from 0)", dashed: true, glyph: "○" },
+    ], "Zero-CC, stubs, and low-mass modules (LOC < 10) never receive Critical hotspot classification."));
+
+    body.appendChild(makeSection("Effects, Config, Concurrency & Errors", [
+      { color: "#10b981", label: "Pure / no observed effects", glyph: "●" },
+      { color: "#f59e0b", label: "I/O or Config reference", glyph: "◆" },
+      { color: "#6366f1", label: "Async / Threads / Locks", glyph: "⚡" },
+      { color: "#ef4444", label: "AST Raise / Broad Catch", glyph: "▲" },
+    ], "Empty sections in the Inspector collapse to a single line showing the analyzed denominator."));
+
+    body.appendChild(makeSection("Relation Directions", [
+      { color: "#f59e0b", label: "↑ Dependents (import/reach selected)", glyph: "↑" },
+      { color: "#3b82f6", label: "↓ Dependencies (relied on by selected)", glyph: "↓" },
+    ], "Arrow A → B means A depends on B."));
+
+    body.appendChild(makeSection("Timeline Ingestion States", [
+      { color: "#10b981", label: "Ready (fully indexed)", glyph: "●" },
+      { color: "#94a3b8", label: "Queued (pending backfill)", dashed: true, glyph: "○" },
+      { color: "#f59e0b", label: "Partial (provisional metrics)", glyph: "◆" },
+      { color: "#ef4444", label: "Failed (check diagnostics)", glyph: "▲" },
+    ], "Static HTML bundles show pre-indexed snapshots; Workspace Server updates timeline nodes live."));
   }
 
   function appendInlineMarkdown(parent, text) {
@@ -7054,7 +7376,8 @@
     }
 
     if (pill) {
-      const zLabel = `Z${state.zoomLevel}`;
+      const zNames = ["Z0 Territories", "Z1 Modules", "Z2 Types", "Z3 Calls"];
+      const zLabel = zNames[state.zoomLevel] || `Z${state.zoomLevel}`;
       const scopePart = state.scope.cls
         ? state.scope.cls
         : state.scope.module
@@ -7063,6 +7386,24 @@
             ? normCtx(state.scope.context)
             : "All";
       const selCount = state.selectedIds.length;
+      if (state.zoomLevel === 3 && state.activeTab === "panel-graph" && commit) {
+        let mods = getVisibleModules(commit).filter((m) => state.showStubs || m.is_populated);
+        if (state.scope.module) mods = mods.filter((m) => m.id === state.scope.module);
+        else if (state.scope.context) mods = mods.filter((m) => normCtx(m.context) === normCtx(state.scope.context));
+        let totalCallables = 0;
+        for (const m of mods) {
+          for (const cls of m.classes || []) {
+            if (state.scope.cls && cls.name !== state.scope.cls) continue;
+            totalCallables += (cls.methods || []).length;
+          }
+          if (!state.scope.cls) totalCallables += (m.functions || []).length;
+        }
+        const plottedCount = cyInstance && !cyInstance.destroyed()
+          ? cyInstance.nodes("[!isGroup][!isDenseMore]").length
+          : Math.min(36, totalCallables);
+        pill.textContent = `Calls: ${plottedCount} / ${totalCallables} plotted · ${scopePart}`;
+        return;
+      }
       const selPart = selCount > 1
         ? `Sel: ${selCount} boxes`
         : state.selected
@@ -7182,7 +7523,13 @@
         const docSummary = c.doc && c.doc.summary && c.doc.status !== "undeclared"
           ? trunc(c.doc.summary, 42)
           : "No description declared";
-        let label = `${displayCtxName}\n${docSummary}\n${c.populated_files || 0}/${c.files || 0} files · ${c.loc || 0} LOC`;
+        const ctxModNames = getVisibleModules(commit)
+          .filter((m) => normCtx(m.context) === normCtx(c.id))
+          .map((m) => String(m.short_name || m.module_name || m.id).split(".").pop());
+        const invPreview = ctxModNames.slice(0, 3).join(", ");
+        const invOverflow = ctxModNames.length > 3 ? ` +${ctxModNames.length - 3} more` : "";
+        const invLine = ctxModNames.length ? `\nModules: ${invPreview}${invOverflow}` : "";
+        let label = `${displayCtxName}\n${docSummary}\n${c.populated_files || 0}/${c.files || 0} files · ${c.loc || 0} LOC${invLine}`;
         let nodeStyle = lensStyle(c, "context", commit, diff);
         if (state.lens === "persistence" || state.lens === "errors" || state.lens === "concurrency") {
           const ctxMods = getVisibleModules(commit).filter((m) => normCtx(m.context) === normCtx(c.id));
@@ -7412,7 +7759,11 @@
               ? `${ck} · ${m.layer || "module"}\n${base}`
               : rawShort;
             const isCycleNode = cycleInfo.nodeSet.has(m.id);
-            const label = `${titleLine}\n${m.loc || 0} LOC · ${ccInfo.maxText}`;
+            const rawTypes = (m.classes || []).map((cl) => cl.name).concat((m.functions || []).map((fn) => `${fn.name}()`));
+            const invPreview = rawTypes.slice(0, 2).join(", ");
+            const invOverflow = rawTypes.length > 2 ? ` +${rawTypes.length - 2} more` : "";
+            const invLine = rawTypes.length ? `\n${invPreview}${invOverflow}` : "";
+            const label = `${titleLine}\n${m.loc || 0} LOC · ${ccInfo.maxText}${invLine}`;
             addNode(
               m.id,
               pid,
@@ -7630,7 +7981,11 @@
         addParent(pid, m.short_name || m.module_name);
         const scMeta = settingsByKey.get(`${m.module_name || m.id}::${cls.name}`) || settingsByKey.get(`${m.id}::${cls.name}`) || null;
         const stubTag = scMeta && scMeta.is_stub ? " [definition_stub]" : (scMeta ? " [Settings]" : "");
-        const label = `${cls.name}${stubTag}\n${cls.kind || "class"} · ${(cls.fields || []).length}f/${(cls.methods || []).length}m`;
+        const memberNames = (cls.methods || []).map((mt) => mt.name).concat((cls.fields || []).map((fd) => fd.name));
+        const memberPreview = memberNames.slice(0, 2).join(", ");
+        const memberOverflow = memberNames.length > 2 ? ` +${memberNames.length - 2} more` : "";
+        const memberLine = memberNames.length ? `\n${memberPreview}${memberOverflow}` : "";
+        const label = `${cls.name}${stubTag}\n${cls.kind || "class"} · ${(cls.fields || []).length}f/${(cls.methods || []).length}m${memberLine}`;
         const z2Style = scMeta && scMeta.is_stub && state.lens === "config"
           ? CONFIG_ROLE_META.definition_stub
           : lensStyle(cls, "class", commit, diff);
@@ -11477,7 +11832,7 @@
   function renderDeclaredContextDoc(body, data, commit) {
     const doc = data && data.doc;
     const section = el("div", { className: "insp-section" },
-      el("h4", { className: "insp-section-title", text: "Declared Documentation (B1)" })
+      el("h4", { className: "insp-section-title", text: "Declared Documentation" })
     );
     if (!doc || doc.status === "undeclared") {
       const rootPkg = payload.root_pkg ? `${payload.root_pkg}/` : "";
@@ -11693,7 +12048,7 @@
 
     const filterDecl = `Assets ${state.includeGenerated ? "included" : "excluded"} · Stubs ${state.showStubs ? "shown" : "hidden"}`;
     const section = el("div", { className: "insp-section" },
-      el("h4", { className: "insp-section-title", text: "Relational Summary (B4)" }),
+      el("h4", { className: "insp-section-title", text: "Relational Summary" }),
       el("div", { className: "blast-summary-grid" },
         el("div", { className: "blast-stat-card is-down" }, el("span", { text: `Direct dependencies: ${union.directDown}` }), el("span", { text: `Additional transitive dependencies: ${union.transitiveDown}` })),
         el("div", { className: "blast-stat-card is-up" }, el("span", { text: `Direct dependents: ${union.directUp}` }), el("span", { text: `Additional transitive dependents: ${union.transitiveUp}` }))
@@ -11869,7 +12224,17 @@
     syncInspectorCompareButton();
     const titleEl = document.getElementById("inspector-title");
     const body = document.getElementById("inspector-body");
+    const nextEntityKey = state.activeDocId
+      ? `doc:${state.activeDocId}`
+      : state.activeProjectDocKey
+        ? `pdoc:${state.activeProjectDocKey}`
+        : state.selected
+          ? `ent:${state.selected.id}`
+          : "home";
+    const entityChanged = state.lastInspectorEntityId !== nextEntityKey;
+    state.lastInspectorEntityId = nextEntityKey;
     clear(body);
+    if (entityChanged && body) body.scrollTop = 0;
     if (state.activeDocId) {
       if (titleEl) titleEl.textContent = "Document Reader";
       renderDocumentReaderPanel(body, state.activeDocId);
@@ -11909,7 +12274,7 @@
     }
     if (titleEl) titleEl.textContent = "Leaf Inspector";
     if (!isEntityPresentInCurrentView(sel, commit)) {
-      const zLabels = ["Z0 Contexts", "Z1 Modules", "Z2 Classes", "Z3 Call Graph"];
+      const zLabels = ["Z0 Territories", "Z1 Modules", "Z2 Types", "Z3 Calls"];
       const viewLabel =
         state.activeTab === "panel-graph"
           ? `${zLabels[state.zoomLevel] || "Blueprint"} (scoped view)`
@@ -11967,22 +12332,10 @@
     const lineLabel = endLineno ? `L${lineno}-L${endLineno}` : `L${lineno}`;
 
     const actions = el("div", { className: "insp-actions" },
-      el("button", {
-        type: "button",
-        className: `btn btn-sm${state.blastRadius ? " btn-active btn-blast-active" : ""}`,
-        "data-blast-toggle": "true",
-        "aria-pressed": String(state.blastRadius),
-        text: state.blastRadius
-          ? `● Blast Radius ON (↑${blast.up} / ↓${blast.down})`
-          : `Blast Radius (↑${blast.up} / ↓${blast.down})`,
-        onClick: () => {
-          state.blastRadius = !state.blastRadius;
-          state.blastScope = state.blastRadius
-            ? { entityId: sel.id, zoomLevel: state.zoomLevel }
-            : null;
-          renderInspector();
-          if (state.activeTab === "panel-graph") applyBlastRadiusToCy();
-        },
+      el("span", {
+        className: "pill pill-slate insp-reach-summary",
+        title: "Active lens fill remains intact; node reach is shown via canvas outlines and directional counts",
+        text: `Reach: ↑${blast.up} / ↓${blast.down}`,
       })
     );
     if (repoPath) {
@@ -12068,6 +12421,17 @@
       actions
     ));
 
+    const buildMetricsTable = (rows) => {
+      const tbody = el("tbody");
+      for (const [label, value, title] of rows) {
+        tbody.appendChild(el("tr", { title: title || "" },
+          el("th", { scope: "row", text: label }),
+          el("td", { text: String(value) })
+        ));
+      }
+      return el("table", { className: "insp-metrics-table" }, tbody);
+    };
+
     const churnState = getCommitChurnState(commit);
     if (sel.kind === "context" && commit) {
       renderDeclaredContextDoc(body, data, commit);
@@ -12086,53 +12450,24 @@
 
       const ctxMaxCc = getHotspotMaxCc(data, "context");
       const ctxOwnerText = formatMaxCcOwner(data.max_cc_owner);
-      const ctxMetricPills = [
-        el("span", {
-          className: "pill pill-amber",
-          title: `${populatedFiles} files with extracted symbols out of ${totalFiles} total files (${Math.max(0, totalFiles - populatedFiles)} stub/empty files)`,
-          text: ctxFilesLabel,
-        }),
-        el("span", { className: "pill pill-slate", text: `LOC ${data.loc || 0}` }),
-        el("span", { className: "pill pill-blue", title: "True maximum single-callable cyclomatic complexity in this context", text: `Max CC ${ctxMaxCc}` }),
-        el("span", { className: "pill pill-slate", title: "Sum of cyclomatic complexity across modules (not used for Hotspots)", text: `CC sum ${data.complexity_sum || 0}` }),
-        churnState.available
-          ? el("span", {
-            className: "pill pill-amber",
-            title: `Distinct reachable commits touching this context${formatProvisionalHistoricalSuffix(payload) ? ` (${formatProvisionalHistoricalSuffix(payload)})` : ""}`,
-            text: formatProvisionalHistoricalSuffix(payload)
-              ? `Churn ${data.churn || 0} · ${formatProvisionalHistoricalSuffix(payload)}`
-              : `Churn ${data.churn || 0}`,
-          })
-          : el("span", {
-            className: "pill pill-slate",
-            title: `${churnState.reason}${formatProvisionalHistoricalSuffix(payload) ? ` (${formatProvisionalHistoricalSuffix(payload)})` : ""}`,
-            text: formatProvisionalHistoricalSuffix(payload)
-              ? `Churn N/A · ${formatProvisionalHistoricalSuffix(payload)}`
-              : "Churn N/A",
-          }),
-        el("span", { className: "pill pill-green", text: `Tests ${testCount}` }),
-        el("span", {
-          className: ctxMods.length < 2 ? "pill pill-slate" : "pill pill-purple",
-          title: `Docstring coverage across ${ctxMods.length} visible modules`,
-          text: `Doc ${ctxDocLabel}`,
-        }),
+      const ctxMetricRows = [
+        ["Populated files", ctxFilesLabel, `${populatedFiles} files with extracted symbols out of ${totalFiles} total files`],
+        ["LOC", String(data.loc || 0), "Lines of code"],
+        ["Max CC", String(ctxMaxCc), "True maximum single-callable cyclomatic complexity in this territory"],
+        ["CC sum", String(data.complexity_sum || 0), "Sum of cyclomatic complexity across modules"],
+        ["Churn", churnState.available ? String(data.churn || 0) : "N/A", churnState.available ? "Distinct reachable commits touching this territory" : churnState.reason],
+        ["Tests", String(testCount), "Mapped tests"],
+        ["Docstring coverage", ctxDocLabel, `Docstring coverage across ${ctxMods.length} visible modules`],
       ];
-      if (ctxOwnerText) {
-        ctxMetricPills.push(el("span", {
-          className: "pill pill-blue mono",
-          title: "Single callable owning the peak cyclomatic complexity in this context",
-          text: `Max CC owner: ${ctxOwnerText}`,
-        }));
-      }
+      if (ctxOwnerText) ctxMetricRows.push(["Max CC owner", ctxOwnerText, "Single callable owning peak cyclomatic complexity"]);
+      const ctxBucketBadges = [];
       if (populatedFiles < 2) {
-        ctxMetricPills.push(el("span", {
-          className: "pill pill-slate",
-          text: "Insufficient mass (< 2 populated modules)",
-        }));
+        ctxBucketBadges.push(el("span", { className: "pill pill-slate", text: "Insufficient mass (< 2 populated modules)" }));
       }
       body.appendChild(el("div", { className: "insp-section" },
         el("h4", { className: "insp-section-title", text: "Overview & Metrics" }),
-        el("div", { className: "pill-list" }, ctxMetricPills)
+        buildMetricsTable(ctxMetricRows),
+        ctxBucketBadges.length ? el("div", { className: "pill-list" }, ctxBucketBadges) : null
       ));
 
       const ctxById = new Map((commit.contexts || []).map((c) => [c.id, c]));
@@ -12293,7 +12628,19 @@
         metricPills.push(el("span", { className: "pill pill-slate", title: covMeta.noteText, text: "Coverage: not measured" }));
       }
     }
-    if (metricPills.length) body.appendChild(el("div", { className: "insp-section" }, el("h4", { className: "insp-section-title", text: "Metrics" }), el("div", { className: "pill-list" }, metricPills)));
+    if (metricPills.length) {
+      const mRows = metricPills.map((p) => {
+        const txt = String((p && p.textContent) || "").trim();
+        const sepIdx = txt.indexOf(":");
+        if (sepIdx > 0) return [txt.slice(0, sepIdx).trim(), txt.slice(sepIdx + 1).trim(), p.title || ""];
+        const eqIdx = txt.indexOf("=");
+        if (eqIdx > 0) return [txt.slice(0, eqIdx).trim(), txt.slice(eqIdx + 1).trim(), p.title || ""];
+        const spIdx = txt.indexOf(" ");
+        if (spIdx > 0) return [txt.slice(0, spIdx).trim(), txt.slice(spIdx + 1).trim(), p.title || ""];
+        return ["Status", txt, p.title || ""];
+      });
+      body.appendChild(el("div", { className: "insp-section" }, el("h4", { className: "insp-section-title", text: "Metrics" }), buildMetricsTable(mRows)));
+    }
 
     if ((sel.kind === "module" || sel.kind === "function" || sel.kind === "method") && commit) {
       renderEffectsInspectorSection(body, sel, commit, repoRoot);
@@ -12350,7 +12697,7 @@
       }
       if (importedBy.length) {
         body.appendChild(el("div", { className: "insp-section" },
-          el("h4", { className: "insp-section-title", text: `Imported By (${importedBy.length})` }),
+          el("h4", { className: "insp-section-title", text: `Direct Importers (${importedBy.length})` }),
           el("div", { className: "pill-list" }, importedBy.map((m) => el("button", {
             type: "button",
             className: "pill pill-amber pill-btn",
@@ -12777,7 +13124,7 @@
     if (!summaryEl) return;
     const c = getActiveCommit();
     const repo = String(payload.repo_name || "ATL");
-    const selfTag = isSelfViewPayload(payload) ? " (Self-view)" : "";
+    const selfTag = "";
     const sha = c ? (c.short_sha || String(c.sha || "").slice(0, 7)) : "n/a";
     const dateStr = c ? (formatHumanDate(c.iso_date, c.file_ts) || "") : "";
     const activeTabBtn = document.querySelector(`[role="tab"][data-panel="${state.activeTab}"]`);
@@ -12962,7 +13309,7 @@
     clone.setAttribute("width", String(w));
     clone.setAttribute("height", String(h));
 
-    const selfTag = isSelfViewPayload(payload) ? " · Self-view" : "";
+    const selfTag = "";
     const legend = collectExportLegendEntries(state.activeTab, c);
     const metaLine = c
       ? `${state.activeBranch} · ${formatHumanDate(c.iso_date, c.file_ts)} · ${c.short_sha} · ${c.subject}`
@@ -12992,7 +13339,7 @@
       const bodyH = 772;
       const legendH = 68;
       const totalH = headerH + bodyH + legendH;
-      const selfTag = isSelfViewPayload(payload) ? " · Self-view" : "";
+      const selfTag = "";
       const legend = collectExportLegendEntries("panel-graph", c);
       const metaLine = c
         ? `${state.activeBranch} · ${formatHumanDate(c.iso_date, c.file_ts)} · ${c.short_sha} · ${c.subject}`
@@ -13039,7 +13386,7 @@
         ctx.lineTo(canvas.width, headerH);
         ctx.stroke();
 
-        const selfTag = isSelfViewPayload(payload) ? " · Self-view" : "";
+        const selfTag = "";
         ctx.fillStyle = "#0f172a";
         ctx.font = "bold 30px sans-serif";
         ctx.fillText(`${payload.repo_name || "ATL"} Code Atlas${selfTag}`, 36, 44);
@@ -14207,18 +14554,88 @@
       });
     }
 
+    const applyConfigStripCollapsed = (collapsed) => {
+      state.configStripCollapsed = Boolean(collapsed);
+      if (configStrip) configStrip.hidden = state.configStripCollapsed;
+      if (toggleConfigBtn) {
+        toggleConfigBtn.setAttribute("aria-expanded", String(!state.configStripCollapsed));
+        toggleConfigBtn.textContent = state.configStripCollapsed ? "Expand config" : "Collapse config";
+      }
+      if (collapsedSummary) collapsedSummary.hidden = !state.configStripCollapsed;
+      if (state.activeTab === "panel-graph" && cyInstance && !cyInstance.destroyed()) {
+        setTimeout(() => { if (cyInstance && !cyInstance.destroyed()) cyInstance.resize(); }, 60);
+      }
+    };
+
     const toggleConfigBtn = document.getElementById("btn-toggle-config-strip");
     const configStrip = document.getElementById("config-strip");
     const collapsedSummary = document.getElementById("config-collapsed-summary");
     if (toggleConfigBtn && configStrip) {
+      // Auto-collapse config strip on shorter laptop viewports so canvas keeps >= 75% vertical height.
+      if (typeof window !== "undefined" && window.innerHeight <= 900) {
+        applyConfigStripCollapsed(true);
+      }
       toggleConfigBtn.addEventListener("click", () => {
-        state.configStripCollapsed = !state.configStripCollapsed;
-        configStrip.hidden = state.configStripCollapsed;
-        toggleConfigBtn.setAttribute("aria-expanded", String(!state.configStripCollapsed));
-        toggleConfigBtn.textContent = state.configStripCollapsed ? "Expand config" : "Collapse config";
-        if (collapsedSummary) collapsedSummary.hidden = !state.configStripCollapsed;
-        if (state.activeTab === "panel-graph" && cyInstance && !cyInstance.destroyed()) {
-          setTimeout(() => { if (cyInstance && !cyInstance.destroyed()) cyInstance.resize(); }, 60);
+        applyConfigStripCollapsed(!state.configStripCollapsed);
+      });
+    }
+
+    // Wire 3-block subbar Filters popover (#btn-graph-filters -> #graph-filters-popover).
+    const graphFiltersBtn = document.getElementById("btn-graph-filters");
+    const graphFiltersPop = document.getElementById("graph-filters-popover");
+    if (graphFiltersBtn && graphFiltersPop) {
+      const setFiltersOpen = (open) => {
+        graphFiltersPop.hidden = !open;
+        graphFiltersBtn.setAttribute("aria-expanded", String(open));
+        if (open) updateGraphFilterCounts(getActiveCommit());
+      };
+      graphFiltersBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        setFiltersOpen(graphFiltersPop.hidden);
+      });
+      document.addEventListener("click", (ev) => {
+        if (!graphFiltersPop.hidden && !graphFiltersPop.contains(ev.target) && ev.target !== graphFiltersBtn) {
+          setFiltersOpen(false);
+        }
+      });
+      document.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape" && !graphFiltersPop.hidden) setFiltersOpen(false);
+      });
+    }
+
+    // Wire Viewport Expand Graph toggle (#btn-expand-graph) with Escape exit.
+    const expandGraphBtn = document.getElementById("btn-expand-graph");
+    const panelGraph = document.getElementById("panel-graph");
+    if (expandGraphBtn && panelGraph) {
+      const setGraphExpanded = (expanded) => {
+        state.graphExpanded = Boolean(expanded);
+        panelGraph.classList.toggle("graph-viewport-expanded", state.graphExpanded);
+        expandGraphBtn.setAttribute("aria-pressed", String(state.graphExpanded));
+        expandGraphBtn.textContent = state.graphExpanded ? "Decrease" : "Expand graph";
+        if (cyInstance && !cyInstance.destroyed()) {
+          setTimeout(() => { if (cyInstance && !cyInstance.destroyed()) { cyInstance.resize(); cyInstance.fit(undefined, 32); } }, 60);
+        }
+      };
+      expandGraphBtn.addEventListener("click", () => {
+        setGraphExpanded(!state.graphExpanded);
+      });
+      document.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape" && state.graphExpanded) {
+          setGraphExpanded(false);
+        }
+      });
+    }
+
+    // Wire Global Sectioned Legend dialog (#btn-global-legend -> #global-legend-dialog).
+    const globalLegendBtn = document.getElementById("btn-global-legend");
+    const globalLegendDialog = document.getElementById("global-legend-dialog");
+    if (globalLegendBtn && globalLegendDialog) {
+      globalLegendBtn.addEventListener("click", () => {
+        renderGlobalLegendDialog(getActiveCommit());
+        if (typeof globalLegendDialog.showModal === "function") {
+          globalLegendDialog.showModal();
+        } else {
+          globalLegendDialog.setAttribute("open", "open");
         }
       });
     }
@@ -15204,35 +15621,9 @@
 
   function renderProjectHomeInspector(body, commit) {
     const root = el("div", { className: "project-home" });
-    const repoLabel = String((payload && payload.repo_name) || "atl");
     const shortSha = commit ? (commit.short_sha || String(commit.sha || "").slice(0, 7) || "—") : "—";
-    const branchObj = getActiveBranch();
-    const branchIdx = branchObj ? branches.indexOf(branchObj) : -1;
-    const branchDisplay = branchObj ? `#b${Math.max(1, branchIdx + 1)} ${branchObj.name}` : "HEAD";
-    const langs = detectPayloadLanguages(payload).join(" · ") || "Unknown";
-    const generatedAt = String((payload && payload.generated_at) || "—");
 
-    // Card 1: Snapshot Identity
-    const idCard = el("section", { className: "ph-card", "aria-label": "Snapshot Identity" });
-    idCard.appendChild(el("div", { className: "ph-card-header" },
-      el("h3", { className: "ph-card-title", text: "Snapshot Identity" }),
-      el("span", { className: "pill pill-blue", text: workspaceState.serverMode ? "Live" : "Static" })
-    ));
-    const kv = el("dl", { className: "ph-kv-grid" });
-    for (const [k, v] of [
-      ["Project", repoLabel],
-      ["Commit", shortSha],
-      ["Branch", branchDisplay],
-      ["Languages", langs],
-      ["Generated at", generatedAt],
-    ]) {
-      kv.appendChild(el("dt", { text: k }));
-      kv.appendChild(el("dd", { text: v }));
-    }
-    idCard.appendChild(kv);
-    root.appendChild(idCard);
-
-    // Card 2: Quick Map Denominators
+    // Card 1: Quick Map Denominators (Identity lives in top header bar)
     const contexts = commit ? getEffectiveContexts(commit) : [];
     const mods = commit && Array.isArray(commit.modules) ? commit.modules : [];
     const populatedMods = mods.filter((m) => !m.is_stub).length;
@@ -15361,7 +15752,7 @@
     nextActions.appendChild(el("button", {
       type: "button",
       className: "btn btn-sm",
-      text: "Open Z0 Contexts",
+      text: "Open Z0 Territories",
       onClick: () => {
         const graphTab = document.getElementById("tab-graph");
         if (graphTab) switchTab(graphTab);
@@ -17054,8 +17445,10 @@
     if (sel.kind === "context") {
       const ctxEff = data.effects || (commit.effects_summary && commit.effects_summary.by_context && commit.effects_summary.by_context[sel.id]) || null;
       if (!ctxEff) {
-        section.appendChild(el("div", { className: "insp-meta", text: `No effects metadata collected for this context (Table v${tableVer}).` }));
-        body.appendChild(section);
+        body.appendChild(el("div", {
+          className: "insp-section insp-zero-line",
+          text: `Effects: 0 collected · 0 analyzed (Table v${tableVer})`,
+        }));
         return;
       }
       const aMod = Number(ctxEff.analyzed_modules ?? 0);
@@ -17527,14 +17920,18 @@
       }
     }
 
+    if (!related.length && !visual.refs.length) {
+      const analyzedCount = cfgInfo && Array.isArray(cfgInfo.entries) ? cfgInfo.entries.length : 0;
+      body.appendChild(el("div", {
+        className: "insp-section insp-zero-line",
+        text: `Configuration: 0 collected · ${analyzedCount} keys analyzed`,
+      }));
+      return;
+    }
     if (!related.length) {
-      if (visual.refs.length) {
-        section.appendChild(el("div", { className: "pill-list" },
-          visual.refs.map((r) => el("span", { className: "pill pill-indigo mono", text: r }))
-        ));
-      } else {
-        section.appendChild(el("div", { className: "insp-meta", text: "No direct configuration keys defined or consumed by this module." }));
-      }
+      section.appendChild(el("div", { className: "pill-list" },
+        visual.refs.map((r) => el("span", { className: "pill pill-indigo mono", text: r }))
+      ));
       body.appendChild(section);
       return;
     }
@@ -19136,7 +19533,7 @@
     if (!info.available) return;
     const modByPath = new Map(((commit && commit.modules) || []).map((m) => [m.repo_path || m.path || "", m]));
     const section = el("div", { className: "insp-section" },
-      el("h4", { className: "insp-section-title", text: "Error Propagation (N10)" })
+      el("h4", { className: "insp-section-title", text: "Error Propagation" })
     );
 
     if (sel.kind === "module") {
@@ -19175,8 +19572,11 @@
     const qual = String(sym.qualname || sym.id || sym.name || "");
     const rec = info.byFunction[qual] || Object.entries(info.byFunction).find(([k]) => k === qual || k.endsWith(`.${qual}`))?.[1];
     if (!rec) {
-      section.appendChild(el("div", { className: "empty-copy", text: "No static error propagation records collected for this symbol." }));
-      body.appendChild(section);
+      const analyzedFns = Object.keys(info.byFunction || {}).length;
+      body.appendChild(el("div", {
+        className: "insp-section insp-zero-line",
+        text: `Errors: 0 collected · ${analyzedFns} functions analyzed`,
+      }));
       return;
     }
 
@@ -19238,7 +19638,7 @@
     const modByPath = new Map(((commit && commit.modules) || []).map((m) => [m.repo_path || m.path || "", m]));
 
     const section = el("div", { className: "insp-section" },
-      el("h4", { className: "insp-section-title", text: "Concurrency (N11)" }),
+      el("h4", { className: "insp-section-title", text: "Concurrency" }),
       el("div", { className: "events-caveat-note", text: info.caveat })
     );
 
@@ -19248,9 +19648,18 @@
     if (cs.has_processes) flags.push(el("span", { className: "concurrency-flag-badge", text: "⇶ processes" }));
     if (cs.has_locks) flags.push(el("span", { className: "concurrency-flag-badge", text: "🔒 locks" }));
     if (cs.has_shared_mutable_state) flags.push(el("span", { className: "concurrency-shared-badge", text: "◈ shared mutable state" }));
+    const markers = Array.isArray(rec.markers) ? rec.markers : [];
+    const shared = Array.isArray(rec.shared_states) ? rec.shared_states : [];
+    if (!flags.length && !markers.length && !shared.length) {
+      const analyzedMods = Object.keys(info.byModule || {}).length;
+      body.appendChild(el("div", {
+        className: "insp-section insp-zero-line",
+        text: `Concurrency: 0 collected · ${analyzedMods} modules analyzed`,
+      }));
+      return;
+    }
     section.appendChild(el("div", { className: "pill-list" }, flags.length ? flags : [el("span", { className: "pill pill-slate", text: "No static markers" })]));
 
-    const markers = Array.isArray(rec.markers) ? rec.markers : [];
     if (markers.length) {
       section.appendChild(el("div", { className: "insp-conc-subsection" },
         el("div", { className: "insp-subsection-label", text: `Markers (${markers.length})` }),
@@ -19266,8 +19675,6 @@
         }))
       ));
     }
-
-    const shared = Array.isArray(rec.shared_states) ? rec.shared_states : [];
     if (shared.length) {
       section.appendChild(el("div", { className: "insp-conc-subsection" },
         el("div", { className: "insp-subsection-label", text: `Shared Mutable State (${shared.length})` }),

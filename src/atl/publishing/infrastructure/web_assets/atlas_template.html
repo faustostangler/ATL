@@ -153,7 +153,6 @@
                 <div class="identity-strip" id="identity-strip" aria-label="Target repository identity">
                   <span class="identity-field-label">Project:</span>
                   <h1 class="brand-title" id="atlas-title">atl</h1>
-                  <span class="pill pill-purple identity-self-pill" id="identity-self-badge" hidden title="Self-view: Code Atlas is currently analyzing its own repository">Self-view</span>
                   <span class="pill pill-teal identity-lang-pill" id="identity-languages-pill" title="Languages detected in the analyzed repository">Python</span>
                 </div>
 
@@ -184,7 +183,7 @@
             <div class="config-group config-group-scale" data-config-group="scale" aria-label="Scale configuration">
               <span class="config-group-label">Scale <span class="config-group-q">How detailed?</span></span>
               <div class="config-group-body">
-                <span class="config-readout" id="config-scale-readout">Z0 Contexts · Uniform</span>
+                <span class="config-readout" id="config-scale-readout">Z0 Territories · Uniform</span>
               </div>
             </div>
 
@@ -444,7 +443,10 @@
           <button type="button" class="btn btn-sm" id="btn-dismiss-url-notice" aria-label="Dismiss URL restore notice">Dismiss</button>
         </div>
         <div id="lens-notice-banner" class="lens-notice-banner" role="status" hidden></div>
-        <div id="universal-legend-bar" class="universal-legend-bar" aria-label="Color and symbol legend"></div>
+        <div class="legend-bar-shell">
+          <div id="universal-legend-bar" class="universal-legend-bar" aria-label="Color and symbol legend"></div>
+          <button type="button" class="btn btn-sm btn-global-legend" id="btn-global-legend" aria-haspopup="dialog" aria-controls="global-legend-dialog" title="Open Global Sectioned Legend">Legend</button>
+        </div>
         <aside id="diff-changes-drawer" class="diff-changes-drawer" hidden aria-label="Diff changes list">
           <div class="diff-drawer-header">
             <div class="diff-drawer-title-wrap">
@@ -458,81 +460,100 @@
         <!-- Tab 1: Blueprint Graph -->
         <section id="panel-graph" role="tabpanel" aria-labelledby="tab-graph" class="tabpanel">
           <div class="panel-inner">
-            <div class="subbar">
-              <div class="segmented" role="group" aria-label="Semantic zoom level">
-                <button type="button" class="seg-btn zoom-btn" data-zoom="0" aria-pressed="true">Z0 Contexts</button>
-                <button type="button" class="seg-btn zoom-btn" data-zoom="1" aria-pressed="false">Z1 Modules</button>
-                <button type="button" class="seg-btn zoom-btn" data-zoom="2" aria-pressed="false">Z2 Classes</button>
-                <button type="button" class="seg-btn zoom-btn" data-zoom="3" aria-pressed="false">Z3 Call Graph</button>
+            <div class="subbar subbar-3block">
+              <!-- Block 1: Scale & Scope -->
+              <div class="subbar-group subbar-group-scale" aria-label="Scale and scope controls">
+                <div class="segmented" role="group" aria-label="Semantic zoom level">
+                  <button type="button" class="seg-btn zoom-btn" data-zoom="0" aria-pressed="true">Z0 Territories</button>
+                  <button type="button" class="seg-btn zoom-btn" data-zoom="1" aria-pressed="false">Z1 Modules</button>
+                  <button type="button" class="seg-btn zoom-btn" data-zoom="2" aria-pressed="false">Z2 Types</button>
+                  <button type="button" class="seg-btn zoom-btn" data-zoom="3" aria-pressed="false">Z3 Calls</button>
+                </div>
+
+                <div class="breadcrumb scope-breadcrumb" id="graph-breadcrumb" aria-label="Semantic zoom scope breadcrumb">
+                  <select id="scope-context-select" class="select-input scope-select" aria-label="Graph scope context"></select>
+                  <span class="crumb-sep" id="scope-mod-sep" hidden>›</span>
+                  <select id="scope-module-select" class="select-input scope-select" aria-label="Graph scope module" hidden></select>
+                  <span class="crumb-sep" id="scope-cls-sep" hidden>›</span>
+                  <select id="scope-class-select" class="select-input scope-select" aria-label="Graph scope class" hidden></select>
+                </div>
+                <span class="pill pill-slate scope-status-pill" id="scope-status-pill">Scope: All · Z0</span>
+                <button type="button" class="pill pill-rose pill-btn cycle-status-pill" id="cycle-status-pill" hidden title="Inspect detected dependency cycles"></button>
+                <button type="button" class="pill pill-slate pill-btn rules-status-pill" id="rules-status-pill" title="Inspect architecture rules evaluation">No rules declared</button>
               </div>
 
-              <label class="checkbox-label">
-                <input type="checkbox" id="chk-show-stubs" checked>
-                <span id="show-stubs-label">Show Stubs</span>
-              </label>
-
-              <label class="checkbox-label" id="external-boundary-wrap" title="Overlay summarized direct production external packages on Blueprint (Z0/Z1)">
-                <input type="checkbox" id="chk-show-external-boundary">
-                <span id="show-external-boundary-label">External Boundary</span>
-              </label>
-
-              <div class="breadcrumb scope-breadcrumb" id="graph-breadcrumb" aria-label="Semantic zoom scope breadcrumb">
-                <select id="scope-context-select" class="select-input scope-select" aria-label="Graph scope context"></select>
-                <span class="crumb-sep" id="scope-mod-sep" hidden>›</span>
-                <select id="scope-module-select" class="select-input scope-select" aria-label="Graph scope module" hidden></select>
-                <span class="crumb-sep" id="scope-cls-sep" hidden>›</span>
-                <select id="scope-class-select" class="select-input scope-select" aria-label="Graph scope class" hidden></select>
-              </div>
-              <span class="pill pill-slate scope-status-pill" id="scope-status-pill">Scope: All · Z0</span>
-              <button type="button" class="pill pill-rose pill-btn cycle-status-pill" id="cycle-status-pill" hidden title="Inspect detected dependency cycles"></button>
-              <button type="button" class="pill pill-slate pill-btn rules-status-pill" id="rules-status-pill" title="Inspect architecture rules evaluation">No rules declared</button>
-
-              <div class="z1-controls" id="z1-controls" hidden aria-label="Z1 context grouping controls">
-                <select id="z1-dep-filter" class="select-input" aria-label="Dependency edge filter">
-                  <option value="all">All dependencies</option>
-                  <option value="internal">Internal to context</option>
-                  <option value="cross">Cross-context only</option>
-                  <option value="cycles">Cycles only</option>
+              <!-- Block 2: Filters & Encoding -->
+              <div class="subbar-group subbar-group-filters" aria-label="Filters and encoding controls">
+                <label for="graph-size-metric" class="inline-label">Size</label>
+                <select id="graph-size-metric" class="select-input" aria-label="Blueprint node size metric">
+                  <option value="uniform">Uniform</option>
+                  <option value="loc">LOC</option>
+                  <option value="complexity_max">Max CC</option>
+                  <option value="churn">All-Time Churn</option>
+                  <option value="recent_churn">Recent Churn</option>
+                  <option value="symbols">Symbols</option>
+                  <option value="fan_in">Fan-In</option>
+                  <option value="fan_out">Fan-Out</option>
+                  <option value="doc_coverage">Doc Coverage</option>
+                  <option value="mapped_tests">Mapped Tests</option>
                 </select>
-                <button type="button" class="btn btn-sm" id="btn-z1-collapse-all">Collapse Contexts</button>
-                <button type="button" class="btn btn-sm" id="btn-z1-expand-all">Expand All</button>
+
+                <div class="graph-filters-wrap">
+                  <button type="button" class="btn btn-sm" id="btn-graph-filters" aria-haspopup="dialog" aria-expanded="false" aria-controls="graph-filters-popover">Filters (0 active)</button>
+                  <div id="graph-filters-popover" class="exports-popover graph-filters-popover" role="region" aria-label="Blueprint graph filters" hidden>
+                    <div class="graph-filters-row">
+                      <label class="checkbox-label">
+                        <input type="checkbox" id="chk-show-stubs" checked>
+                        <span id="show-stubs-label">Show Stubs (0)</span>
+                      </label>
+                    </div>
+                    <div class="graph-filters-row">
+                      <label class="checkbox-label" id="external-boundary-wrap" title="Overlay summarized direct production external packages on Blueprint (Z0/Z1)">
+                        <input type="checkbox" id="chk-show-external-boundary">
+                        <span id="show-external-boundary-label">External Boundary (0)</span>
+                      </label>
+                    </div>
+                    <div class="graph-filters-row">
+                      <label for="attention-filter-select" class="inline-label">Attention</label>
+                      <select id="attention-filter-select" class="select-input" aria-label="Attention overlay filter">
+                        <option value="all">All entities</option>
+                        <option value="hotspots">Hotspots [HOT]</option>
+                        <option value="dormant">All Dormant</option>
+                        <option value="risk_dormancy">Risk Dormancy [RISK-DORM]</option>
+                        <option value="orphans">Structural Orphans [ORPHAN]</option>
+                        <option value="hide_frozen">Hide Frozen</option>
+                      </select>
+                    </div>
+                    <div class="z1-controls graph-filters-z1" id="z1-controls" hidden aria-label="Z1 context grouping controls">
+                      <label for="z1-dep-filter" class="inline-label">Z1 deps</label>
+                      <select id="z1-dep-filter" class="select-input" aria-label="Dependency edge filter">
+                        <option value="all">All dependencies</option>
+                        <option value="internal">Internal to context</option>
+                        <option value="cross">Cross-context only</option>
+                        <option value="cycles">Cycles only</option>
+                      </select>
+                      <div class="graph-filters-z1-btns">
+                        <button type="button" class="btn btn-sm" id="btn-z1-collapse-all">Collapse Contexts</button>
+                        <button type="button" class="btn btn-sm" id="btn-z1-expand-all">Expand All</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
 
-              <label for="graph-size-metric" class="inline-label">Size</label>
-              <select id="graph-size-metric" class="select-input" aria-label="Blueprint node size metric">
-                <option value="uniform">Uniform</option>
-                <option value="loc">LOC</option>
-                <option value="complexity_max">Max CC</option>
-                <option value="churn">All-Time Churn</option>
-                <option value="recent_churn">Recent Churn</option>
-                <option value="symbols">Symbols</option>
-                <option value="fan_in">Fan-In</option>
-                <option value="fan_out">Fan-Out</option>
-                <option value="doc_coverage">Doc Coverage</option>
-                <option value="mapped_tests">Mapped Tests</option>
-              </select>
-
-              <label for="attention-filter-select" class="inline-label">Attention</label>
-              <select id="attention-filter-select" class="select-input" aria-label="Attention overlay filter">
-                <option value="all">All entities</option>
-                <option value="hotspots">Hotspots [HOT]</option>
-                <option value="dormant">All Dormant</option>
-                <option value="risk_dormancy">Risk Dormancy [RISK-DORM]</option>
-                <option value="orphans">Structural Orphans [ORPHAN]</option>
-                <option value="hide_frozen">Hide Frozen</option>
-              </select>
-
-              <div class="canvas-controls">
+              <!-- Block 3: Camera -->
+              <div class="subbar-group subbar-group-camera canvas-controls" aria-label="Camera controls">
                 <span class="pill pill-slate" id="graph-zoom-pct">100%</span>
                 <button type="button" class="btn btn-sm btn-icon" id="btn-zoom-out" aria-label="Zoom out">−</button>
                 <button type="button" class="btn btn-sm btn-icon" id="btn-zoom-in" aria-label="Zoom in">+</button>
                 <button type="button" class="btn btn-sm" id="btn-zoom-fit">Fit</button>
+                <button type="button" class="btn btn-sm" id="btn-expand-graph" aria-pressed="false" title="Expand graph canvas to fill viewport (Esc to exit)">Expand graph</button>
               </div>
             </div>
 
             <div class="canvas-frame blueprint-bg" id="graph-frame" aria-busy="false">
               <div id="cy-container" class="cy-container" role="img" aria-label="Blueprint architecture graph"></div>
-              <div class="canvas-hint" id="canvas-hint">Click node: Blast Radius · Ctrl/Cmd+click: multi-select · Double-click: drill down · Click edge: inspect evidence</div>
+              <div class="canvas-hint" id="canvas-hint">Click node: inspect &amp; reach outlines · Ctrl/Cmd+click: multi-select · Double-click: drill down · Click edge: inspect evidence</div>
               <div id="graph-minimap" class="graph-minimap" hidden aria-label="Blueprint graph minimap">
                 <svg id="graph-minimap-svg" class="graph-minimap-svg" role="img" aria-label="Overview minimap"></svg>
               </div>
@@ -2193,7 +2214,7 @@
         <dt>Scope</dt>
         <dd>Active context, module, or class filter shown in the breadcrumb bar.</dd>
         <dt>Z-Level (Z0–Z3)</dt>
-        <dd>Semantic zoom depth in Blueprint Graph: Z0 Contexts, Z1 Modules, Z2 Classes, and Z3 Call Graph.</dd>
+        <dd>Semantic zoom depth in Blueprint Graph: Z0 Territories, Z1 Modules, Z2 Types, and Z3 Calls.</dd>
         <dt>Populated / Total Files (n/m)</dt>
         <dd>Numerator counts modules with extracted symbols; denominator counts all source files including stubs.</dd>
         <dt>Stub</dt>
@@ -2202,10 +2223,8 @@
         <dd>Distinct reachable commits touching an entity up to the selected commit snapshot, merge-aware without double counting.</dd>
         <dt>CC (Cyclomatic Complexity)</dt>
         <dd>McCabe branch count (1 + branches). CC sum is module total; Max CC is the highest single callable.</dd>
-        <dt>Blast Radius (↑ / ↓)</dt>
+        <dt>Relational Reach (↑ / ↓)</dt>
         <dd>Arrow A → B means A depends on B · ↑ Dependents reach selected (entities that import/reach selected); ↓ Dependencies are relied on by selected (entities that selected imports/relies on).</dd>
-        <dt>Self-view</dt>
-        <dd>Badge shown when Code Atlas is inspecting its own source repository (root package labeled atl (root pkg)).</dd>
         <dt>Snapshot Symbols vs Lineage Entries</dt>
         <dd>Snapshot symbols count active callables/types in the selected commit; lineage entries track all symbols including fields and constants across repository history.</dd>
         <dt>Declared Ownership vs Authorship</dt>
@@ -2289,7 +2308,7 @@
           <dt>Scope</dt>
           <dd>Active context, module, or class filter shown in the breadcrumb bar.</dd>
           <dt>Z-level</dt>
-          <dd>Semantic zoom depth in Blueprint Graph: Z0 Contexts, Z1 Modules, Z2 Classes, Z3 Call Graph.</dd>
+          <dd>Semantic zoom depth in Blueprint Graph: Z0 Territories, Z1 Modules, Z2 Types, Z3 Calls.</dd>
         </dl>
       </section>
     </div>
@@ -2320,6 +2339,19 @@
           </form>
         </div>
       </div>
+    </div>
+  </dialog>
+
+  <!-- Global Sectioned Legend Dialog (Wave 33) -->
+  <dialog id="global-legend-dialog" class="search-dialog global-legend-dialog" closedby="any" aria-labelledby="global-legend-dialog-title">
+    <div class="search-dialog-shell">
+      <div class="search-dialog-header">
+        <h1 id="global-legend-dialog-title" class="search-dialog-title">Global Sectioned Legend</h1>
+        <form method="dialog">
+          <button type="submit" class="btn btn-sm" aria-label="Close global legend dialog">Esc</button>
+        </form>
+      </div>
+      <div id="global-legend-body" class="global-legend-body"></div>
     </div>
   </dialog>
 

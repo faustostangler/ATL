@@ -188,9 +188,7 @@ def test_wave15a_js_human_dates_churn_unavailable_and_snapshot_age() -> None:
     assert "Churn N/A" in js
     assert "Churn unavailable:" in js
     assert "Rebuild Index" in js
-    assert "data-blast-toggle" in js
-    assert "btn-blast-active" in js
-    assert "Blast Radius ON" in js
+    assert "insp-reach-summary" in js
     assert "innerHTML" not in js
 
 
@@ -200,7 +198,7 @@ def test_wave15a_css_axis_bar_wrap_contrast_focus_and_hit_targets() -> None:
 
     assert "--text-muted: #475569;" in css
     assert "flex-wrap: wrap;" in css
-    assert ".btn-blast-active" in css
+    assert ".insp-metrics-table" in css
     assert '.btn[aria-pressed="true"]:hover:not(:disabled)' in css
     assert "outline: 2.5px solid #1d4ed8;" in css
     assert ".snapshot-age-pill" in css
@@ -334,7 +332,7 @@ def test_wave15c_js_view_state_coherence_generated_toggle_and_symbol_reconciliat
     assert "blastScope" in js
     assert "function isEntityPresentInCurrentView(" in js
     assert "insp-context-notice" in js
-    assert "Blast Radius cleared after changing zoom level or selection." in js
+    assert "Reach outlines cleared after changing zoom level or selection." in js
     assert "function isModuleGenerated(" in js
     assert "function getVisibleModules(" in js
     assert "function getExcludedAssetSummary(" in js
@@ -364,7 +362,6 @@ def test_wave16a_template_identity_exports_timeline_and_progress_hooks() -> None
 
     required_ids = (
         'id="identity-strip"',
-        'id="identity-self-badge"',
         'id="identity-languages-pill"',
         'id="btn-exports-menu"',
         'id="exports-popover"',
@@ -402,7 +399,6 @@ def test_wave16a_js_identity_markers_exports_and_staged_progress_contract() -> N
         "function startProgressPolling(",
         "function cancelActiveAnalysis(",
         "atl (root pkg)",
-        "Self-view",
         "/cancel",
         "/api/progress",
         "Analysis cancelled",
@@ -522,8 +518,7 @@ def test_wave16b_template_resizer_legend_stubs_and_glossary_hooks() -> None:
         "Stub",
         "Churn",
         "Cyclomatic Complexity",
-        "Blast Radius",
-        "Self-view",
+        "Relational Reach",
         "Snapshot Symbols vs Lineage Entries",
     )
     for term in glossary_terms:
@@ -559,7 +554,7 @@ def test_wave16b_js_inspector_legend_glossary_and_safe_helpers() -> None:
         "Used By (Incoming",
         "Internal Imports",
         "External Imports",
-        "Imported By",
+        "Direct Importers",
         "Declared Symbols",
         "External & Builtin Calls",
         "Callers (",
@@ -753,7 +748,7 @@ def test_wave17b_template_always_visible_timeline_scope_z1_and_minimap() -> None
         'id="btn-z1-expand-all"',
         'id="cycle-status-pill"',
         'id="graph-minimap"',
-        "Click node: Blast Radius",
+        "Click node: inspect &amp; reach outlines",
     )
     for token in required_tokens:
         assert token in html, f"Missing required Wave 17b template hook: {token}"
@@ -1639,7 +1634,6 @@ def test_wave18b_js_contracts_and_zero_innerhtml() -> None:
         "Your Git repository files at",
         "will NOT be deleted.",
         "Hotspots · Where do change frequency and complexity collide?",
-        "Self-view",
         "Size =",
         "btn-timeline-last",
         "play-speed-select",
@@ -2371,6 +2365,12 @@ const inputState = {
   attentionFilter: "hotspots",
   includeGenerated: true,
   showStubs: false,
+  mode: "diff",
+  diffBase: "1111111",
+  diffTarget: "2222222",
+  showExternalBoundary: true,
+  z1DepFilter: "cross",
+  legendCategoryFilter: "cycle-edge",
 };
 const hash = serializeAtlasHashState(inputState, { short_sha: "abc1234", sha: "abc1234deadbeef" });
 assert.ok(hash.startsWith("#v=1&"), "Hash must start with #v=1&, got: " + hash);
@@ -2387,6 +2387,12 @@ assert.ok(hash.includes("size=complexity_max"));
 assert.ok(hash.includes("attn=hotspots"));
 assert.ok(hash.includes("gen=1"));
 assert.ok(hash.includes("stubs=0"));
+assert.ok(hash.includes("mode=diff"));
+assert.ok(hash.includes("base=1111111"));
+assert.ok(hash.includes("target=2222222"));
+assert.ok(hash.includes("ext=1"));
+assert.ok(hash.includes("dep=cross"));
+assert.ok(hash.includes("lfilt=cycle-edge"));
 
 const parsed = parseAtlasHashState(hash);
 assert.strictEqual(parsed.v, "1");
@@ -2403,6 +2409,17 @@ assert.strictEqual(parsed.size, "complexity_max");
 assert.strictEqual(parsed.attn, "hotspots");
 assert.strictEqual(parsed.gen, true);
 assert.strictEqual(parsed.stubs, false);
+assert.strictEqual(parsed.mode, "diff");
+assert.strictEqual(parsed.base, "1111111");
+assert.strictEqual(parsed.target, "2222222");
+assert.strictEqual(parsed.ext, true);
+assert.strictEqual(parsed.dep, "cross");
+assert.strictEqual(parsed.lfilt, "cycle-edge");
+
+const invalidDep = parseAtlasHashState("#v=1&dep=nonsense&ext=0&mode=weird");
+assert.strictEqual(invalidDep.dep, "all");
+assert.strictEqual(invalidDep.ext, false);
+assert.strictEqual(invalidDep.mode, "snapshot");
 
 const bad = parseAtlasHashState("#invalid-junk=%%%");
 assert.strictEqual(typeof bad, "object");
@@ -5521,7 +5538,7 @@ def test_wave26_js_project_home_lens_guide_and_security_invariants() -> None:
         "Document body unavailable in this cached snapshot.",
         "CONTEXT-MAP.md",
         "docs/GLOSSARY.md",
-        "Open Z0 Contexts",
+        "Open Z0 Territories",
         "Explore Hotspots",
         "Inspect Delivery Map",
         "Open Quick Search",
@@ -6630,3 +6647,64 @@ assert.deepStrictEqual(
     )
     res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr or res.stdout
+
+
+def test_wave33_ooux_chrome_scented_widgets_global_legend_and_url_ssot() -> None:
+    """Verify Wave 33 template hooks, removed Self-view/Blast button, and CSS invariants."""
+    html = _read_asset(TEMPLATE_PATH)
+    css = _read_asset(CSS_PATH)
+    js = _read_asset(JS_PATH)
+
+    required_html_tokens = (
+        'id="btn-graph-filters"',
+        'id="graph-filters-popover"',
+        'id="btn-expand-graph"',
+        'id="btn-global-legend"',
+        'id="global-legend-dialog"',
+        'id="global-legend-body"',
+        "subbar-3block",
+        "Z0 Territories",
+        "Z1 Modules",
+        "Z2 Types",
+        "Z3 Calls",
+        "Filters (0 active)",
+        "Expand graph",
+    )
+    for token in required_html_tokens:
+        assert token in html, f"Missing Wave 33 HTML token: {token}"
+
+    assert "Self-view" not in html
+    assert 'id="identity-self-badge"' not in html
+    assert "Self-view" not in js
+    assert "btn-blast-active" not in js
+    assert "Blast Radius ON" not in js
+    assert "Declared Documentation (B1)" not in js
+    assert "Relational Summary (B4)" not in js
+    assert "Error Propagation (N10)" not in js
+    assert "Concurrency (N11)" not in js
+    assert "Snapshot Identity" not in js
+
+    for token in (
+        "function updateGraphFilterCounts(",
+        "function renderGlobalLegendDialog(",
+        "function applyLegendCategoryFilterToCy(",
+        "legendCategoryFilter",
+        "graph-viewport-expanded",
+        "window.innerHeight <= 900",
+        "scrollTop = 0",
+        "insp-metrics-table",
+        "insp-zero-line",
+        "Calls:",
+    ):
+        assert token in js, f"Missing Wave 33 JS token: {token}"
+
+    for css_token in (
+        ".subbar-3block",
+        ".graph-viewport-expanded",
+        ".graph-filters-popover",
+        ".legend-filter-btn",
+        ".global-legend-dialog",
+        ".insp-metrics-table",
+        ".insp-zero-line",
+    ):
+        assert css_token in css, f"Missing Wave 33 CSS token: {css_token}"

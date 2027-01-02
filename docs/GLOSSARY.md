@@ -483,3 +483,19 @@ _Avoid_: Screen-reader-opaque canvas, duplicate hardcoded dump
 **Single-Key Shortcut Guard**:
 The persisted accessibility preference (`#chk-disable-single-key-shortcuts` in `#help-dialog`, WCAG 2.2 SC 2.1.4) that disables unmodified single-character shortcuts (`/`, `?`, `0..3`, `Space`) when enabled while keeping modifier-qualified shortcuts (`Ctrl+K`/`Cmd+K`, `Alt+1..6`, `Alt+ArrowLeft/Right`) and `Escape` active.
 _Avoid_: Mandatory bare-key bindings, colliding shortcut map
+
+**Scented Widget**:
+A filter or navigation control embedded with live visual cues (exact item counts, hidden/visible totals, or active-filter count badges such as `Filters (N active)`) so analysts distinguish interface filtering from true absence in the repository.
+_Avoid_: Silent filter, uncounted checkbox
+
+**Interactive Legend Filter**:
+A universal legend chip rendered as `<button type="button" aria-pressed="true|false">` pairing colorblind-safe shape/icon + label + live count so clicking toggles visibility or focus for that category while updating the `#v=1&...` URL hash.
+_Avoid_: Passive color square, color-only legend
+
+**Global Sectioned Legend**:
+The consolidated reference dialog (`#global-legend-dialog`, opened via `#btn-global-legend`) documenting all Cockpit visual encodings by section (Node Shapes/Kinds, Edge Styles, Active Lens Scale & Formula, and Limits/Absence Rules) using real rendered swatches.
+_Avoid_: Scattered ad-hoc keys, text-only symbol list
+
+**Viewport Expand Graph**:
+The full-viewport canvas toggle (`#btn-expand-graph`) that temporarily expands the graph stage above surrounding chrome to maximize spatial exploration and exits cleanly on toggle or `Escape`.
+_Avoid_: Fullscreen API lock, destructive chrome removal
