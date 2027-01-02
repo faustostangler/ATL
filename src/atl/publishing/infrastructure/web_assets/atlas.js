@@ -383,6 +383,9 @@
     repertoireSearch: "",
     renamingSlug: "",
     provisionalMetrics: false,
+    payloadGeneration: 0,
+    generationFetchInFlight: false,
+    backfillWaitMessage: "",
     projectPollTimer: null,
     workspacePollTimer: null,
     progressPollTimer: null,
@@ -505,6 +508,55 @@
       ? commit.ingestion_state.trim().toLowerCase()
       : "ready";
     return VALID_INGESTION_STATES.has(raw) ? raw : "ready";
+  }
+
+  function formatEtaSeconds(etaSeconds) {
+    if (etaSeconds === null || etaSeconds === undefined || typeof etaSeconds === "boolean") {
+      return "ETA: measuring...";
+    }
+    const num = Number(etaSeconds);
+    if (!Number.isFinite(num) || num < 0) {
+      return "ETA: measuring...";
+    }
+    const rounded = Math.ceil(num);
+    if (rounded < 60) return `ETA: ${rounded}s`;
+    const mins = Math.floor(rounded / 60);
+    const secs = rounded % 60;
+    if (mins < 60) return secs > 0 ? `ETA: ${mins}m ${secs}s` : `ETA: ${mins}m`;
+    const hours = Math.floor(mins / 60);
+    const remMins = mins % 60;
+    return `ETA: ${hours}h ${remMins}m`;
+  }
+
+  function formatProvisionalHistoricalSuffix(rawPayload) {
+    if (!rawPayload || typeof rawPayload !== "object" || rawPayload.provisional_metrics !== true) {
+      return "";
+    }
+    const summary = rawPayload.ingestion_summary && typeof rawPayload.ingestion_summary === "object"
+      ? rawPayload.ingestion_summary
+      : null;
+    if (summary && Number.isFinite(Number(summary.known_commits)) && Number(summary.known_commits) > 0) {
+      const ready = Number.isFinite(Number(summary.ready_commits)) ? Number(summary.ready_commits) : 0;
+      const known = Number(summary.known_commits);
+      return `Provisional (${ready}/${known} commits)`;
+    }
+    const list = Array.isArray(rawPayload.commits) ? rawPayload.commits : [];
+    const total = list.length;
+    const ready = list.filter((c) => {
+      const st = c && typeof c.ingestion_state === "string" ? c.ingestion_state.trim().toLowerCase() : "ready";
+      return !st || st === "ready";
+    }).length;
+    return `Provisional (${ready}/${total} commits)`;
+  }
+
+  function shouldAcceptPayloadGeneration(currentSlug, currentGen, responseSlug, responseGen) {
+    const active = String(currentSlug || "").trim();
+    const incoming = String(responseSlug || "").trim();
+    if (!active || incoming !== active) return false;
+    const curG = Number.isFinite(Number(currentGen)) ? Number(currentGen) : 0;
+    const nextG = Number(responseGen);
+    if (!Number.isFinite(nextG) || nextG <= 0) return false;
+    return nextG > curG;
   }
 
   function formatDiffOptionLabel(commit, branchObj, posNumber) {
@@ -1121,6 +1173,7 @@
     playSpeed: 1,
     timelineZoom: 1,
     timelineWaitMessage: "",
+    payloadGeneration: 0,
 
     activeTab: "panel-graph",
 
@@ -3428,7 +3481,14 @@
     state.diffCache = null;
     state.diffCacheKey = "";
     searchItems = [];
+    const genVal = Number(newPayload && newPayload.payload_generation);
+    const nextGen = Number.isFinite(genVal) && genVal >= 1 ? genVal : 1;
+    state.payloadGeneration = nextGen;
+    workspaceState.payloadGeneration = nextGen;
+    workspaceState.backfillWaitMessage = "";
     updateProvisionalMetricsBadge(newPayload && newPayload.provisional_metrics);
+    renderBackfillStatusStrip(null, newPayload);
+    renderTimelineStateLegend();
 
     // Update target repository identity strip while keeping fixed viewer identity (ATL / Code Atlas).
     const repoLabel = String(payload.repo_name || "ATL");
@@ -4468,6 +4528,9 @@
           return b ? `${b.branch_code} ${b.name}` : name;
         })
         .join(", ");
+      const errText = (node.ingestionState === "failed" && c && c.ingestion_error)
+        ? `error: ${String(c.ingestion_error)}`
+        : "";
       const ariaParts = [
         `Commit ${sha}`,
         dateStr,
@@ -4475,6 +4538,7 @@
         waveTag,
         c.subject || "",
         node.ingestionState !== "ready" ? `ingestion ${node.ingestionState}` : "",
+        errText,
       ].filter(Boolean);
 
       const g = svgEl("g", {
@@ -4485,6 +4549,7 @@
         "data-ingestion-state": node.ingestionState,
         "aria-label": ariaParts.join(" · "),
       });
+      g.appendChild(svgEl("title", {}, ariaParts.join(" · ")));
 
       // Invisible generous hit target for easy clicking.
       g.appendChild(svgEl("circle", {
@@ -4598,10 +4663,26 @@
 
       g.addEventListener("click", (e) => {
         e.stopPropagation();
+        if (node.ingestionState === "queued" || node.ingestionState === "failed") {
+          const shortSha = (c && (c.short_sha || String(c.sha || "").slice(0, 7))) || "commit";
+          const waitMsg = `Prioritized ${shortSha} for backfill...`;
+          state.timelineWaitMessage = waitMsg;
+          workspaceState.backfillWaitMessage = waitMsg;
+          renderBackfillStatusStrip(null, payload);
+          const statusPill = document.getElementById("timeline-playback-status");
+          if (statusPill) {
+            statusPill.textContent = waitMsg;
+            statusPill.hidden = false;
+          }
+          if (workspaceState.serverMode && workspaceState.activeSlug && c && c.sha) {
+            void prioritizeWorkspaceCommit(workspaceState.activeSlug, String(c.sha));
+          }
+          return;
+        }
         if (
           workspaceState.serverMode
           && workspaceState.activeSlug
-          && (node.ingestionState === "queued" || node.ingestionState === "partial")
+          && node.ingestionState === "partial"
           && c && c.sha
         ) {
           void prioritizeWorkspaceCommit(workspaceState.activeSlug, String(c.sha));
@@ -4648,6 +4729,14 @@
     if (activeNode) {
       scrollActiveCommitIntoView(activeNode);
     }
+    renderTimelineStateLegend();
+  }
+
+  function renderTimelineStateLegend() {
+    const legend = document.getElementById("timeline-state-legend");
+    if (!legend) return;
+    const hasNonReady = Array.isArray(commits) && commits.some((c) => getCommitIngestionState(c) !== "ready");
+    legend.hidden = !hasNonReady;
   }
 
   function jumpToBranchEndpoint(which) {
@@ -6440,12 +6529,29 @@
     renderRulesStatusPills(getActiveCommit());
     renderLensNoticeBanner();
     renderDiffDrawer();
+    applyProvisionalMetricHeadings();
     if (state.lens === "adr") populateAdrSelect();
     renderUniversalLegend(document.getElementById("universal-legend-bar"), state.activeTab, getActiveCommit());
     renderActivePanel();
     renderInspector();
     syncAtlasHashState();
     pushNavHistory(false);
+  }
+
+  function applyProvisionalMetricHeadings() {
+    const suffix = formatProvisionalHistoricalSuffix(payload);
+    const headingSpecs = [
+      ["hotspot-heading", "Hotspots & Operational Dormancy Map"],
+      ["evolution-heading", "Evolution Across Commits"],
+      ["lineage-heading", "Symbol Lineage Ledger"],
+    ];
+    for (const [id, baseText] of headingSpecs) {
+      const node = document.getElementById(id);
+      if (!node) continue;
+      node.textContent = suffix ? `${baseText} · ${suffix}` : baseText;
+      if (suffix) node.title = `${baseText} (${suffix})`;
+      else node.removeAttribute("title");
+    }
   }
 
   function renderActivePanel() {
@@ -11389,8 +11495,20 @@
         el("span", { className: "pill pill-blue", title: "True maximum single-callable cyclomatic complexity in this context", text: `Max CC ${ctxMaxCc}` }),
         el("span", { className: "pill pill-slate", title: "Sum of cyclomatic complexity across modules (not used for Hotspots)", text: `CC sum ${data.complexity_sum || 0}` }),
         churnState.available
-          ? el("span", { className: "pill pill-amber", title: "Distinct reachable commits touching this context", text: `Churn ${data.churn || 0}` })
-          : el("span", { className: "pill pill-slate", title: churnState.reason, text: "Churn N/A" }),
+          ? el("span", {
+            className: "pill pill-amber",
+            title: `Distinct reachable commits touching this context${formatProvisionalHistoricalSuffix(payload) ? ` (${formatProvisionalHistoricalSuffix(payload)})` : ""}`,
+            text: formatProvisionalHistoricalSuffix(payload)
+              ? `Churn ${data.churn || 0} · ${formatProvisionalHistoricalSuffix(payload)}`
+              : `Churn ${data.churn || 0}`,
+          })
+          : el("span", {
+            className: "pill pill-slate",
+            title: `${churnState.reason}${formatProvisionalHistoricalSuffix(payload) ? ` (${formatProvisionalHistoricalSuffix(payload)})` : ""}`,
+            text: formatProvisionalHistoricalSuffix(payload)
+              ? `Churn N/A · ${formatProvisionalHistoricalSuffix(payload)}`
+              : "Churn N/A",
+          }),
         el("span", { className: "pill pill-green", text: `Tests ${testCount}` }),
         el("span", {
           className: ctxMods.length < 2 ? "pill pill-slate" : "pill pill-purple",
@@ -12516,7 +12634,7 @@
     const prevName = String(prevProject || "").trim();
     const nextName = String(nextProject || "").trim();
     if (prevName && nextName && prevName !== nextName) {
-      noteEl.textContent = `Viewing previous project: ${prevName} while loading ${nextName}...`;
+      noteEl.textContent = `Loading ${nextName}...`;
       noteEl.hidden = false;
       return;
     }
@@ -12535,28 +12653,186 @@
     const badge = document.getElementById("provisional-metrics-badge");
     if (typeof provisionalFlag === "boolean") {
       workspaceState.provisionalMetrics = provisionalFlag;
-    }
-    const totalCommits = Array.isArray(commits) ? commits.length : 0;
-    let readyCommits = 0;
-    let hasIncompleteCommit = false;
-    if (Array.isArray(commits)) {
-      for (const c of commits) {
-        if (!c || typeof c !== "object") continue;
-        const st = typeof c.ingestion_state === "string" ? c.ingestion_state.trim().toLowerCase() : "";
-        if (st && st !== "ready") {
-          hasIncompleteCommit = true;
-        } else {
-          readyCommits += 1;
-        }
+      if (payload && typeof payload === "object") {
+        payload.provisional_metrics = provisionalFlag;
       }
     }
+    const suffix = formatProvisionalHistoricalSuffix(payload);
+    const hasIncompleteCommit = Array.isArray(commits) && commits.some((c) => getCommitIngestionState(c) !== "ready");
     const show = Boolean(workspaceState.provisionalMetrics || hasIncompleteCommit);
     if (badge) {
       badge.hidden = !show;
-      badge.textContent = totalCommits > 0 && hasIncompleteCommit
-        ? `Provisional historical metrics (${readyCommits}/${totalCommits} commits ingested)`
-        : "Provisional metrics — historical backfill in progress";
+      badge.textContent = suffix || "Provisional metrics — historical backfill in progress";
     }
+    applyProvisionalMetricHeadings();
+  }
+
+  function renderBackfillStatusStrip(statusData, currentPayload) {
+    const strip = document.getElementById("backfill-status-strip");
+    if (!strip) return;
+    const p = currentPayload && typeof currentPayload === "object" ? currentPayload : payload;
+    const s = statusData && typeof statusData === "object" ? statusData : null;
+    const summary = (s && s.ingestion_summary && typeof s.ingestion_summary === "object")
+      ? s.ingestion_summary
+      : (p && p.ingestion_summary && typeof p.ingestion_summary === "object" ? p.ingestion_summary : null);
+
+    const known = summary && Number.isFinite(Number(summary.known_commits))
+      ? Number(summary.known_commits)
+      : (Array.isArray(commits) ? commits.length : 0);
+    const ready = summary && Number.isFinite(Number(summary.ready_commits))
+      ? Number(summary.ready_commits)
+      : (Array.isArray(commits) ? commits.filter((c) => getCommitIngestionState(c) === "ready").length : 0);
+    const queued = summary && Number.isFinite(Number(summary.queued_commits))
+      ? Number(summary.queued_commits)
+      : (Array.isArray(commits) ? commits.filter((c) => getCommitIngestionState(c) === "queued").length : 0);
+    const partial = summary && Number.isFinite(Number(summary.partial_commits))
+      ? Number(summary.partial_commits)
+      : (Array.isArray(commits) ? commits.filter((c) => getCommitIngestionState(c) === "partial").length : 0);
+    const failed = summary && Number.isFinite(Number(summary.failed_commits))
+      ? Number(summary.failed_commits)
+      : (Array.isArray(commits) ? commits.filter((c) => getCommitIngestionState(c) === "failed").length : 0);
+
+    const provisionalFlag = Boolean(
+      (s && s.provisional_metrics === true)
+      || (p && p.provisional_metrics === true)
+      || queued > 0
+      || partial > 0
+    );
+    const isRefreshing = Boolean(s && s.refreshing === true);
+    const shouldShow = Boolean(provisionalFlag || queued > 0 || partial > 0 || isRefreshing || workspaceState.backfillWaitMessage);
+    if (!shouldShow) {
+      strip.hidden = true;
+      return;
+    }
+
+    const projEl = document.getElementById("backfill-project-label");
+    if (projEl) projEl.textContent = String((p && p.repo_name) || workspaceState.activeSlug || "Project");
+    const branchEl = document.getElementById("backfill-branch-label");
+    if (branchEl) branchEl.textContent = String(state.activeBranch || defaultBranchName || "HEAD");
+    const targetShaRaw = (summary && summary.target_sha) || (p && p.head_sha) || "";
+    const shaEl = document.getElementById("backfill-target-sha");
+    if (shaEl) {
+      shaEl.textContent = targetShaRaw ? String(targetShaRaw).slice(0, 7) : "";
+      shaEl.hidden = !targetShaRaw;
+    }
+
+    const counterEl = document.getElementById("backfill-counter");
+    if (counterEl) {
+      counterEl.textContent = failed > 0
+        ? `Ready ${ready}/${known} · ${failed} failed`
+        : `Ready ${ready}/${known}`;
+    }
+
+    const currentItemText = s && typeof s.current_item === "string" ? s.current_item.trim() : "";
+    const curEl = document.getElementById("backfill-current-item");
+    if (curEl) {
+      curEl.textContent = currentItemText;
+      curEl.hidden = !currentItemText;
+    }
+
+    const elapsedEl = document.getElementById("backfill-elapsed");
+    if (elapsedEl) {
+      if (s && typeof s.elapsed_s === "number" && Number.isFinite(s.elapsed_s)) {
+        elapsedEl.textContent = `${s.elapsed_s.toFixed(1)}s`;
+      } else if (loadingStartedAt) {
+        elapsedEl.textContent = `${((Date.now() - loadingStartedAt) / 1000).toFixed(1)}s`;
+      } else {
+        elapsedEl.textContent = "0.0s";
+      }
+    }
+
+    const etaEl = document.getElementById("backfill-eta");
+    if (etaEl) {
+      etaEl.textContent = formatEtaSeconds(s ? s.eta_seconds : null);
+    }
+
+    const cacheStats = (s && s.cache_stats && typeof s.cache_stats === "object")
+      ? s.cache_stats
+      : (summary && summary.cache_stats && typeof summary.cache_stats === "object" ? summary.cache_stats : null);
+    const cacheEl = document.getElementById("backfill-cache-hits");
+    if (cacheEl) {
+      if (cacheStats && Number.isFinite(Number(cacheStats.hits))) {
+        cacheEl.textContent = `Cache hits: ${Number(cacheStats.hits)}`;
+        cacheEl.hidden = false;
+      } else {
+        cacheEl.textContent = "";
+        cacheEl.hidden = true;
+      }
+    }
+
+    const provEl = document.getElementById("backfill-provisional-pill");
+    if (provEl) {
+      const completeList = summary && Array.isArray(summary.complete_metrics)
+        ? summary.complete_metrics.join(", ")
+        : "snapshot_ast, structure, dependencies, symbols, docs";
+      const provisionalList = summary && Array.isArray(summary.provisional_metrics)
+        ? summary.provisional_metrics.join(", ")
+        : "churn, hotspots, dormancy, lineage, age, historical_tests";
+      provEl.hidden = !provisionalFlag;
+      provEl.title = `Complete: ${completeList} | Provisional: ${provisionalList}`;
+    }
+
+    const waitEl = document.getElementById("backfill-wait-notice");
+    if (waitEl) {
+      const waitMsg = String(workspaceState.backfillWaitMessage || "").trim();
+      waitEl.textContent = waitMsg;
+      waitEl.hidden = !waitMsg;
+    }
+
+    strip.hidden = false;
+  }
+
+  function refreshPayloadPreservingView(newPayload) {
+    if (!newPayload || typeof newPayload !== "object") return false;
+    const prevCommit = getActiveCommit();
+    const prevSha = prevCommit && prevCommit.sha ? String(prevCommit.sha) : "";
+    const prevBranch = state.activeBranch;
+    const prevTab = state.activeTab;
+    const prevZoom = state.zoomLevel;
+    const prevLens = state.lens;
+    const prevSelected = state.selected;
+    const prevSelectedIds = Array.isArray(state.selectedIds) ? state.selectedIds.slice() : [];
+    const prevSelectedEdge = state.selectedEdge;
+    const prevScope = Object.assign({}, state.scope);
+    const prevViewportMemory = Object.assign({}, state.viewportMemory);
+    const prevMode = state.mode;
+
+    applyPayloadBindings(newPayload);
+    const genVal = Number(newPayload.payload_generation);
+    if (Number.isFinite(genVal) && genVal >= 1) {
+      state.payloadGeneration = genVal;
+      workspaceState.payloadGeneration = genVal;
+    }
+
+    const matchingBranch = branches.find((b) => b.name === prevBranch) || defaultBranchObj;
+    state.activeBranch = matchingBranch ? matchingBranch.name : defaultBranchName;
+    const branchIndices = matchingBranch ? matchingBranch.commit_indices : [];
+    if (prevSha) {
+      const foundGlobalIdx = commits.findIndex((c) => c && String(c.sha) === prevSha);
+      const foundPos = foundGlobalIdx >= 0 ? branchIndices.indexOf(foundGlobalIdx) : -1;
+      if (foundPos >= 0) {
+        state.commitIndex = foundGlobalIdx;
+        state.branchPos = foundPos;
+      } else if (foundGlobalIdx >= 0) {
+        state.commitIndex = foundGlobalIdx;
+      }
+    }
+    state.activeTab = prevTab;
+    state.zoomLevel = prevZoom;
+    state.lens = prevLens;
+    state.selected = prevSelected;
+    state.selectedIds = prevSelectedIds;
+    state.selectedEdge = prevSelectedEdge;
+    state.scope = prevScope;
+    state.viewportMemory = prevViewportMemory;
+    state.mode = prevMode;
+    state.diffCache = null;
+
+    updateProvisionalMetricsBadge(newPayload.provisional_metrics);
+    renderTimelineStateLegend();
+    renderBackfillStatusStrip(null, newPayload);
+    renderAll();
+    return true;
   }
 
   async function prioritizeWorkspaceCommit(slug, sha) {
@@ -12708,13 +12984,22 @@
 
   function startProgressPolling(slug) {
     stopProgressPolling();
-    const url = slug ? `/api/projects/${encodeURIComponent(slug)}/status` : "/api/progress";
+    const targetSlug = String(slug || "").trim();
+    const url = targetSlug ? `/api/projects/${encodeURIComponent(targetSlug)}/status` : "/api/progress";
     const tick = async () => {
       try {
         const resp = await fetch(url, { headers: { Accept: "application/json" } });
         if (!resp.ok) return;
         const data = await resp.json();
-        const prog = data && data.progress ? data.progress : data;
+        if (!data || typeof data !== "object") return;
+        // Reject stale responses belonging to a different project slug.
+        const respSlug = typeof data.slug === "string" ? data.slug.trim() : targetSlug;
+        if (targetSlug && workspaceState.activeSlug && respSlug && respSlug !== workspaceState.activeSlug) {
+          return;
+        }
+        renderBackfillStatusStrip(data, payload);
+
+        const prog = data.progress ? data.progress : data;
         if (
           prog && typeof prog === "object"
           && (
@@ -12726,12 +13011,56 @@
         ) {
           applyProgressToUI(prog);
         }
+
+        // Silently fetch updated payload whenever server advances payload_generation.
+        if (
+          targetSlug
+          && workspaceState.activeRepoPath
+          && !workspaceState.generationFetchInFlight
+          && shouldAcceptPayloadGeneration(workspaceState.activeSlug, state.payloadGeneration, respSlug, data.payload_generation)
+        ) {
+          workspaceState.generationFetchInFlight = true;
+          try {
+            const loadResp = await fetch("/api/projects/load", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", Accept: "application/json" },
+              body: JSON.stringify({
+                repo_path: workspaceState.activeRepoPath,
+                force_rebuild: false,
+                background_refresh: false,
+              }),
+            });
+            if (loadResp.ok) {
+              const body = await loadResp.json().catch(() => null);
+              const nextPayload = body && body.payload && typeof body.payload === "object" ? body.payload : body;
+              const bodySlug = (body && body.metadata && body.metadata.slug) ? String(body.metadata.slug) : respSlug;
+              if (
+                nextPayload
+                && shouldAcceptPayloadGeneration(workspaceState.activeSlug, state.payloadGeneration, bodySlug, nextPayload.payload_generation)
+              ) {
+                refreshPayloadPreservingView(nextPayload);
+                renderBackfillStatusStrip(data, nextPayload);
+              }
+            }
+          } finally {
+            workspaceState.generationFetchInFlight = false;
+          }
+        }
+
+        if (
+          data.refreshing === false
+          && data.provisional_metrics === false
+          && (!data.ingestion_summary || (Number(data.ingestion_summary.queued_commits || 0) === 0 && Number(data.ingestion_summary.partial_commits || 0) === 0))
+        ) {
+          stopProgressPolling();
+          renderBackfillStatusStrip(data, payload);
+        }
       } catch (_err) {
         // Ignore transient polling errors while build runs.
       }
     };
     void tick();
-    workspaceState.progressPollTimer = window.setInterval(() => { void tick(); }, 600);
+    workspaceState.progressPollTimer = window.setInterval(() => { void tick(); }, 1000);
   }
 
   function showStagedBanner(label) {
@@ -12806,6 +13135,9 @@
     if (counterEl) counterEl.textContent = "Preparing...";
     if (barEl) barEl.value = 0;
     if (cancelBtn) cancelBtn.hidden = !showCancel;
+    const prevName = String(prevProject || "").trim();
+    const nextName = String(nextProject || "").trim();
+    overlay.classList.toggle("is-switching-project", Boolean(prevName && nextName && prevName !== nextName));
     renderLoadingStages("discover");
     overlay.hidden = false;
 
@@ -12828,7 +13160,10 @@
       loadingTimerId = null;
     }
     const overlay = document.getElementById("atlas-loading-overlay");
-    if (overlay) overlay.hidden = true;
+    if (overlay) {
+      overlay.hidden = true;
+      overlay.classList.remove("is-switching-project");
+    }
     const cancelBtn = document.getElementById("btn-cancel-loading");
     if (cancelBtn) cancelBtn.hidden = true;
   }
@@ -14157,7 +14492,7 @@
         showLoadingOverlay(
           forceRebuild
             ? `Rebuilding ${displayLabel}...`
-            : (isRemote ? `Cloning & analyzing ${displayLabel}...` : `Analyzing ${displayLabel}...`),
+            : (isRemote ? `Cloning & analyzing ${displayLabel}...` : `Loading ${displayLabel}...`),
           isRemote
             ? "Checking remote refs via ls-remote, using a self-cleaning ephemeral bare clone (or GitHub API fallback), and building the 5-axis Atlas."
             : "Walking Git branches, parsing AST snapshots, and computing 5-axis metrics. First load caches automatically.",
@@ -14230,17 +14565,14 @@
       renderProjectSelect();
       hydratePayload(nextPayload);
       renderSnapshotAgeBadge(metaForBadge, nextPayload);
+      hideLoadingOverlay();
+      hideStagedBanner();
       const label = String(nextPayload.repo_name || workspaceState.activeSlug || targetPath);
-      if (body.refreshing === true && workspaceState.activeSlug) {
-        setProjectStatus("Updating in background...", "loading");
-        pollProjectRefreshStatus(
-          workspaceState.activeSlug,
-          targetPath,
-          label,
-          meta ? meta.branch_tips_fingerprint : "",
-          meta ? meta.updated_at : "",
-          0
-        );
+      const isProvisional = Boolean(nextPayload.provisional_metrics === true);
+      if ((body.refreshing === true || isProvisional) && workspaceState.activeSlug) {
+        setProjectStatus(isProvisional ? "Backfilling history..." : "Updating in background...", "loading");
+        renderBackfillStatusStrip(body, nextPayload);
+        startProgressPolling(workspaceState.activeSlug);
       } else if (!silent) {
         setProjectStatus(`${label} ready`, "ok");
       }
@@ -14262,7 +14594,9 @@
       return false;
     } finally {
       if (!silent) {
-        stopProgressPolling();
+        if (!workspaceState.provisionalMetrics) {
+          stopProgressPolling();
+        }
         if (workspaceState.activeAbortController === controller) {
           workspaceState.activeAbortController = null;
         }

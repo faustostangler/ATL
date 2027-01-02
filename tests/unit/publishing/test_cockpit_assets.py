@@ -5920,8 +5920,8 @@ def test_wave30_template_css_and_js_hooks() -> None:
         "function formatMaxCcOwner(",
         "function updateLoadingPrevProject(",
         "function resetMonotonicProgress(",
-        "Viewing previous project:",
-        "Provisional historical metrics (",
+        "Loading ${nextName}...",
+        "Provisional (",
         "Score = Recent Churn (20 commits) \u00d7 Max CC",
         "Last 20 commits",
         "All-time churn fallback (recent_churn_20 unavailable)",
@@ -6123,3 +6123,130 @@ assert.strictEqual(unfiltered[0].max_cc_owner.symbol, "buildCytoscapeElements");
     )
     res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr or res.stdout
+
+
+def test_wave30b_template_backfill_strip_and_timeline_legend() -> None:
+    """Confirm Wave 30b non-blocking backfill status strip and timeline state legend hooks."""
+    html = _read_asset(TEMPLATE_PATH)
+    css = _read_asset(CSS_PATH)
+    js = _read_asset(JS_PATH)
+
+    strip_match = re.search(r'<div[^>]*id="backfill-status-strip"[^>]*>', html)
+    assert strip_match is not None
+    strip_tag = strip_match.group(0)
+    assert "hidden" in strip_tag
+    assert 'role="status"' in strip_tag
+    assert 'aria-live="polite"' in strip_tag
+
+    for required_id in (
+        'id="backfill-project-label"',
+        'id="backfill-branch-label"',
+        'id="backfill-target-sha"',
+        'id="backfill-counter"',
+        'id="backfill-current-item"',
+        'id="backfill-elapsed"',
+        'id="backfill-eta"',
+        'id="backfill-cache-hits"',
+        'id="backfill-provisional-pill"',
+        'id="backfill-wait-notice"',
+        'id="timeline-state-legend"',
+    ):
+        assert required_id in html, f"Missing Wave 30b template hook: {required_id}"
+
+    assert ".backfill-status-strip" in css
+    assert ".backfill-status-strip[hidden]" in css
+    assert "contain: layout style;" in css
+    assert ".atlas-loading-overlay.is-switching-project" in css
+    assert ".timeline-state-legend" in css
+
+    assert "innerHTML" not in js
+    assert "eval(" not in js
+    assert "new Function(" not in js
+    assert "SCX" not in html.upper()
+    assert "SCX" not in css.upper()
+    assert "SCX" not in js.upper()
+
+
+def test_wave30b_js_eta_provisional_and_generation_guard_helpers() -> None:
+    """Execute Wave 30b pure helpers via Node.js to verify honest ETA and stale guards."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    eta_fn = re.search(
+        r"function formatEtaSeconds\(etaSeconds\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    prov_fn = re.search(
+        r"function formatProvisionalHistoricalSuffix\(rawPayload\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    gen_fn = re.search(
+        r"function shouldAcceptPayloadGeneration\([^)]*\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert eta_fn is not None, "formatEtaSeconds not found in atlas.js"
+    assert prov_fn is not None, "formatProvisionalHistoricalSuffix not found in atlas.js"
+    assert gen_fn is not None, "shouldAcceptPayloadGeneration not found in atlas.js"
+
+    script = "\n".join(
+        [
+            eta_fn.group(0),
+            prov_fn.group(0),
+            gen_fn.group(0),
+            """
+const assert = require("assert");
+// Honest ETA: never invent a value when missing or invalid.
+assert.strictEqual(formatEtaSeconds(null), "ETA: measuring...");
+assert.strictEqual(formatEtaSeconds(undefined), "ETA: measuring...");
+assert.strictEqual(formatEtaSeconds(NaN), "ETA: measuring...");
+assert.strictEqual(formatEtaSeconds(-1), "ETA: measuring...");
+assert.strictEqual(formatEtaSeconds(false), "ETA: measuring...");
+assert.strictEqual(formatEtaSeconds(42), "ETA: 42s");
+assert.strictEqual(formatEtaSeconds(125), "ETA: 2m 5s");
+assert.strictEqual(formatEtaSeconds(3660), "ETA: 1h 1m");
+
+// Provisional historical metric suffix.
+assert.strictEqual(
+  formatProvisionalHistoricalSuffix({
+    provisional_metrics: true,
+    ingestion_summary: { ready_commits: 1, known_commits: 456 },
+  }),
+  "Provisional (1/456 commits)"
+);
+assert.strictEqual(
+  formatProvisionalHistoricalSuffix({
+    provisional_metrics: false,
+    ingestion_summary: { ready_commits: 456, known_commits: 456 },
+  }),
+  ""
+);
+assert.strictEqual(
+  formatProvisionalHistoricalSuffix({
+    provisional_metrics: true,
+    commits: [
+      { ingestion_state: "ready" },
+      { ingestion_state: "queued" },
+      { ingestion_state: "partial" },
+    ],
+  }),
+  "Provisional (1/3 commits)"
+);
+
+// Stale-slug and non-monotonic generation guards.
+assert.strictEqual(shouldAcceptPayloadGeneration("repo-a", 1, "repo-a", 2), true);
+assert.strictEqual(shouldAcceptPayloadGeneration("repo-a", 2, "repo-a", 2), false);
+assert.strictEqual(shouldAcceptPayloadGeneration("repo-a", 3, "repo-a", 2), false);
+assert.strictEqual(shouldAcceptPayloadGeneration("repo-a", 1, "repo-b", 5), false);
+assert.strictEqual(shouldAcceptPayloadGeneration("", 0, "repo-a", 1), false);
+assert.strictEqual(shouldAcceptPayloadGeneration("repo-a", 0, "repo-a", 0), false);
+""",
+        ]
+    )
+    res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr or res.stdout
+
