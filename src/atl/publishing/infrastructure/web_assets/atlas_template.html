@@ -228,6 +228,12 @@
 
                 <div id="timeline-node-tooltip" class="timeline-node-tooltip" role="tooltip" hidden></div>
               </div>
+              <div id="timeline-state-legend" class="timeline-state-legend" aria-label="Commit ingestion state legend" hidden>
+                <span class="timeline-legend-item"><span class="timeline-legend-swatch timeline-legend-ready" aria-hidden="true"></span>Ready</span>
+                <span class="timeline-legend-item"><span class="timeline-legend-swatch timeline-legend-queued" aria-hidden="true"></span>Queued</span>
+                <span class="timeline-legend-item"><span class="timeline-legend-swatch timeline-legend-partial" aria-hidden="true"></span>Partial</span>
+                <span class="timeline-legend-item"><span class="timeline-legend-swatch timeline-legend-failed" aria-hidden="true"></span>Failed</span>
+              </div>
 
               <!-- Row B: Minimal Transport + Active Commit Readout + Single Diff Toggle -->
               <div class="timeline-controls-row" id="timeline-controls-row">
@@ -288,6 +294,18 @@
       <header class="content-view-header" id="content-view-header">
         <span class="content-view-title" id="content-view-title">atl · commit — · Blueprint Z0 · Architecture Lens</span>
       </header>
+      <div id="backfill-status-strip" class="backfill-status-strip" role="status" aria-live="polite" hidden>
+        <span class="backfill-item backfill-project" id="backfill-project-label"></span>
+        <span class="backfill-item backfill-branch" id="backfill-branch-label"></span>
+        <code class="pill pill-slate backfill-sha" id="backfill-target-sha"></code>
+        <span class="pill pill-blue backfill-counter" id="backfill-counter">Ready 0/0</span>
+        <span class="backfill-item backfill-current mono" id="backfill-current-item" hidden></span>
+        <span class="pill pill-slate backfill-elapsed" id="backfill-elapsed">0.0s</span>
+        <span class="pill pill-slate backfill-eta" id="backfill-eta">ETA: measuring...</span>
+        <span class="pill pill-slate backfill-cache" id="backfill-cache-hits" hidden></span>
+        <span class="pill pill-amber backfill-provisional-pill" id="backfill-provisional-pill" hidden>Provisional</span>
+        <span class="backfill-wait-notice" id="backfill-wait-notice" hidden></span>
+      </div>
 
       <!-- Left-Aligned Lens + Guide | Prominent Main Projection Menu -->
       <nav class="axis-bar" aria-label="Lens and projection controls">

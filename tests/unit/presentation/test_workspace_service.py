@@ -516,7 +516,11 @@ def test_workspace_service_cancel_preserves_cached_payload_and_reports_progress(
         raise SynthesisCancelledError("Synthesis cancelled by user")
 
     with (
-        patch.object(AtlasOrchestrator, "synthesize_payload", side_effect=_cancelled_synthesize),
+        patch.object(
+            AtlasOrchestrator,
+            "synthesize_head_fast_path",
+            side_effect=_cancelled_synthesize,
+        ),
         pytest.raises(InterruptedError, match="cancelled"),
     ):
         service.load_project(str(repo), force_rebuild=True)

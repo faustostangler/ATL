@@ -17,8 +17,13 @@ from pathlib import Path
 from typing import Any
 
 from atl.atlas_synthesis.domain.errors import SynthesisCancelledError
+from atl.code_analysis.application.use_cases import BlobAstCache, BuildRepoSnapshotUseCase
+from atl.code_analysis.infrastructure.tree_sitter_extractor import default_language_extractors
 from atl.config import AtlasSettings
-from atl.contracts.atlas_types import ProjectMetadata
+from atl.contracts.ast_types import RepoSnapshot, SymbolDelta
+from atl.contracts.atlas_types import ProjectMetadata, ZonePolicy
+from atl.contracts.git_types import BranchRecord, CommitRecord
+from atl.git_history.application.use_cases import CollectBranchGraphUseCase
 from atl.git_history.domain.errors import GitCommandError
 from atl.git_history.domain.remote import parse_github_owner_repo
 from atl.git_history.infrastructure.github_api_git import GitHubApiRepositoryAdapter
@@ -30,8 +35,12 @@ from atl.git_history.infrastructure.subprocess_git import SubprocessGitAdapter
 from atl.presentation.composition import (
     AtlasOrchestrator,
     ProgressCallback,
+    RepoLayout,
+    build_ingestion_summary,
     detect_repo_layout,
     detect_repo_layout_from_git,
+    empty_cache_stats,
+    empty_phase_timings_ms,
 )
 from atl.publishing.domain.errors import InvalidSlugError, ProjectStoreError
 from atl.publishing.domain.html_escaping import assemble_atlas_document
@@ -286,6 +295,14 @@ class WorkspaceProjectService:
         self._previous_project_slug: str = ""
         self._current_project_slug: str = ""
         self._last_stage_currents: dict[str, dict[str, int]] = {}
+        self._writer_locks: dict[str, threading.Lock] = {}
+        self._run_ids: dict[str, int] = {}
+        self._backfill_started_at: dict[str, float] = {}
+        self._backfill_completed_count: dict[str, int] = {}
+        self._cache_stats_by_slug: dict[str, dict[str, int]] = {}
+        self._ingestion_summary_by_slug: dict[str, dict[str, Any]] = {}
+        self._payload_generation_by_slug: dict[str, int] = {}
+        self._current_item_by_slug: dict[str, str] = {}
         self._bg_threads: list[threading.Thread] = []
 
         # Persist initial workspace directory so tracked roots survive restarts.
@@ -574,6 +591,423 @@ class WorkspaceProjectService:
             "cache_hit": False,
             "refreshing": False,
         }
+
+    def _get_writer_lock(self, slug: str) -> threading.Lock:
+        """Return the dedicated single-writer lock for `slug`."""
+        with self._bg_lock:
+            lock = self._writer_locks.get(slug)
+            if lock is None:
+                lock = threading.Lock()
+                self._writer_locks[slug] = lock
+            return lock
+
+    def _blob_cache_path(self, slug: str) -> Path:
+        """Return the persistent `BlobAstCache` JSON path under the project cache dir."""
+        return (
+            self._store._data_dir / "projects" / validate_project_slug(slug) / "blob_ast_cache.json"
+        )
+
+    def _next_run_id(self, slug: str) -> int:
+        """Cancel any prior worker for `slug` and allocate a new monotonic run token."""
+        with self._bg_lock:
+            prev_event = self._cancel_events.get(slug)
+            if prev_event is not None:
+                prev_event.set()
+            run_id = self._run_ids.get(slug, 0) + 1
+            self._run_ids[slug] = run_id
+            return run_id
+
+    def _record_payload_telemetry(self, slug: str, payload: dict[str, Any]) -> None:
+        """Update in-memory Wave 30b summary, generation, and cache stats from `payload`."""
+        generation = int(payload.get("payload_generation", 0) or 0)
+        summary = payload.get("ingestion_summary")
+        if not isinstance(summary, dict):
+            summary = build_ingestion_summary(
+                commits_payload=payload.get("commits", []),
+                target_sha=str(payload.get("head_sha", "")),
+                cache_stats=empty_cache_stats(),
+                phase_timings_ms=empty_phase_timings_ms(),
+            )
+        raw_cache = summary.get("cache_stats")
+        cache_stats = dict(raw_cache) if isinstance(raw_cache, dict) else empty_cache_stats()
+        with self._bg_lock:
+            self._payload_generation_by_slug[slug] = generation
+            self._ingestion_summary_by_slug[slug] = dict(summary)
+            self._cache_stats_by_slug[slug] = cache_stats
+
+    def _spawn_backfill_worker(
+        self,
+        *,
+        slug: str,
+        run_id: int,
+        metadata: ProjectMetadata,
+        base_payload: dict[str, Any],
+        layout: RepoLayout,
+        zone_policy: ZonePolicy,
+        commits: Sequence[CommitRecord],
+        branches: Sequence[BranchRecord],
+        snapshot_by_sha: dict[str, RepoSnapshot],
+        deltas_by_sha: dict[str, list[SymbolDelta]],
+        git_repo: SubprocessGitAdapter,
+        snapshot_builder: BuildRepoSnapshotUseCase,
+        cancel_event: threading.Event,
+        timings: dict[str, int],
+        errors_by_sha: dict[str, str] | None = None,
+    ) -> None:
+        """Launch the single-writer live priority backfill thread for `(slug, run_id)`."""
+        writer_lock = self._get_writer_lock(slug)
+        started_at = time.monotonic()
+        total_commits = max(1, len(commits))
+        initial_ready = sum(
+            1 for c in base_payload.get("commits", []) if c.get("ingestion_state") == "ready"
+        )
+
+        # Initialize active backfill status and rate/ETA baseline under lock.
+        with self._bg_lock:
+            if self._run_ids.get(slug) != run_id or cancel_event.is_set():
+                return
+            self._cancel_events[slug] = cancel_event
+            self._refreshing_slugs.add(slug)
+            self._active_build_slug = slug
+            self._backfill_started_at[slug] = started_at
+            self._backfill_completed_count[slug] = 0
+            self._current_item_by_slug[slug] = ""
+            self._progress_by_slug[slug] = {
+                "slug": slug,
+                "active": True,
+                "stage": "backfill",
+                "label": f"Backfilling history ({initial_ready}/{total_commits})",
+                "current": initial_ready,
+                "total": total_commits,
+                "percent": min(99, max(10, int((initial_ready / total_commits) * 100))),
+                "elapsed_s": 0.0,
+                "cancelled": False,
+            }
+
+        pending_priority_tail: list[str] = []
+
+        def _select_next(remaining_shas: list[str]) -> str | None:
+            if not remaining_shas:
+                return None
+            remaining_set = set(remaining_shas)
+            with self._bg_lock:
+                has_new_priority = bool(self._priority_shas.get(slug))
+            if has_new_priority:
+                reordered = self.consume_priority_backfill(slug, remaining_shas)
+                pending_priority_tail[:] = [sha for sha in reordered[1:] if sha in remaining_set]
+                chosen = reordered[0] if reordered else remaining_shas[0]
+            else:
+                chosen = ""
+                while pending_priority_tail:
+                    candidate = pending_priority_tail.pop(0)
+                    if candidate in remaining_set:
+                        chosen = candidate
+                        break
+                if not chosen:
+                    chosen = remaining_shas[0]
+            with self._bg_lock:
+                if self._run_ids.get(slug) == run_id:
+                    self._current_item_by_slug[slug] = chosen[:7]
+            return chosen
+
+        def _on_commit_ready(
+            generation: int,
+            updated_payload: dict[str, Any],
+            commit_entry: dict[str, Any],
+        ) -> None:
+            # Drop stale writes immediately when superseded by a newer run or cancel.
+            with self._bg_lock:
+                if self._run_ids.get(slug) != run_id or cancel_event.is_set():
+                    return
+
+            # Serialize atomic cache writes per slug via dedicated writer lock.
+            with writer_lock:
+                with self._bg_lock:
+                    if self._run_ids.get(slug) != run_id or cancel_event.is_set():
+                        return
+                now_iso = datetime.now(UTC).isoformat()
+                updated_meta = replace(metadata, updated_at=now_iso, last_accessed_at=now_iso)
+                self._store.save_project(updated_meta, updated_payload)
+
+            summary = updated_payload.get("ingestion_summary", {})
+            ready_count = int(summary.get("ready_commits", 0))
+            failed_count = int(summary.get("failed_commits", 0))
+            terminal_count = ready_count + failed_count
+            short_sha = str(commit_entry.get("short_sha", ""))
+            elapsed_s = round(time.monotonic() - started_at, 2)
+            with self._bg_lock:
+                if self._run_ids.get(slug) != run_id:
+                    return
+                self._backfill_completed_count[slug] = (
+                    self._backfill_completed_count.get(slug, 0) + 1
+                )
+                self._payload_generation_by_slug[slug] = generation
+                if isinstance(summary, dict):
+                    self._ingestion_summary_by_slug[slug] = dict(summary)
+                    raw_cache = summary.get("cache_stats")
+                    if isinstance(raw_cache, dict):
+                        self._cache_stats_by_slug[slug] = dict(raw_cache)
+                if commit_entry.get("ingestion_state") == "failed":
+                    err_msg = str(commit_entry.get("ingestion_error", ""))
+                    if err_msg:
+                        bucket = self._errors_by_slug.setdefault(slug, [])
+                        if len(bucket) < _MAX_DIAGNOSTIC_ITEMS:
+                            bucket.append(f"{short_sha}: {err_msg}")
+                has_pending = bool(updated_payload.get("provisional_metrics", False))
+                self._current_item_by_slug[slug] = short_sha if has_pending else ""
+                self._progress_by_slug[slug] = {
+                    "slug": slug,
+                    "active": has_pending,
+                    "stage": "backfill" if has_pending else "done",
+                    "label": (
+                        f"Backfilling {short_sha} ({terminal_count}/{total_commits})"
+                        if has_pending
+                        else "Atlas ready"
+                    ),
+                    "current": terminal_count,
+                    "total": total_commits,
+                    "percent": min(99, int((terminal_count / total_commits) * 100))
+                    if has_pending
+                    else 100,
+                    "elapsed_s": elapsed_s,
+                    "cancelled": False,
+                }
+
+        def _worker() -> None:
+            cancelled = False
+            error_msg = ""
+            try:
+                AtlasOrchestrator(layout.repo_root).run_incremental_backfill(
+                    commits=commits,
+                    branches=branches,
+                    layout=layout,
+                    zone_policy=zone_policy,
+                    snapshot_by_sha=snapshot_by_sha,
+                    deltas_by_sha=deltas_by_sha,
+                    git_repo=git_repo,
+                    snapshot_builder=snapshot_builder,
+                    base_payload=base_payload,
+                    next_commit_selector=_select_next,
+                    on_commit_ready=_on_commit_ready,
+                    cancel_event=cancel_event,
+                    errors_by_sha=errors_by_sha,
+                    start_generation=int(base_payload.get("payload_generation", 1) or 1),
+                    target_sha=str(base_payload.get("head_sha", "")),
+                    phase_timings_ms=timings,
+                )
+                cancelled = cancel_event.is_set()
+            except Exception as exc:
+                error_msg = str(exc)
+                with self._bg_lock:
+                    if self._run_ids.get(slug) == run_id:
+                        self._refresh_errors[slug] = error_msg
+                        bucket = self._errors_by_slug.setdefault(slug, [])
+                        if len(bucket) < _MAX_DIAGNOSTIC_ITEMS:
+                            bucket.append(error_msg)
+            finally:
+                with self._bg_lock:
+                    if self._run_ids.get(slug) == run_id:
+                        self._refreshing_slugs.discard(slug)
+                        self._current_item_by_slug[slug] = ""
+                        self._cancel_events.pop(slug, None)
+                        if self._active_build_slug == slug:
+                            self._active_build_slug = ""
+                        entry = self._progress_by_slug.get(slug)
+                        if entry is not None:
+                            entry["active"] = False
+                            entry["cancelled"] = cancelled
+                            if cancelled:
+                                entry["stage"] = "cancelled"
+                                entry["label"] = "Analysis cancelled"
+                            elif error_msg:
+                                entry["stage"] = "error"
+                                entry["label"] = error_msg
+                            else:
+                                entry["stage"] = "done"
+                                entry["label"] = "Atlas ready"
+                                entry["percent"] = 100
+
+        thread = threading.Thread(
+            target=_worker,
+            name=f"atl-backfill-{slug}",
+            daemon=True,
+        )
+        self._register_bg_thread(thread)
+        thread.start()
+
+    def _synthesize_local_project_head_first(
+        self,
+        resolved: Path,
+        slug: str,
+        fingerprint: str,
+        cached_meta: ProjectMetadata | None,
+    ) -> dict[str, Any]:
+        """Run fast-path HEAD synthesis, persist Gen 1 immediately, and spawn backfill."""
+        run_id = self._next_run_id(slug)
+        cancel_event, progress_cb, _ = self._begin_progress(slug)
+        writer_lock = self._get_writer_lock(slug)
+        blob_cache = BlobAstCache(persist_path=self._blob_cache_path(slug))
+
+        # Execute fast-path HEAD synthesis without parsing any historical commit ASTs.
+        try:
+            (
+                payload,
+                layout,
+                zone_policy,
+                commits,
+                branches_tuple,
+                snapshot_by_sha,
+                deltas_by_sha,
+                snapshot_builder,
+                git_repo,
+                timings,
+            ) = AtlasOrchestrator(resolved).synthesize_head_fast_path(
+                all_branches=True,
+                include_worktree=False,
+                blob_cache=blob_cache,
+                progress_callback=progress_cb,
+                cancel_event=cancel_event,
+            )
+        except SynthesisCancelledError as exc:
+            self._finish_progress(slug, cancelled=True)
+            raise InterruptedError("Analysis cancelled by user") from exc
+        except Exception as exc:
+            self._finish_progress(slug, error=str(exc))
+            raise
+
+        now_iso = datetime.now(UTC).isoformat()
+        aliases = self._store.load_project_aliases()
+        metadata = ProjectMetadata(
+            slug=slug,
+            repo_path=resolved.as_posix(),
+            repo_name=layout.repo_name,
+            brand_mark=layout.brand_mark,
+            branch_tips_fingerprint=fingerprint,
+            updated_at=now_iso,
+            status="cached",
+            has_offline_html=cached_meta.has_offline_html if cached_meta is not None else False,
+            source_kind="local",
+            source_url="",
+            display_name=aliases.get(slug, cached_meta.display_name if cached_meta else ""),
+            last_accessed_at=now_iso,
+        )
+
+        # Persist Generation 1 payload atomically before releasing UI caller.
+        with writer_lock:
+            self._store.save_project(metadata, payload)
+        saved_meta = self._store.load_metadata(slug) or metadata
+        self._record_payload_telemetry(slug, payload)
+
+        has_pending = bool(payload.get("provisional_metrics", False))
+        if has_pending and isinstance(git_repo, SubprocessGitAdapter):
+            self._spawn_backfill_worker(
+                slug=slug,
+                run_id=run_id,
+                metadata=saved_meta,
+                base_payload=payload,
+                layout=layout,
+                zone_policy=zone_policy,
+                commits=commits,
+                branches=branches_tuple,
+                snapshot_by_sha=snapshot_by_sha,
+                deltas_by_sha=deltas_by_sha,
+                git_repo=git_repo,
+                snapshot_builder=snapshot_builder,
+                cancel_event=cancel_event,
+                timings=timings,
+            )
+            return {
+                "metadata": asdict(saved_meta),
+                "payload": payload,
+                "cache_hit": False,
+                "refreshing": True,
+            }
+
+        self._finish_progress(slug)
+        return {
+            "metadata": asdict(saved_meta),
+            "payload": payload,
+            "cache_hit": False,
+            "refreshing": False,
+        }
+
+    def _resume_local_backfill_from_cache(
+        self,
+        *,
+        slug: str,
+        resolved: Path,
+        metadata: ProjectMetadata,
+        cached_payload: dict[str, Any],
+    ) -> bool:
+        """Resume background backfill for a persisted partial payload using durable cache."""
+        with self._bg_lock:
+            if slug in self._refreshing_slugs:
+                return True
+        commits_list = cached_payload.get("commits", [])
+        if not isinstance(commits_list, list):
+            return False
+        has_pending = any(
+            c.get("ingestion_state") in ("queued", "partial")
+            for c in commits_list
+            if isinstance(c, dict)
+        )
+        if not has_pending:
+            return False
+
+        run_id = self._next_run_id(slug)
+        cancel_event = threading.Event()
+        layout = detect_repo_layout(resolved)
+        zone_policy = ZonePolicy.default_hexagonal(layout.root_pkg)
+        git_repo = SubprocessGitAdapter(resolved)
+        target_branch = git_repo.get_current_branch() or "HEAD"
+        commits_tuple, branches_tuple = CollectBranchGraphUseCase(git_repo).execute(
+            default_target=target_branch,
+            all_branches=True,
+        )
+        blob_cache = BlobAstCache(persist_path=self._blob_cache_path(slug))
+        snapshot_builder = BuildRepoSnapshotUseCase(
+            file_source=git_repo,
+            extractors=default_language_extractors(),
+            zone_policy=zone_policy,
+            blob_cache=blob_cache,
+        )
+        errors_by_sha: dict[str, str] = {}
+        ready_shas: dict[str, RepoSnapshot] = {}
+        for entry in commits_list:
+            if not isinstance(entry, dict):
+                continue
+            sha = str(entry.get("sha", ""))
+            state = str(entry.get("ingestion_state", ""))
+            if not sha:
+                continue
+            if state == "failed":
+                errors_by_sha[sha] = str(entry.get("ingestion_error", ""))
+            elif state == "ready":
+                # Keep ready commit marked as already present without re-parsing AST.
+                ready_shas[sha] = RepoSnapshot(rev=sha, commit_sha=sha)
+
+        raw_summary = cached_payload.get("ingestion_summary", {})
+        raw_timings = raw_summary.get("phase_timings_ms") if isinstance(raw_summary, dict) else None
+        timings = dict(raw_timings) if isinstance(raw_timings, dict) else empty_phase_timings_ms()
+        self._record_payload_telemetry(slug, cached_payload)
+        self._spawn_backfill_worker(
+            slug=slug,
+            run_id=run_id,
+            metadata=metadata,
+            base_payload=cached_payload,
+            layout=layout,
+            zone_policy=zone_policy,
+            commits=commits_tuple,
+            branches=branches_tuple,
+            snapshot_by_sha=ready_shas,
+            deltas_by_sha={},
+            git_repo=git_repo,
+            snapshot_builder=snapshot_builder,
+            cancel_event=cancel_event,
+            timings=timings,
+            errors_by_sha=errors_by_sha,
+        )
+        return True
 
     def _trigger_background_project_refresh(
         self,
@@ -901,6 +1335,25 @@ class WorkspaceProjectService:
             cached_payload = self._store.load_payload(slug)
             if cached_meta is not None and cached_payload is not None:
                 touched_meta = self._touch_cached_metadata(cached_meta)
+                self._record_payload_telemetry(slug, cached_payload)
+                # Resume unfinished backfill automatically after a restart or pause.
+                if bool(cached_payload.get("provisional_metrics", False)):
+                    resumed = (
+                        self._resume_local_backfill_from_cache(
+                            slug=slug,
+                            resolved=resolved,
+                            metadata=touched_meta,
+                            cached_payload=cached_payload,
+                        )
+                        if background_refresh
+                        else False
+                    )
+                    return {
+                        "metadata": asdict(touched_meta),
+                        "payload": cached_payload,
+                        "cache_hit": True,
+                        "refreshing": resumed,
+                    }
                 refreshing = (
                     self._trigger_background_project_refresh(
                         slug=slug,
@@ -926,7 +1379,7 @@ class WorkspaceProjectService:
             include_worktree=False,
         )
         cached_meta = self._store.load_metadata(slug)
-        return self._synthesize_local_project(resolved, slug, fingerprint, cached_meta)
+        return self._synthesize_local_project_head_first(resolved, slug, fingerprint, cached_meta)
 
     def get_project_status(self, slug: str) -> dict[str, Any]:
         """Return background refresh state, progress snapshot, and metadata for `slug`."""
@@ -985,7 +1438,6 @@ class WorkspaceProjectService:
             previous_project = self._previous_project_slug
         raw_elapsed = progress_copy.get("elapsed_s", 0.0)
         elapsed_s = float(raw_elapsed) if isinstance(raw_elapsed, int | float) else 0.0
-        current_item = str(progress_copy.get("label", "")) if refreshing else ""
         raw_current = progress_copy.get("current", 0)
         current_int = raw_current if isinstance(raw_current, int) else 0
         raw_total = progress_copy.get("total", 0)
@@ -995,6 +1447,64 @@ class WorkspaceProjectService:
             current_int,
             total_opt,
             active=refreshing,
+        )
+
+        # Gather Wave 30b ingestion summary, generation, cache stats, and honest rate/ETA.
+        with self._bg_lock:
+            payload_generation = self._payload_generation_by_slug.get(valid_slug, 0)
+            summary_raw = self._ingestion_summary_by_slug.get(valid_slug)
+            summary_copy = dict(summary_raw) if summary_raw is not None else None
+            cache_raw = self._cache_stats_by_slug.get(valid_slug)
+            cache_copy = dict(cache_raw) if cache_raw is not None else empty_cache_stats()
+            active_item = self._current_item_by_slug.get(valid_slug, "")
+            bf_started = self._backfill_started_at.get(valid_slug)
+            bf_completed = self._backfill_completed_count.get(valid_slug, 0)
+
+        if summary_copy is None:
+            cached_payload = self._store.load_payload(valid_slug)
+            if isinstance(cached_payload, dict):
+                payload_generation = int(cached_payload.get("payload_generation", 0) or 0)
+                raw_sum = cached_payload.get("ingestion_summary")
+                if isinstance(raw_sum, dict):
+                    summary_copy = dict(raw_sum)
+                else:
+                    summary_copy = build_ingestion_summary(
+                        commits_payload=cached_payload.get("commits", []),
+                        target_sha=str(cached_payload.get("head_sha", "")),
+                        cache_stats=empty_cache_stats(),
+                        phase_timings_ms=empty_phase_timings_ms(),
+                    )
+                raw_c = summary_copy.get("cache_stats")
+                if isinstance(raw_c, dict):
+                    cache_copy = dict(raw_c)
+            else:
+                summary_copy = build_ingestion_summary(
+                    commits_payload=[],
+                    target_sha="",
+                    cache_stats=empty_cache_stats(),
+                    phase_timings_ms=empty_phase_timings_ms(),
+                )
+
+        # Compute measured throughput and keep eta_seconds strictly None until >= 2 commits.
+        rate_commits_per_sec: float | None = None
+        eta_seconds: float | None = None
+        if refreshing and bf_started is not None and bf_completed >= 1:
+            bf_elapsed = time.monotonic() - bf_started
+            if bf_elapsed > 0.0:
+                rate_commits_per_sec = round(bf_completed / bf_elapsed, 4)
+                queued_rem = int(summary_copy.get("queued_commits", 0) or 0) + int(
+                    summary_copy.get("partial_commits", 0) or 0
+                )
+                if bf_completed >= 2 and rate_commits_per_sec > 0.0:
+                    eta_seconds = round(queued_rem / rate_commits_per_sec, 1)
+
+        if summary_copy.get("queued_commits", 0) > 0 or summary_copy.get("partial_commits", 0) > 0:
+            provisional_metrics = True
+
+        current_item = (
+            active_item
+            if refreshing and active_item
+            else (str(progress_copy.get("label", "")) if refreshing else "")
         )
         return {
             "slug": valid_slug,
@@ -1013,6 +1523,11 @@ class WorkspaceProjectService:
             "skipped": skipped,
             "provisional_metrics": provisional_metrics,
             "previous_project": previous_project,
+            "payload_generation": payload_generation,
+            "ingestion_summary": summary_copy,
+            "cache_stats": cache_copy,
+            "rate_commits_per_sec": rate_commits_per_sec,
+            "eta_seconds": eta_seconds,
         }
 
     def get_active_progress(self) -> dict[str, Any]:
@@ -1036,11 +1551,12 @@ class WorkspaceProjectService:
         """Signal cooperative cancellation for an in-flight synthesis or refresh."""
         valid_slug = validate_project_slug(slug)
 
-        # Mark active progress entry cancelled and set cooperative event under lock.
+        # Mark active progress entry cancelled, bump run_id, and set cooperative event under lock.
         with self._bg_lock:
             event = self._cancel_events.get(valid_slug)
             if event is not None:
                 event.set()
+                self._run_ids[valid_slug] = self._run_ids.get(valid_slug, 0) + 1
                 entry = self._progress_by_slug.get(valid_slug)
                 if entry is not None:
                     entry["cancelled"] = True
@@ -1125,7 +1641,50 @@ class WorkspaceProjectService:
                 queue.remove(cleaned_sha)
             queue.insert(0, cleaned_sha)
 
-        return {"ok": True, "slug": valid_slug, "sha": cleaned_sha}
+        # Allow retrying a previously failed commit without discarding already-ready commits.
+        retried_failed = False
+        meta = self._store.load_metadata(valid_slug)
+        if meta is not None and meta.source_kind == "local" and meta.repo_path:
+            writer_lock = self._get_writer_lock(valid_slug)
+            cached_payload = self._store.load_payload(valid_slug)
+            if isinstance(cached_payload, dict):
+                commits_list = cached_payload.get("commits", [])
+                for entry in commits_list:
+                    if not isinstance(entry, dict):
+                        continue
+                    sha_val = str(entry.get("sha", "")).lower()
+                    if sha_val == cleaned_sha or sha_val.startswith(cleaned_sha):
+                        if entry.get("ingestion_state") == "failed":
+                            entry["ingestion_state"] = "queued"
+                            entry["ingestion_error"] = ""
+                            cached_payload["provisional_metrics"] = True
+                            cached_payload["ingestion_summary"] = build_ingestion_summary(
+                                commits_payload=commits_list,
+                                target_sha=str(cached_payload.get("head_sha", "")),
+                                cache_stats=cached_payload.get("ingestion_summary", {}).get(
+                                    "cache_stats"
+                                ),
+                                phase_timings_ms=cached_payload.get("ingestion_summary", {}).get(
+                                    "phase_timings_ms"
+                                ),
+                            )
+                            with writer_lock:
+                                self._store.save_project(meta, cached_payload)
+                            self._record_payload_telemetry(valid_slug, cached_payload)
+                            retried_failed = True
+                        break
+            if retried_failed and Path(meta.repo_path).is_dir():
+                self._resume_local_backfill_from_cache(
+                    slug=valid_slug,
+                    resolved=Path(meta.repo_path),
+                    metadata=meta,
+                    cached_payload=cached_payload,  # type: ignore[arg-type]
+                )
+
+        result: dict[str, Any] = {"ok": True, "slug": valid_slug, "sha": cleaned_sha}
+        if retried_failed:
+            result["retried_failed"] = True
+        return result
 
     def consume_priority_backfill(self, slug: str, ordered_shas: Sequence[str]) -> list[str]:
         """Return backfill commit order draining priority SHAs and neighbors first.

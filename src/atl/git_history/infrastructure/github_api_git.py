@@ -178,8 +178,10 @@ class GitHubApiRepositoryAdapter:
         base: str | None = None,
         commit_cache: dict[str, CommitRecord] | None = None,
         max_commits: int | None = None,
+        include_changed_files: bool = True,
     ) -> tuple[CommitRecord, ...]:
         """Return bounded commits reachable from `target` ordered oldest-to-newest."""
+        _ = include_changed_files
         target_sha = self.resolve_ref(target)
         base_sha = self.resolve_ref(base) if base else None
         limit = max_commits if (max_commits is not None and max_commits > 0) else self._max_commits

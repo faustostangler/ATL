@@ -25,6 +25,7 @@ class CollectBranchGraphUseCase:
         all_branches: bool = True,
         base: str | None = None,
         max_commits: int | None = None,
+        include_changed_files: bool = True,
     ) -> tuple[tuple[CommitRecord, ...], tuple[BranchRecord, ...]]:
         """Collect unique topologically sorted commits and branch metadata.
 
@@ -33,6 +34,8 @@ class CollectBranchGraphUseCase:
             all_branches: When True, traverse all local branches.
             base: Optional exclusive lower-bound git ref.
             max_commits: Optional maximum number of commits collected per branch.
+            include_changed_files: When False, skip per-commit diff-tree hydration
+                for fast DAG discovery during HEAD-first ingestion.
 
         Returns:
             Pair `(ordered_commits, branch_records)` with deduplicated commits.
@@ -41,11 +44,19 @@ class CollectBranchGraphUseCase:
         # Handle single-branch mode or repositories without local branch refs.
         local_branches = self._git_repo.list_local_branches() if all_branches else ()
         if not all_branches or not local_branches:
-            commits = self._git_repo.list_commits_for_ref(
-                default_target,
-                base=base,
-                max_commits=max_commits,
-            )
+            if include_changed_files:
+                commits = self._git_repo.list_commits_for_ref(
+                    default_target,
+                    base=base,
+                    max_commits=max_commits,
+                )
+            else:
+                commits = self._git_repo.list_commits_for_ref(
+                    default_target,
+                    base=base,
+                    max_commits=max_commits,
+                    include_changed_files=False,
+                )
             ordered = toposort_commits(commits)
             if not ordered:
                 return (), ()
@@ -67,12 +78,21 @@ class CollectBranchGraphUseCase:
         branch_records: list[BranchRecord] = []
 
         for branch_name in local_branches:
-            branch_commits = self._git_repo.list_commits_for_ref(
-                branch_name,
-                base=base,
-                commit_cache=commit_cache,
-                max_commits=max_commits,
-            )
+            if include_changed_files:
+                branch_commits = self._git_repo.list_commits_for_ref(
+                    branch_name,
+                    base=base,
+                    commit_cache=commit_cache,
+                    max_commits=max_commits,
+                )
+            else:
+                branch_commits = self._git_repo.list_commits_for_ref(
+                    branch_name,
+                    base=base,
+                    commit_cache=commit_cache,
+                    max_commits=max_commits,
+                    include_changed_files=False,
+                )
             if not branch_commits:
                 continue
             tip = branch_commits[-1]
