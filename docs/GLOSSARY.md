@@ -387,3 +387,15 @@ _Avoid_: Empty inspector, collapsible side drawer
 **Document Provenance**:
 The explicit commit-scoped source attribution (`path @ sha`) paired with each embedded repository document inside `commit["project_docs"]` and the Project Home Inspector, distinguishing present documents, capped bodies (`truncated: true` with exact `total_chars`), and absent or rebuild-needed states.
 _Avoid_: Unattributed README dump, silent missing doc
+
+**Natural Lens Level**:
+The finest structural zoom level (`Z1`, `Z2`, or `Z3`) at which an analytical lens (such as Persistence, Errors, or Concurrency) represents evidence faithfully; at coarser levels like Z0, the Cockpit surfaces aggregated counts, an Analyzed Denominator, and the Natural Lens Level instead of painting whole contexts solid.
+_Avoid_: Flat context coloring, level-blind heatmap
+
+**Analyzed Denominator**:
+The explicit ratio disclosing how many repository units (modules, classes, or functions) an analyzer actually inspected relative to the total units in the snapshot, preventing partial coverage from reading as exhaustive truth.
+_Avoid_: Unqualified count, silent partial scan
+
+**Insufficient Mass Guard**:
+The deterministic threshold rule preventing misleading verdicts on sparse or empty entities: Hotspots classify `max_cc == 0`, `loc < 10`, or `is_stub` as `"zero_cc_or_low_mass"` (never `"Critical"`), and Quality refuses `"Cohesion 100%"` or `"Stable Healthy"` on contexts with fewer than 2 populated modules.
+_Avoid_: Zero-mass critical alarm, theatrical 100% badge
