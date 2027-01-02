@@ -1622,6 +1622,11 @@ dialog.search-dialog::backdrop {
   display: none;
 }
 
+.atlas-loading-overlay.is-switching-project {
+  background: var(--bg-canvas);
+  backdrop-filter: none;
+}
+
 .atlas-loading-card {
   max-width: 460px;
   width: 100%;
@@ -5571,6 +5576,10 @@ mark.tree-match,
   transition: transform 100ms ease;
 }
 
+.timeline-node-ready .timeline-node-core {
+  stroke-width: 2;
+}
+
 .timeline-node-queued .timeline-node-core {
   fill: #ffffff !important;
   stroke-dasharray: 3 2;
@@ -6471,4 +6480,106 @@ mark.tree-match,
   font-size: 12px;
   font-weight: 600;
   color: var(--text-primary);
+}
+
+/* Wave 30b: Non-blocking backfill status strip (CLS=0) & timeline state legend */
+.backfill-status-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  height: 30px;
+  padding: 0 14px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+  color: var(--text-primary);
+  overflow: hidden;
+  white-space: nowrap;
+  flex-shrink: 0;
+  contain: layout style;
+}
+
+.backfill-status-strip[hidden] {
+  display: none;
+}
+
+.backfill-item {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.backfill-branch {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.backfill-current {
+  color: var(--text-muted);
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.backfill-provisional-pill {
+  font-weight: 700;
+  cursor: help;
+}
+
+.backfill-wait-notice {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--amber-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.timeline-state-legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 3px 10px 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  flex-wrap: wrap;
+}
+
+.timeline-state-legend[hidden] {
+  display: none;
+}
+
+.timeline-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.timeline-legend-swatch {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  box-sizing: border-box;
+}
+
+.timeline-legend-ready {
+  background: #2563eb;
+  border: 1.5px solid #1d4ed8;
+}
+
+.timeline-legend-queued {
+  background: #ffffff;
+  border: 1.5px dashed #64748b;
+}
+
+.timeline-legend-partial {
+  background: #fef3c7;
+  border: 1.8px solid #d97706;
+}
+
+.timeline-legend-failed {
+  background: #ffe4e6;
+  border: 1.8px solid #e11d48;
 }
