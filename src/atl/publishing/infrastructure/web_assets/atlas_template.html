@@ -9,7 +9,7 @@
   </style>
 </head>
 <body>
-  <div id="live-status" class="visually-hidden" aria-live="polite"></div>
+  <div id="live-status" class="visually-hidden" role="status" aria-live="polite"></div>
 
   <div class="app-shell">
     <!-- Row 1: Fixed Viewer Identity (ATL != Project) & Owner-Grouped Top-Bar Menus -->
@@ -54,7 +54,7 @@
             <div id="tools-popover" class="exports-popover topbar-menu-popover" popover="auto" role="menu" aria-labelledby="btn-tools-menu">
               <div class="exports-popover-context">Analysis &amp; navigation utilities</div>
               <button type="button" class="exports-menu-item" role="menuitem" id="btn-open-search" aria-label="Search atlas symbols">
-                <span class="menu-item-row"><span>Quick Search</span><kbd class="kbd">Ctrl+K</kbd></span>
+                <span class="menu-item-row"><span>Quick Search</span><kbd class="kbd" data-shortcut-label="quick-search">Ctrl+K</kbd></span>
                 <span class="exports-item-hint">Contexts, modules, symbols, ADRs</span>
               </button>
               <button type="button" class="exports-menu-item" role="menuitem" id="btn-saved-views" aria-haspopup="menu" aria-expanded="false" aria-controls="saved-views-popover" title="Save or restore named Atlas views">
@@ -530,13 +530,32 @@
               </div>
             </div>
 
-            <div class="canvas-frame blueprint-bg" id="graph-frame">
+            <div class="canvas-frame blueprint-bg" id="graph-frame" aria-busy="false">
               <div id="cy-container" class="cy-container" role="img" aria-label="Blueprint architecture graph"></div>
               <div class="canvas-hint" id="canvas-hint">Click node: Blast Radius · Ctrl/Cmd+click: multi-select · Double-click: drill down · Click edge: inspect evidence</div>
               <div id="graph-minimap" class="graph-minimap" hidden aria-label="Blueprint graph minimap">
                 <svg id="graph-minimap-svg" class="graph-minimap-svg" role="img" aria-label="Overview minimap"></svg>
               </div>
             </div>
+            <details class="a11y-table-fallback" id="graph-a11y-details">
+              <summary>Accessible Blueprint Graph Data Table</summary>
+              <div class="table-wrap">
+                <table id="graph-a11y-table" class="data-table">
+                  <caption class="visually-hidden">Blueprint graph entities and active lens metrics</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Entity</th>
+                      <th scope="col">Kind</th>
+                      <th scope="col">Zone</th>
+                      <th scope="col">Metric</th>
+                      <th scope="col">Dependents (↑)</th>
+                      <th scope="col">Dependencies (↓)</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </details>
           </div>
         </section>
 
@@ -558,6 +577,24 @@
               <svg id="treemap-svg" class="atlas-svg" role="img" aria-label="Zoomable squarified treemap"></svg>
             </div>
             <div id="treemap-small-tiles" class="treemap-small-tiles" hidden aria-label="Small treemap tiles list"></div>
+            <details class="a11y-table-fallback" id="treemap-a11y-details">
+              <summary>Accessible Treemap Data Table</summary>
+              <div class="table-wrap">
+                <table id="treemap-a11y-table" class="data-table">
+                  <caption class="visually-hidden">Treemap tiles and active size metrics</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Entity</th>
+                      <th scope="col">Kind</th>
+                      <th scope="col">Parent</th>
+                      <th scope="col">Metric Value</th>
+                      <th scope="col">Share</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </details>
           </div>
         </section>
 
@@ -2204,17 +2241,21 @@
               </tr>
             </thead>
             <tbody>
-              <tr><td><kbd class="kbd">Ctrl/Cmd+K</kbd> or <kbd class="kbd">/</kbd></td><td>Open Quick Search</td></tr>
+              <tr><td><kbd class="kbd" data-shortcut-label="quick-search">Ctrl+K</kbd> or <kbd class="kbd">/</kbd></td><td>Open Quick Search</td></tr>
               <tr><td><kbd class="kbd">?</kbd></td><td>Open this Help dialog</td></tr>
               <tr><td><kbd class="kbd">Alt+←</kbd> / <kbd class="kbd">Alt+→</kbd></td><td>Navigate Back / Forward in view history</td></tr>
               <tr><td><kbd class="kbd">←</kbd> / <kbd class="kbd">→</kbd></td><td>Step to previous / next commit</td></tr>
               <tr><td><kbd class="kbd">Space</kbd></td><td>Play / pause timeline evolution</td></tr>
-              <tr><td><kbd class="kbd">1</kbd>–<kbd class="kbd">6</kbd></td><td>Switch projection tabs (Blueprint, Treemap, DSM, Tree, Analytics, Investigate)</td></tr>
+              <tr><td><kbd class="kbd">Alt+1</kbd>–<kbd class="kbd">Alt+6</kbd></td><td>Switch projection tabs (Blueprint, Treemap, DSM, Tree, Analytics, Investigate)</td></tr>
               <tr><td><kbd class="kbd">0</kbd>–<kbd class="kbd">3</kbd></td><td>Set Blueprint semantic zoom level (Z0–Z3)</td></tr>
               <tr><td><kbd class="kbd">Esc</kbd></td><td>Close active dialog or popover</td></tr>
             </tbody>
           </table>
         </div>
+        <label class="checkbox-label help-shortcut-guard">
+          <input type="checkbox" id="chk-disable-single-key-shortcuts">
+          <span>Disable single-key shortcuts (/, ?, 0–3, Space) for WCAG 2.2 SC 2.1.4</span>
+        </label>
       </section>
 
       <section class="help-section editor-uri-config" aria-labelledby="help-editor-uri-heading">

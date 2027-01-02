@@ -467,3 +467,19 @@ _Avoid_: Instant mouseleave close, brittle gap menu
 **Reversible Lens Preview**:
 A temporary hover- or focus-triggered style and legend swap initiated after a `400ms` Hover Intent Delay over a lens option, reusing rendered nodes and edges and displaying `#lens-preview-badge` (`Preview <LensName>`); exiting or pressing `Escape` restores the committed lens without mutating URL, selection, scope, camera, or permanent Inspector.
 _Avoid_: Destructive hover switch, unbadged recolor
+
+**Worker Layout Generation**:
+A strictly monotonic positive integer (`graphRenderGen`) attached to each ELK Web Worker layout request so stale worker responses from superseded renders, scope switches, or commit jumps are deterministically discarded before mutating the canvas.
+_Avoid_: Unfenced layout callback, race-prone worker reply
+
+**Non-Destructive Refetch Transition**:
+The topology-update transition pattern where the previously rendered graph stays visible at `opacity: 0.55` (`.is-refetching`), `#graph-frame` sets `aria-busy="true"`, and `#live-status` (`role="status"`) announces `"Updating view..."` until the matching layout result swaps atomically into place.
+_Avoid_: Flickering skeleton wipe, blank layout flash
+
+**Accessible Twin Table**:
+A semantic HTML `<table>` nested inside `<details class="a11y-table-fallback">` beneath a non-text canvas or SVG visualization (`#graph-a11y-table`, `#treemap-a11y-table`, `#dsm-a11y-table`, `#evolution-a11y-table`, `#hotspot-a11y-table`) exposing equivalent entities, metrics, and relationships to screen readers via safe pure-DOM rendering.
+_Avoid_: Screen-reader-opaque canvas, duplicate hardcoded dump
+
+**Single-Key Shortcut Guard**:
+The persisted accessibility preference (`#chk-disable-single-key-shortcuts` in `#help-dialog`, WCAG 2.2 SC 2.1.4) that disables unmodified single-character shortcuts (`/`, `?`, `0..3`, `Space`) when enabled while keeping modifier-qualified shortcuts (`Ctrl+K`/`Cmd+K`, `Alt+1..6`, `Alt+ArrowLeft/Right`) and `Escape` active.
+_Avoid_: Mandatory bare-key bindings, colliding shortcut map
