@@ -252,7 +252,7 @@
                     <code class="pill pill-slate commit-sha-trigger" id="commit-sha" tabindex="0" aria-describedby="commit-hash-popover"></code>
                     <div id="commit-hash-popover" class="commit-hash-popover" role="tooltip" hidden></div>
                   </span>
-                  <span class="commit-subject" id="commit-subject"></span>
+                  <span class="commit-subject" id="commit-subject" role="button" tabindex="0" aria-expanded="false" title=""></span>
                   <span class="commit-refs" id="commit-refs"></span>
                   <span class="commit-delta" id="commit-delta"></span>
                 </div>
@@ -2139,7 +2139,7 @@
         <dt>CC (Cyclomatic Complexity)</dt>
         <dd>McCabe branch count (1 + branches). CC sum is module total; Max CC is the highest single callable.</dd>
         <dt>Blast Radius (↑ / ↓)</dt>
-        <dd>↑ counts upstream dependents affected if this entity changes; ↓ counts downstream dependencies this entity relies on.</dd>
+        <dd>Arrow A → B means A depends on B · ↑ Dependents reach selected (entities that import/reach selected); ↓ Dependencies are relied on by selected (entities that selected imports/relies on).</dd>
         <dt>Self-view</dt>
         <dd>Badge shown when Code Atlas is inspecting its own source repository (root package labeled atl (root pkg)).</dd>
         <dt>Snapshot Symbols vs Lineage Entries</dt>
