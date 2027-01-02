@@ -138,6 +138,30 @@
     return isCached ? "Metadata missing" : "Not built";
   }
 
+  /**
+   * Formats a ratio metric with explicit denominator and insufficient-mass honesty.
+   *
+   * Preconditions: numerator and denominator are numeric values; unitLabel and minMass are optional.
+   * Postconditions: returns "No denominator (0)" when denominator <= 0,
+   *   "Insufficient mass (< minMass)" when minMass is positive and denominator < minMass,
+   *   or "<pct>% (<numerator>/<denominator>[ <unitLabel>])" otherwise.
+   */
+  function formatMetricWithDenominator(numerator, denominator, unitLabel, minMass) {
+    const den = Number(denominator);
+    if (!Number.isFinite(den) || den <= 0) {
+      return "No denominator (0)";
+    }
+    const minM = Number(minMass);
+    if (Number.isFinite(minM) && minM > 0 && den < minM) {
+      return `Insufficient mass (< ${minM})`;
+    }
+    const num = Number(numerator);
+    const safeNum = Number.isFinite(num) ? num : 0;
+    const pct = Math.round((safeNum / den) * 100);
+    const unitSuffix = unitLabel ? ` ${unitLabel}` : "";
+    return `${pct}% (${safeNum}/${den}${unitSuffix})`;
+  }
+
   function validateRepoInput(raw) {
     const text = typeof raw === "string" ? raw.trim() : "";
     if (!text) return { ok: false, error: "Please enter a local path or remote Git URL." };
@@ -1292,6 +1316,49 @@
       return true;
     }
     return false;
+  }
+
+  /**
+   * Clears single selection, multi-selection, edge selection, and Blast Radius.
+   *
+   * Postconditions: restores Permanent Inspector to Project Home, strips Cytoscape
+   *   selection/blast classes, syncs URL hash, and refreshes legend and scope controls.
+   */
+  function clearSelectionAndBlastRadius() {
+    state.selected = null;
+    state.selectedIds = [];
+    state.selectedEdge = null;
+    state.activeDocId = null;
+    state.showCyclesInInspector = false;
+    state.blastRadius = false;
+    state.blastMode = "all";
+    state.blastScope = null;
+
+    // Remove selection and blast highlight classes from Cytoscape canvas when mounted.
+    if (typeof cyInstance !== "undefined" && cyInstance && !cyInstance.destroyed()) {
+      cyInstance.batch(() => {
+        cyInstance.elements().removeClass(
+          "is-selected blast-up-direct blast-up-trans blast-down-direct blast-down-trans blast-both blast-edge-up blast-edge-down dimmed"
+        );
+        cyInstance.nodes("[!isGroup]").forEach((n) => {
+          const orig = n.data("origLabel");
+          if (orig !== undefined) n.data("label", orig);
+        });
+        cyInstance.nodes("[?isGroup]").forEach((g) => {
+          const orig = g.data("origLabel");
+          if (orig !== undefined) g.data("label", orig);
+        });
+      });
+    }
+
+    // Synchronize URL hash and refresh controls, legend, and Inspector (restoring Project Home).
+    if (typeof syncAtlasHashState === "function") syncAtlasHashState();
+    if (typeof renderScopeControls === "function") renderScopeControls();
+    if (typeof renderUniversalLegend === "function") {
+      renderUniversalLegend(document.getElementById("universal-legend-bar"), state.activeTab, getActiveCommit());
+    }
+    if (typeof renderInspector === "function") renderInspector();
+    if (typeof announce === "function") announce("Selection and Blast Radius cleared.");
   }
 
   function isModuleGenerated(mod) {
@@ -2977,9 +3044,11 @@
       const tipIdx = getBranchTipIndex(b);
       const c = commits[tipIdx];
       if (!c) continue;
+      const optLabel = formatDiffOptionLabel(c, b, b.commit_indices.length || tipIdx + 1);
       tipsGroup.appendChild(el("option", {
         value: String(tipIdx),
-        text: formatDiffOptionLabel(c, b, b.commit_indices.length || tipIdx + 1),
+        text: optLabel,
+        title: optLabel,
       }));
     }
     sel.appendChild(tipsGroup);
@@ -2993,9 +3062,11 @@
     activeIndices.forEach((globalIdx, pos) => {
       const c = commits[globalIdx];
       if (!c) return;
+      const optLabel = formatDiffOptionLabel(c, activeBranchObj, pos + 1);
       activeGroup.appendChild(el("option", {
         value: String(globalIdx),
-        text: formatDiffOptionLabel(c, activeBranchObj, pos + 1),
+        text: optLabel,
+        title: optLabel,
       }));
     });
     sel.appendChild(activeGroup);
@@ -3007,9 +3078,11 @@
       for (const c of otherCommits) {
         const tag = Array.isArray(c.branches) && c.branches.length > 0 ? c.branches[0] : "other";
         const otherBranch = branchByName.get(tag) || { name: tag, branch_code: "" };
+        const optLabel = formatDiffOptionLabel(c, otherBranch, c.index + 1);
         otherGroup.appendChild(el("option", {
           value: String(c.index),
-          text: formatDiffOptionLabel(c, otherBranch, c.index + 1),
+          text: optLabel,
+          title: optLabel,
         }));
       }
       sel.appendChild(otherGroup);
@@ -3030,6 +3103,10 @@
     state.targetIndex = clamp(state.targetIndex, 0, Math.max(0, commits.length - 1));
     baseSel.value = String(state.baseIndex);
     targetSel.value = String(state.targetIndex);
+    const baseOpt = baseSel.options[baseSel.selectedIndex];
+    const targetOpt = targetSel.options[targetSel.selectedIndex];
+    baseSel.title = baseOpt ? baseOpt.textContent || "" : "";
+    targetSel.title = targetOpt ? targetOpt.textContent || "" : "";
   }
 
   function switchBranch(newBranchName) {
@@ -3309,11 +3386,15 @@
 
     baseSel.addEventListener("change", () => {
       state.baseIndex = Number(baseSel.value);
+      const opt = baseSel.options[baseSel.selectedIndex];
+      baseSel.title = opt ? opt.textContent || "" : "";
       state.diffCache = null;
       renderAll();
     });
     targetSel.addEventListener("change", () => {
       state.targetIndex = Number(targetSel.value);
+      const opt = targetSel.options[targetSel.selectedIndex];
+      targetSel.title = opt ? opt.textContent || "" : "";
       const posInBranch = getActiveBranchIndices().indexOf(state.targetIndex);
       if (posInBranch >= 0) {
         state.branchPos = posInBranch;
@@ -3737,7 +3818,37 @@
     initWave26Chrome();
     initInvestigateWorkbench();
 
+    // Bind click and keyboard toggle on #commit-subject to expand truncated commit titles.
+    const commitSubjectEl = document.getElementById("commit-subject");
+    if (commitSubjectEl) {
+      const toggleCommitSubject = () => {
+        const expanded = commitSubjectEl.classList.toggle("is-expanded");
+        commitSubjectEl.setAttribute("aria-expanded", String(expanded));
+      };
+      commitSubjectEl.addEventListener("click", toggleCommitSubject);
+      commitSubjectEl.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          toggleCommitSubject();
+        }
+      });
+    }
+
     document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        // Leave Escape to topmost open modal dialog or popover when one is active.
+        const hasOpenDialog = Boolean(document.querySelector("dialog[open]"));
+        let hasOpenPopover = false;
+        try {
+          hasOpenPopover = Boolean(document.querySelector("[popover]:popover-open"));
+        } catch (_err) {
+          hasOpenPopover = Boolean(document.querySelector("[popover].is-open"));
+        }
+        if (!hasOpenDialog && !hasOpenPopover) {
+          clearSelectionAndBlastRadius();
+        }
+        return;
+      }
       const tag = (e.target && e.target.tagName) || "";
       const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(e.target && e.target.isContentEditable);
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -5576,7 +5687,9 @@
         sizeNote = `Size = ${sizeScale.label} (${sizeScale.min} -> ${sizeScale.max} ${sizeScale.unit})`;
         add("#f8fafc", "Metric unavailable (dashed)", true);
       }
-      subtitle = subtitle ? `${subtitle} · ${sizeNote}` : `${sizeNote} · Solid arrow = dependency`;
+      subtitle = subtitle
+        ? `${subtitle} · ${sizeNote} · Arrow A → B means A depends on B · ↑ Dependents reach selected · ↓ Dependencies are relied on by selected`
+        : `${sizeNote} · Arrow A → B means A depends on B · ↑ Dependents reach selected · ↓ Dependencies are relied on by selected`;
     }
 
     return { title, subtitle, swatches };
@@ -6191,6 +6304,8 @@
       const subjEl = document.getElementById("commit-subject");
       subjEl.textContent = "No commits loaded.";
       subjEl.title = "";
+      subjEl.classList.remove("is-expanded");
+      subjEl.setAttribute("aria-expanded", "false");
       clear(document.getElementById("commit-refs"));
       document.getElementById("commit-delta").textContent = "";
       renderGitGraphTimeline();
@@ -7409,7 +7524,7 @@
         toggleBlastTimer = null;
       }
 
-      const isMulti = Boolean(ev.originalEvent && (ev.originalEvent.ctrlKey || ev.originalEvent.metaKey));
+      const isMulti = Boolean(ev.originalEvent && (ev.originalEvent.ctrlKey || ev.originalEvent.metaKey || ev.originalEvent.shiftKey));
       if (isMulti) {
         const idx = state.selectedIds.indexOf(entity.id);
         if (idx >= 0) state.selectedIds.splice(idx, 1);
@@ -7434,16 +7549,14 @@
         return;
       }
 
-      const isSoleActive = state.selectedIds.length === 1 && state.selectedIds[0] === entity.id && state.blastRadius;
-      if (isSoleActive) {
-        toggleBlastTimer = window.setTimeout(() => {
-          toggleBlastTimer = null;
-          state.blastRadius = false;
-          state.blastScope = null;
-          renderScopeControls();
-          renderInspector();
-          applyBlastRadiusToCy();
-        }, 210);
+      // Clicking the single already-selected node clears selection and Blast Radius.
+      if (
+        !isMulti &&
+        state.selected &&
+        state.selected.id === entity.id &&
+        (!state.selectedIds || state.selectedIds.length <= 1)
+      ) {
+        clearSelectionAndBlastRadius();
         return;
       }
 
@@ -7458,6 +7571,13 @@
       if (!state.inspectorOpen) toggleInspector(true);
       renderInspector();
       applyBlastRadiusToCy();
+    });
+
+    // Gesture 3: tapping empty canvas background clears selection and Blast Radius.
+    cyInstance.on("tap", (evt) => {
+      if (evt.target === cyInstance) {
+        clearSelectionAndBlastRadius();
+      }
     });
 
     cyInstance.on("tap", "edge", (ev) => {
@@ -10475,12 +10595,27 @@
     }
 
     const card = el("div", { className: "ctx-doc-card" });
-    if (doc.summary) card.appendChild(el("div", {}, el("strong", { text: "Summary: " }), doc.summary));
-    if (doc.responsibility) card.appendChild(el("div", {}, el("strong", { text: "Responsibility: " }), formatDocFieldText(doc.responsibility)));
-    if (doc.start_here_if) card.appendChild(el("div", {}, el("strong", { text: "Start here if: " }), formatDocFieldText(doc.start_here_if)));
-    if (doc.inputs) card.appendChild(el("div", {}, el("strong", { text: "Inputs: " }), formatDocFieldText(doc.inputs)));
-    if (doc.outputs) card.appendChild(el("div", {}, el("strong", { text: "Outputs: " }), formatDocFieldText(doc.outputs)));
-    if (doc.non_responsibilities) card.appendChild(el("div", {}, el("strong", { text: "Non-responsibilities: " }), formatDocFieldText(doc.non_responsibilities)));
+    if (doc.summary) card.appendChild(el("div", { title: String(doc.summary) }, el("strong", { text: "Summary: " }), doc.summary));
+    if (doc.responsibility) {
+      const text = formatDocFieldText(doc.responsibility);
+      card.appendChild(el("div", { title: text }, el("strong", { text: "Responsibility: " }), text));
+    }
+    if (doc.start_here_if) {
+      const text = formatDocFieldText(doc.start_here_if);
+      card.appendChild(el("div", { title: text }, el("strong", { text: "Start here if: " }), text));
+    }
+    if (doc.inputs) {
+      const text = formatDocFieldText(doc.inputs);
+      card.appendChild(el("div", { title: text }, el("strong", { text: "Inputs: " }), text));
+    }
+    if (doc.outputs) {
+      const text = formatDocFieldText(doc.outputs);
+      card.appendChild(el("div", { title: text }, el("strong", { text: "Outputs: " }), text));
+    }
+    if (doc.non_responsibilities) {
+      const text = formatDocFieldText(doc.non_responsibilities);
+      card.appendChild(el("div", { title: text }, el("strong", { text: "Non-responsibilities: " }), text));
+    }
 
     const eps = Array.isArray(doc.entry_points) ? doc.entry_points : [];
     if (eps.length) {
@@ -10639,12 +10774,15 @@
       [
         ["all", "All"],
         ["direct", "Direct"],
-        ["upstream", "Upstream ↑"],
-        ["downstream", "Downstream ↓"],
+        ["upstream", "Dependents (↑)"],
+        ["downstream", "Dependencies (↓)"],
       ].map(([mode, label]) => el("button", {
         type: "button",
         className: `btn btn-sm${state.blastMode === mode ? " btn-active" : ""}`,
         "aria-pressed": String(state.blastMode === mode),
+        title: mode === "upstream"
+          ? "Entities that import/reach selected"
+          : (mode === "downstream" ? "Entities that selected imports/relies on" : label),
         text: label,
         onClick: () => {
           state.blastMode = mode;
@@ -10696,10 +10834,10 @@
     };
 
     if (state.blastMode === "all" || state.blastMode === "upstream" || state.blastMode === "direct") {
-      addRelList("Upstream Dependents (↑)", union.upstreamMap, "pill-amber");
+      addRelList("Dependents (↑) — Entities that import/reach selected", union.upstreamMap, "pill-amber");
     }
     if (state.blastMode === "all" || state.blastMode === "downstream" || state.blastMode === "direct") {
-      addRelList("Downstream Dependencies (↓)", union.downstreamMap, "pill-blue");
+      addRelList("Dependencies (↓) — Entities that selected imports/relies on", union.downstreamMap, "pill-blue");
     }
     body.appendChild(section);
   }
@@ -11040,9 +11178,9 @@
       const stubCount = ctxMods.length - popMods.length;
       const totalFiles = Number(data.files !== undefined ? data.files : ctxMods.length);
       const populatedFiles = Number(data.populated_files !== undefined ? data.populated_files : popMods.length);
-      const avgDoc = ctxMods.length
-        ? Math.round((ctxMods.reduce((acc, m) => acc + Number(m.docstring_coverage || 0), 0) / ctxMods.length) * 100)
-        : 0;
+      const ctxDocWeighted = ctxMods.reduce((acc, m) => acc + Number(m.docstring_coverage || 0), 0);
+      const ctxDocLabel = formatMetricWithDenominator(Math.round(ctxDocWeighted * 100) / 100, ctxMods.length, "modules", 2);
+      const ctxFilesLabel = formatMetricWithDenominator(populatedFiles, totalFiles, "files");
       const testCount = data.test_count !== undefined
         ? Number(data.test_count)
         : ctxMods.reduce((acc, m) => acc + ((m.mapped_tests || []).length || 0), 0);
@@ -11051,7 +11189,7 @@
         el("span", {
           className: "pill pill-amber",
           title: `${populatedFiles} files with extracted symbols out of ${totalFiles} total files (${Math.max(0, totalFiles - populatedFiles)} stub/empty files)`,
-          text: `${populatedFiles}/${totalFiles} files`,
+          text: ctxFilesLabel,
         }),
         el("span", { className: "pill pill-slate", text: `LOC ${data.loc || 0}` }),
         el("span", { className: "pill pill-blue", text: `CC sum ${data.complexity_sum || 0}` }),
@@ -11059,7 +11197,11 @@
           ? el("span", { className: "pill pill-amber", title: "Distinct reachable commits touching this context", text: `Churn ${data.churn || 0}` })
           : el("span", { className: "pill pill-slate", title: churnState.reason, text: "Churn N/A" }),
         el("span", { className: "pill pill-green", text: `Tests ${testCount}` }),
-        el("span", { className: "pill pill-purple", text: `Doc ${avgDoc}%` }),
+        el("span", {
+          className: ctxMods.length < 2 ? "pill pill-slate" : "pill pill-purple",
+          title: `Docstring coverage across ${ctxMods.length} visible modules`,
+          text: `Doc ${ctxDocLabel}`,
+        }),
       ];
       if (populatedFiles < 2) {
         ctxMetricPills.push(el("span", {
@@ -11174,7 +11316,19 @@
         }));
       }
     }
-    if (data.docstring_coverage !== undefined) metricPills.push(el("span", { className: "pill pill-purple", text: `Doc ${Math.round(data.docstring_coverage * 100)}%` }));
+    if (data.docstring_coverage !== undefined) {
+      const docDen = sel.kind === "module" && (data.is_stub || !data.is_populated) ? 0 : 1;
+      const docLabel = formatMetricWithDenominator(
+        docDen > 0 ? Math.round(Number(data.docstring_coverage || 0) * 100) / 100 : 0,
+        docDen,
+        "module"
+      );
+      metricPills.push(el("span", {
+        className: docDen > 0 ? "pill pill-purple" : "pill pill-slate",
+        title: docDen > 0 ? "Module docstring coverage ratio" : "No populated symbols for docstring denominator",
+        text: `Doc ${docLabel}`,
+      }));
+    }
     if (Array.isArray(data.mapped_tests)) metricPills.push(el("span", { className: "pill pill-green", text: `Tests ${data.mapped_tests.length}` }));
     if (sel.kind === "module") {
       const qState = classifyModuleQualityState(data);

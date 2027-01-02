@@ -690,6 +690,15 @@ input[type="range"].time-slider:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: pointer;
+}
+
+.commit-subject.is-expanded {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: unset;
+  max-width: none;
+  overflow-wrap: anywhere;
 }
 
 .commit-refs {

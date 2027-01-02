@@ -5813,3 +5813,89 @@ def test_wave28_css_repertoire_sections_and_progress_styles() -> None:
     )
     for sel in required_selectors:
         assert sel in css, f"Missing required Wave 28 CSS selector: {sel}"
+
+
+def test_wave29_template_and_css_selection_clear_direction_and_truncation() -> None:
+    """Confirm Wave 29 template and CSS hooks for expandable commit subject and direction copy."""
+    html = _read_asset(TEMPLATE_PATH)
+    css = _read_asset(CSS_PATH)
+
+    assert 'id="commit-subject" role="button" tabindex="0" aria-expanded="false"' in html
+    assert "Arrow A → B means A depends on B" in html
+    assert "Dependents reach selected" in html
+    assert "Dependencies are relied on by selected" in html
+    assert "upstream dependents" not in html.lower()
+    assert "downstream dependencies" not in html.lower()
+
+    assert ".commit-subject.is-expanded" in css
+    assert "white-space: normal;" in css
+
+
+def test_wave29_js_selection_clear_gestures_and_direction_terminology() -> None:
+    """Verify Wave 29 clearSelectionAndBlastRadius wiring, labels, tooltips, and invariants."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "function clearSelectionAndBlastRadius(",
+        "function formatMetricWithDenominator(",
+        "clearSelectionAndBlastRadius();",
+        "evt.target === cyInstance",
+        'document.querySelector("dialog[open]")',
+        ":popover-open",
+        '["upstream", "Dependents (↑)"]',
+        '["downstream", "Dependencies (↓)"]',
+        "Dependents (↑) — Entities that import/reach selected",
+        "Dependencies (↓) — Entities that selected imports/relies on",
+        (
+            "Arrow A → B means A depends on B · "
+            "↑ Dependents reach selected · "
+            "↓ Dependencies are relied on by selected"
+        ),
+        'commitSubjectEl.classList.toggle("is-expanded")',
+        'commitSubjectEl.setAttribute("aria-expanded", String(expanded))',
+        "baseSel.title =",
+        "targetSel.title =",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 29 JS token: {token}"
+
+    assert "Upstream ↑" not in js
+    assert "Downstream ↓" not in js
+    assert "Upstream Dependents (↑)" not in js
+    assert "Downstream Dependencies (↓)" not in js
+    assert "innerHTML" not in js
+    assert "eval(" not in js
+    assert "new Function(" not in js
+
+
+def test_wave29_js_format_metric_with_denominator_unit() -> None:
+    """Execute `formatMetricWithDenominator` via Node.js verifying zero/low-mass honesty."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    fn_match = re.search(
+        r"function formatMetricWithDenominator\(numerator,\s*denominator,\s*"
+        r"unitLabel,\s*minMass\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert fn_match is not None, "formatMetricWithDenominator not found in atlas.js"
+
+    script = (
+        fn_match.group(0)
+        + """
+const assert = require("assert");
+assert.strictEqual(formatMetricWithDenominator(0, 0, "files"), "No denominator (0)");
+assert.strictEqual(formatMetricWithDenominator(5, 0, "modules", 2), "No denominator (0)");
+assert.strictEqual(formatMetricWithDenominator(1, -3, "files"), "No denominator (0)");
+assert.strictEqual(formatMetricWithDenominator(1, 1, "modules", 2), "Insufficient mass (< 2)");
+assert.strictEqual(formatMetricWithDenominator(3, 4, "files"), "75% (3/4 files)");
+assert.strictEqual(formatMetricWithDenominator(2, 2, "", 2), "100% (2/2)");
+assert.strictEqual(formatMetricWithDenominator(1, 4, "modules", 2), "25% (1/4 modules)");
+"""
+    )
+    res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr or res.stdout
+
