@@ -113,7 +113,7 @@ def _build_multiphase_stages(
     raw_stage = str(progress.get("stage", "idle"))
     current = max(0, int(progress.get("current", 0) or 0))
     raw_total = progress.get("total", 0)
-    total = int(raw_total) if isinstance(raw_total, int) and raw_total > 0 else None
+    total = raw_total if isinstance(raw_total, int) and raw_total > 0 else None
     is_cached = meta is not None and meta.status == "cached"
 
     # Populate terminal completed stages when cached and idle.
@@ -199,7 +199,7 @@ def _build_multiphase_stages(
             }
         )
 
-    provisional_metrics = bool(refreshing or (active_idx >= 0 and active_idx < 3))
+    provisional_metrics = refreshing or (0 <= active_idx < 3)
     return stages, provisional_metrics
 
 
@@ -836,7 +836,7 @@ class WorkspaceProjectService:
         payload["last_error"] = last_error
         payload["parent_dir"] = _derive_parent_dir(meta)
         payload["payload_size_bytes"] = (
-            int(meta.payload_size_bytes) if meta.payload_size_bytes else 0
+            meta.payload_size_bytes if meta.payload_size_bytes else 0
         )
         return payload
 
@@ -962,9 +962,9 @@ class WorkspaceProjectService:
         elapsed_s = float(raw_elapsed) if isinstance(raw_elapsed, int | float) else 0.0
         current_item = str(progress_copy.get("label", "")) if refreshing else ""
         raw_current = progress_copy.get("current", 0)
-        current_int = int(raw_current) if isinstance(raw_current, int) else 0
+        current_int = raw_current if isinstance(raw_current, int) else 0
         raw_total = progress_copy.get("total", 0)
-        total_opt = int(raw_total) if isinstance(raw_total, int) and raw_total > 0 else None
+        total_opt = raw_total if isinstance(raw_total, int) and raw_total > 0 else None
         eta_label = _format_eta_label(
             elapsed_s,
             current_int,
