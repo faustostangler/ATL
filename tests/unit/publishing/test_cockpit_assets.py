@@ -5469,7 +5469,7 @@ def test_wave26_template_config_content_header_lens_left_and_permanent_inspector
         'id="config-collapsed-summary"',
         'id="content-stage"',
         'id="content-view-header"',
-        'id="btn-lens-guide"',
+        'id="lens-label-trigger"',
         'id="lens-guide-popover"',
         'id="inspector-resizer"',
         '<dialog id="static-mode-dialog"',
@@ -5495,9 +5495,9 @@ def test_wave26_template_config_content_header_lens_left_and_permanent_inspector
 
     # Lens + Guide placed on LEFT of .axis-bar before main .tablist
     lens_idx = html.index('id="lens-select"')
-    guide_idx = html.index('id="btn-lens-guide"')
+    guide_idx = html.index('id="lens-label-trigger"')
     tablist_idx = html.index('role="tablist"')
-    assert lens_idx < guide_idx < tablist_idx, "Lens and Guide must appear left of .tablist"
+    assert guide_idx < lens_idx < tablist_idx, "Lens trigger and select must be left of .tablist"
 
     # Native dialog accessibility rule
     assert 'role="dialog"' not in html
@@ -6244,6 +6244,240 @@ assert.strictEqual(shouldAcceptPayloadGeneration("repo-a", 3, "repo-a", 2), fals
 assert.strictEqual(shouldAcceptPayloadGeneration("repo-a", 1, "repo-b", 5), false);
 assert.strictEqual(shouldAcceptPayloadGeneration("", 0, "repo-a", 1), false);
 assert.strictEqual(shouldAcceptPayloadGeneration("repo-a", 0, "repo-a", 0), false);
+""",
+        ]
+    )
+    res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr or res.stdout
+
+
+def test_wave31_template_hover_engine_and_wcag_1_4_13_ids() -> None:
+    """Verify Wave 31 required DOM IDs and removal of legacy #btn-lens-guide."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    required_tokens = (
+        'id="atlas-hover-card"',
+        'role="tooltip"',
+        'id="lens-label-trigger"',
+        'aria-controls="lens-guide-popover"',
+        'id="lens-guide-popover"',
+        'id="lens-guide-active-summary"',
+        'id="lens-guide-options"',
+        'id="lens-preview-badge"',
+        'id="config-preview-popover"',
+        'id="config-preview-grid"',
+    )
+    for token in required_tokens:
+        assert token in html, f"Missing required Wave 31 template token: {token}"
+
+    assert 'id="btn-lens-guide"' not in html
+    assert "Guide ?" not in html
+
+
+def test_wave31_css_hover_engine_and_zero_legacy_lens_guide_btn() -> None:
+    """Verify Wave 31 CSS selectors and removal of .btn-lens-guide."""
+    css = _read_asset(CSS_PATH)
+
+    for sel in (
+        ".atlas-hover-card",
+        ".lens-label-trigger",
+        ".lens-preview-badge",
+        ".lens-guide-active-summary",
+        ".lens-guide-options",
+        ".lens-guide-option-row",
+        ".config-preview-popover",
+        ".config-preview-grid",
+    ):
+        assert sel in css, f"Missing required Wave 31 CSS selector: {sel}"
+
+    assert ".btn-lens-guide" not in css
+
+
+def test_wave31_js_hover_timings_contracts_and_controller_unit() -> None:
+    """Verify Wave 31 timing constants, invariants, and execute createHoverIntentController."""
+    js = _read_asset(JS_PATH)
+
+    for token in (
+        "const HOVER_TIMINGS = Object.freeze({",
+        "relationMs: 0",
+        "cardMs: 150",
+        "menuMs: 300",
+        "lensPreviewMs: 400",
+        "exitGraceMs: 200",
+        "function createHoverIntentController(",
+        "function buildGraphAdjacencyIndex(",
+        "function applyCanvasNodeHoverHighlight(",
+        "function applyCanvasEdgeHoverHighlight(",
+        "function activateLensPreview(",
+        "function revertLensPreview(",
+        "function renderConfigPreviewPopover(",
+        "function cancelAllHoverPreviews(",
+        "function dismissTopHoverSurface(",
+        "function initWave31HoverEngine(",
+    ):
+        assert token in js, f"Missing required Wave 31 JS token: {token}"
+
+    assert "btn-lens-guide" not in js
+    assert "innerHTML" not in js
+    assert "eval(" not in js
+    assert "new Function(" not in js
+
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        return
+
+    timings_match = re.search(
+        r"const HOVER_TIMINGS = Object\.freeze\(\{[\s\S]*?\}\);",
+        js,
+    )
+    ctrl_match = re.search(
+        r"function createHoverIntentController\(options\) \{[\s\S]*?\n  \}",
+        js,
+    )
+    assert timings_match is not None, "HOVER_TIMINGS not found in atlas.js"
+    assert ctrl_match is not None, "createHoverIntentController not found in atlas.js"
+
+    script = "\n".join(
+        [
+            timings_match.group(0),
+            ctrl_match.group(0),
+            """
+const assert = require("assert");
+
+// Verify canonical timing constants match SPEC-0028.
+assert.strictEqual(HOVER_TIMINGS.relationMs, 0);
+assert.strictEqual(HOVER_TIMINGS.cardMs, 150);
+assert.strictEqual(HOVER_TIMINGS.menuMs, 300);
+assert.strictEqual(HOVER_TIMINGS.lensPreviewMs, 400);
+assert.strictEqual(HOVER_TIMINGS.exitGraceMs, 200);
+
+function makeFakeClock() {
+  let nextId = 1;
+  const timers = new Map();
+  return {
+    setTimer(fn, ms) {
+      const id = nextId++;
+      timers.set(id, { fn, ms });
+      return id;
+    },
+    clearTimer(id) {
+      timers.delete(id);
+    },
+    pendingCount() {
+      return timers.size;
+    },
+    fireAll() {
+      const list = Array.from(timers.entries());
+      timers.clear();
+      for (const [, entry] of list) entry.fn();
+    },
+    firstDelay() {
+      const first = timers.values().next();
+      return first.done ? null : first.value.ms;
+    },
+  };
+}
+
+// 1. Fast pass-through cancels timer before open fires.
+{
+  const clock = makeFakeClock();
+  let opened = 0;
+  let closed = 0;
+  const ctrl = createHoverIntentController({
+    delayMs: HOVER_TIMINGS.cardMs,
+    exitGraceMs: HOVER_TIMINGS.exitGraceMs,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    onOpen: () => { opened += 1; },
+    onClose: () => { closed += 1; },
+  });
+  assert.strictEqual(ctrl.getState(), "IDLE");
+  assert.strictEqual(ctrl.enter("node-a"), "DWELLING");
+  assert.strictEqual(clock.firstDelay(), 150);
+  assert.strictEqual(ctrl.leave(), "IDLE");
+  assert.strictEqual(clock.pendingCount(), 0);
+  clock.fireAll();
+  assert.strictEqual(opened, 0);
+  assert.strictEqual(closed, 0);
+}
+
+// 2. Intent fires after configured delay and safe pointer bridge cancels close.
+{
+  const clock = makeFakeClock();
+  let opened = 0;
+  let closed = 0;
+  let lastPayload = null;
+  const ctrl = createHoverIntentController({
+    delayMs: HOVER_TIMINGS.menuMs,
+    exitGraceMs: HOVER_TIMINGS.exitGraceMs,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    onOpen: (p) => { opened += 1; lastPayload = p; },
+    onClose: () => { closed += 1; },
+  });
+  ctrl.enter("tools-menu");
+  assert.strictEqual(clock.firstDelay(), 300);
+  clock.fireAll();
+  assert.strictEqual(ctrl.getState(), "OPEN");
+  assert.strictEqual(opened, 1);
+  assert.strictEqual(lastPayload, "tools-menu");
+
+  // Pointer leaves trigger into bridge.
+  assert.strictEqual(ctrl.leave(), "EXIT_GRACE");
+  assert.strictEqual(clock.firstDelay(), 200);
+  // Pointer enters panel inside exit grace window -> cancels close.
+  assert.strictEqual(ctrl.panelEnter(), "OPEN");
+  assert.strictEqual(clock.pendingCount(), 0);
+  assert.strictEqual(closed, 0);
+
+  // Leaving panel closes after grace period.
+  assert.strictEqual(ctrl.panelLeave(), "EXIT_GRACE");
+  clock.fireAll();
+  assert.strictEqual(ctrl.getState(), "IDLE");
+  assert.strictEqual(closed, 1);
+}
+
+// 3. Escape/dismiss clears active preview cleanly; pin ignores leave.
+{
+  const clock = makeFakeClock();
+  let opened = 0;
+  let closed = 0;
+  const ctrl = createHoverIntentController({
+    delayMs: HOVER_TIMINGS.lensPreviewMs,
+    exitGraceMs: HOVER_TIMINGS.exitGraceMs,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    onOpen: () => { opened += 1; },
+    onClose: () => { closed += 1; },
+  });
+  assert.strictEqual(ctrl.dismiss(), false);
+  ctrl.pin("hotspots");
+  assert.strictEqual(ctrl.getState(), "PINNED");
+  assert.strictEqual(opened, 1);
+  assert.strictEqual(ctrl.leave(), "PINNED");
+  assert.strictEqual(closed, 0);
+  assert.strictEqual(ctrl.dismiss(), true);
+  assert.strictEqual(ctrl.getState(), "IDLE");
+  assert.strictEqual(closed, 1);
+  assert.strictEqual(ctrl.dismiss(), false);
+}
+
+// 4. Relation / sibling menu instant switch (delay 0ms).
+{
+  const clock = makeFakeClock();
+  let opened = 0;
+  const ctrl = createHoverIntentController({
+    delayMs: HOVER_TIMINGS.menuMs,
+    exitGraceMs: HOVER_TIMINGS.exitGraceMs,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    onOpen: () => { opened += 1; },
+    onClose: () => {},
+  });
+  assert.strictEqual(ctrl.enter("sibling", 0), "OPEN");
+  assert.strictEqual(opened, 1);
+  assert.strictEqual(clock.pendingCount(), 0);
+}
 """,
         ]
     )
