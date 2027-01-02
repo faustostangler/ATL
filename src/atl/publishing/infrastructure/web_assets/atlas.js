@@ -389,6 +389,10 @@
     activeAbortController: null,
     activeBuildSlug: "",
     lastLoadMeta: null,
+    progressRunKey: "",
+    maxProgressPct: 0,
+    maxProgressCurrent: 0,
+    stageMaxProgress: {},
   };
 
   function detectPayloadLanguages(rawPayload) {
@@ -631,6 +635,63 @@
     critical: { fill: "#ffe4e6", stroke: "#e11d48", text: "#881337", style: "solid" },
   };
 
+  function getHotspotChurnValue(entity) {
+    // Prefer the explicit 20-commit window metric when available.
+    if (entity && typeof entity.recent_churn_20 === "number" && Number.isFinite(entity.recent_churn_20)) {
+      return {
+        value: entity.recent_churn_20,
+        windowLabel: "Last 20 commits",
+        isFallback: false,
+      };
+    }
+
+    // Fall back explicitly to all-time churn so the legend can disclose the substitution.
+    return {
+      value: Number((entity && entity.churn) || 0),
+      windowLabel: "All-time churn fallback (recent_churn_20 unavailable)",
+      isFallback: true,
+    };
+  }
+
+  function getHotspotMaxCc(entity, kind) {
+    if (!entity || typeof entity !== "object") return 0;
+
+    // Contexts always use true maximum single-callable CC, never complexity_sum.
+    if (kind === "context" || kind === "module") {
+      const val = Number(entity.complexity_max);
+      return Number.isFinite(val) && val > 0 ? val : 0;
+    }
+
+    const val = Number(entity.complexity);
+    return Number.isFinite(val) && val > 0 ? val : 0;
+  }
+
+  function computeHotspotScore(entity, kind) {
+    const churnInfo = getHotspotChurnValue(entity);
+    const maxCc = getHotspotMaxCc(entity, kind);
+    return {
+      score: churnInfo.value * maxCc,
+      churn: churnInfo.value,
+      maxCc,
+      windowLabel: churnInfo.windowLabel,
+      isFallback: churnInfo.isFallback,
+    };
+  }
+
+  function formatMaxCcOwner(owner) {
+    if (!owner || typeof owner !== "object") return "";
+    const parts = [];
+    if (owner.symbol) parts.push(String(owner.symbol));
+    if (owner.file) {
+      const linePart = typeof owner.line === "number" && owner.line > 0 ? `:${owner.line}` : "";
+      parts.push(`${owner.file}${linePart}`);
+    }
+    if (typeof owner.cc === "number" && Number.isFinite(owner.cc)) {
+      parts.push(`CC ${owner.cc}`);
+    }
+    return parts.join(" · ");
+  }
+
   function classifyHotspotBand(churn, maxCc, loc, isStub, maxScore) {
     const c = Number(churn || 0);
     const cc = Number(maxCc || 0);
@@ -836,6 +897,68 @@
     };
   }
 
+  const DEFAULT_QUALITY_RULES = {
+    docstring_threshold: 0.8,
+    coverage_threshold_pct: 80.0,
+    coverage_field: "coverage_pct",
+    complete_rule: "mapped tests > 0 AND docstring coverage >= 80% (or coverage_pct >= 80%)",
+  };
+
+  function getQualityRules(commit) {
+    const raw = (commit && commit.quality_rules) || (payload && payload.quality_rules) || null;
+    if (!raw || typeof raw !== "object") {
+      return Object.assign({}, DEFAULT_QUALITY_RULES);
+    }
+
+    // Read thresholds and canonical coverage field directly from commit.quality_rules.
+    const docThreshold = typeof raw.docstring_threshold === "number" && Number.isFinite(raw.docstring_threshold)
+      ? raw.docstring_threshold
+      : DEFAULT_QUALITY_RULES.docstring_threshold;
+    const covThresholdPct = typeof raw.coverage_threshold_pct === "number" && Number.isFinite(raw.coverage_threshold_pct)
+      ? raw.coverage_threshold_pct
+      : DEFAULT_QUALITY_RULES.coverage_threshold_pct;
+    const covField = typeof raw.coverage_field === "string" && raw.coverage_field.trim()
+      ? raw.coverage_field.trim()
+      : DEFAULT_QUALITY_RULES.coverage_field;
+    const completeRule = typeof raw.complete_rule === "string" && raw.complete_rule.trim()
+      ? raw.complete_rule.trim()
+      : `mapped tests > 0 AND docstring coverage >= ${Math.round(docThreshold * 100)}% (or ${covField} >= ${Math.round(covThresholdPct)}%)`;
+
+    return {
+      docstring_threshold: docThreshold,
+      coverage_threshold_pct: covThresholdPct,
+      coverage_field: covField,
+      complete_rule: completeRule,
+    };
+  }
+
+  function getModuleCoveragePct(mod, rules) {
+    if (!mod || typeof mod !== "object") return null;
+    const fieldName = (rules && rules.coverage_field) || DEFAULT_QUALITY_RULES.coverage_field;
+    const canonical = mod[fieldName];
+    if (typeof canonical === "number" && Number.isFinite(canonical)) {
+      return canonical;
+    }
+    if (typeof mod.coverage_pct === "number" && Number.isFinite(mod.coverage_pct)) {
+      return mod.coverage_pct;
+    }
+    if (typeof mod.coverage_percent === "number" && Number.isFinite(mod.coverage_percent)) {
+      return mod.coverage_percent;
+    }
+    if (typeof mod.line_coverage === "number" && Number.isFinite(mod.line_coverage)) {
+      return mod.line_coverage <= 1 ? mod.line_coverage * 100 : mod.line_coverage;
+    }
+    return null;
+  }
+
+  function getCoverageSourceLabel(covMeta) {
+    if (covMeta && covMeta.available) {
+      const datePart = covMeta.measuredAt ? ` ${formatHumanDate(covMeta.measuredAt)}` : "";
+      return `coverage artifact ${covMeta.source}${datePart}`;
+    }
+    return "static test mapping";
+  }
+
   function getCoverageMetadata(commit) {
     const cov = (commit && commit.coverage) || (payload && payload.coverage) || null;
     if (!cov || typeof cov !== "object" || cov.status !== "available") {
@@ -866,6 +989,10 @@
         palette: { fill: "#f8fafc", stroke: "#94a3b8", text: "#475569", style: "dashed" },
       };
     }
+    const commitArg = arguments.length > 1 ? arguments[1] : null;
+    const rules = typeof getQualityRules === "function"
+      ? getQualityRules(commitArg)
+      : { docstring_threshold: 0.8, coverage_threshold_pct: 80.0, coverage_field: "coverage_pct" };
     const paletteMap = {
       complete: {
         state: "complete",
@@ -898,15 +1025,26 @@
         palette: { fill: "#f8fafc", stroke: "#94a3b8", text: "#475569", style: "dashed" },
       },
     };
-    if (typeof mod.quality_state === "string" && paletteMap[mod.quality_state]) {
-      return paletteMap[mod.quality_state];
+    const explicitState = typeof mod.quality_status === "string"
+      ? mod.quality_status
+      : (typeof mod.quality_state === "string" ? mod.quality_state : "");
+    if (explicitState && paletteMap[explicitState]) {
+      return paletteMap[explicitState];
     }
+    const covPct = typeof getModuleCoveragePct === "function"
+      ? getModuleCoveragePct(mod, rules)
+      : (typeof mod.coverage_pct === "number"
+        ? mod.coverage_pct
+        : (typeof mod.coverage_percent === "number"
+          ? mod.coverage_percent
+          : (typeof mod.line_coverage === "number" ? (mod.line_coverage <= 1 ? mod.line_coverage * 100 : mod.line_coverage) : null)));
     const hasTests =
       (Array.isArray(mod.mapped_tests) && mod.mapped_tests.length > 0) ||
-      (typeof mod.line_coverage === "number" && mod.line_coverage > 0) ||
-      (typeof mod.coverage_percent === "number" && mod.coverage_percent > 0);
+      (typeof covPct === "number" && covPct > 0);
     const doc = Number(mod.docstring_coverage || 0);
-    if (hasTests && doc >= 0.8) return paletteMap.complete;
+    const docThreshold = rules.docstring_threshold;
+    const meetsCov = typeof covPct === "number" && covPct >= rules.coverage_threshold_pct;
+    if (hasTests && (doc >= docThreshold || meetsCov)) return paletteMap.complete;
     if (!hasTests && doc >= 0.4) return paletteMap.missing_tests;
     if (hasTests && doc < 0.4) return paletteMap.missing_docs;
     return paletteMap.missing_both;
@@ -2944,25 +3082,27 @@
       const mods = getVisibleModules(commit);
       let maxHeat = 1;
       for (const m of mods) {
-        const mCc = Number(m.complexity_max || 0);
+        const hs = computeHotspotScore(m, "module");
         const mLoc = Number(m.loc || 0);
-        if (mCc > 0 && mLoc >= 10 && !m.is_stub && m.is_populated) {
-          maxHeat = Math.max(maxHeat, (m.churn || 0) * mCc);
+        if (hs.maxCc > 0 && mLoc >= 10 && !m.is_stub && m.is_populated) {
+          maxHeat = Math.max(maxHeat, hs.score);
         }
       }
       if (kind === "context") {
         const popFiles = Number(entity.populated_files || 0);
-        const ccSum = Number(entity.complexity_sum || 0);
+        const hs = computeHotspotScore(entity, "context");
         const loc = Number(entity.loc || 0);
-        const band = classifyHotspotBand(entity.churn || 0, ccSum, loc, popFiles === 0, maxHeat * Math.max(1, popFiles));
+        const band = classifyHotspotBand(hs.churn, hs.maxCc, loc, popFiles === 0, maxHeat);
         return HOTSPOT_BAND_PALETTE[band] || PALETTE.slate;
       }
       if (kind === "module") {
         const isStub = Boolean(entity.is_stub) || !entity.is_populated;
-        const band = classifyHotspotBand(entity.churn || 0, entity.complexity_max || 0, entity.loc || 0, isStub, maxHeat);
+        const hs = computeHotspotScore(entity, "module");
+        const band = classifyHotspotBand(hs.churn, hs.maxCc, entity.loc || 0, isStub, maxHeat);
         return HOTSPOT_BAND_PALETTE[band] || PALETTE.slate;
       }
-      const symBand = classifyHotspotBand(entity.churn || 0, entity.complexity || 0, entity.loc || 10, false, 15);
+      const symHs = computeHotspotScore(entity, "symbol");
+      const symBand = classifyHotspotBand(symHs.churn, symHs.maxCc, entity.loc || 10, false, 15);
       return HOTSPOT_BAND_PALETTE[symBand] || PALETTE.slate;
     }
     if (lens === "quality") {
@@ -5550,32 +5690,44 @@
         subtitle = "Hotspot scale unavailable (no churn data) · Rebuild index to populate history";
       } else {
         let maxHeat = 1;
+        let usedFallback = false;
         for (const m of getVisibleModules(commit)) {
-          const mCc = Number(m.complexity_max || 0);
+          const hs = computeHotspotScore(m, "module");
+          if (hs.isFallback) usedFallback = true;
           const mLoc = Number(m.loc || 0);
-          if (mCc > 0 && mLoc >= 10 && !m.is_stub && m.is_populated) {
-            maxHeat = Math.max(maxHeat, (m.churn || 0) * mCc);
+          if (hs.maxCc > 0 && mLoc >= 10 && !m.is_stub && m.is_populated) {
+            maxHeat = Math.max(maxHeat, hs.score);
           }
         }
+        const tWarm = Math.round(maxHeat * 0.25);
+        const tHot = Math.round(maxHeat * 0.55);
+        const tCrit = Math.round(maxHeat * 0.8);
         add("#f1f5f9", "Zero-CC / Low mass (LOC < 10 or stub)", true);
-        add("#dbeafe", "Cool (0–25%)", false);
-        add("#fef3c7", "Warm (25–55%)", false);
-        add("#fed7aa", "Hot (55–80%)", false);
-        add("#ffe4e6", "Critical (80–100%)", false);
-        subtitle = `Hotspot Score = Churn × Max CC · Min-mass rule: LOC >= 10, Max CC >= 1 · Scale: 0 → ${maxHeat} commits×CC`;
+        add("#dbeafe", `Cool (0–25% · 0–${tWarm})`, false);
+        add("#fef3c7", `Warm (25–55% · ${tWarm}–${tHot})`, false);
+        add("#fed7aa", `Hot (55–80% · ${tHot}–${tCrit})`, false);
+        add("#ffe4e6", `Critical (80–100% · ${tCrit}–${maxHeat})`, false);
+        const windowNote = usedFallback
+          ? "Fallback: all-time churn (recent_churn_20 unavailable)"
+          : "Last 20 commits";
+        subtitle = `Score = Recent Churn (20 commits) × Max CC · Window: ${windowNote} · Range: 0 → ${maxHeat} commits×CC · Min-mass rule: LOC >= 10, Max CC >= 1`;
       }
     } else if (lens === "quality") {
+      const rules = getQualityRules(commit);
+      const docPct = Math.round(rules.docstring_threshold * 100);
+      const covPct = Math.round(rules.coverage_threshold_pct);
       const covMeta = getCoverageMetadata(commit);
+      const sourceLabel = getCoverageSourceLabel(covMeta);
       const visMods = getVisibleModules(commit);
       const popMods = visMods.filter((m) => m.is_populated && !m.is_stub && !m.is_generated);
-      const completeMods = popMods.filter((m) => classifyModuleQualityState(m).state === "complete");
+      const completeMods = popMods.filter((m) => classifyModuleQualityState(m, commit).state === "complete");
       title = "Quality Lens · 5-state test/coverage and documentation health";
-      add("#dcfce7", "Complete (tests > 0 & docs >= 80%)", false);
+      add("#dcfce7", `Complete (${completeMods.length}/${popMods.length} · >= ${docPct}% · ${sourceLabel})`, false);
       add("#fef3c7", "Missing tests", false);
       add("#e0f2fe", "Missing docs", false);
       add("#ffe4e6", "Missing both", false);
       add("#f8fafc", "N/A (Stub / Generated)", true);
-      subtitle = `Complete: mapped tests > 0 AND docstring coverage >= 80% (or coverage artifact >= threshold) · ${completeMods.length}/${popMods.length} complete (${popMods.length}/${visMods.length} populated) · ${covMeta.noteText}`;
+      subtitle = `Complete: ${completeMods.length}/${popMods.length} (${popMods.length}/${visMods.length} populated) · threshold >= ${docPct}% docs or ${rules.coverage_field} >= ${covPct}% · source: ${sourceLabel}`;
     } else if (lens === "adr") {
       title = `ADR / SPEC Lens · Which components trace to ${state.adrRef || "selected ref"}?`;
       add("#1e293b", `Linked to ${state.adrRef || "selected ref"}`, false);
@@ -6145,7 +6297,7 @@
     }
     banner.classList.add("is-info");
     banner.appendChild(el("span", {
-      text: "Hotspots: Hotspot Score = Churn × Max CC · Min-mass rule: LOC >= 10, Max CC >= 1 (zero-CC/low-mass/stubs never Critical)",
+      text: "Hotspots: Score = Recent Churn (20 commits) × Max CC · Min-mass rule: LOC >= 10, Max CC >= 1 (zero-CC/low-mass/stubs never Critical)",
     }));
     banner.hidden = false;
   }
@@ -7607,12 +7759,19 @@
       const d = entity.data || {};
       const parts = [entity.name || entity.id];
       if (entity.kind === "context") {
-        parts.push(`${d.populated_files || 0}/${d.files || 0} files`, `${d.loc || 0} LOC`, `CC sum ${d.complexity_sum || 0}`);
-        if (d.churn !== undefined) parts.push(`Churn ${d.churn}`);
+        const ctxMaxCc = getHotspotMaxCc(d, "context");
+        parts.push(`${d.populated_files || 0}/${d.files || 0} files`, `${d.loc || 0} LOC`, `Max CC ${ctxMaxCc}`);
+        const ctxOwner = formatMaxCcOwner(d.max_cc_owner);
+        if (ctxOwner) parts.push(`Owner: ${ctxOwner}`);
+        if (d.recent_churn_20 !== undefined) parts.push(`Recent churn (20) ${d.recent_churn_20}`);
+        else if (d.churn !== undefined) parts.push(`Churn ${d.churn}`);
       } else if (entity.kind === "module") {
         const ccInfo = formatModuleCC(d);
         parts.push(`${d.loc || 0} LOC`, ccInfo.available ? `${ccInfo.sumText} / ${ccInfo.maxText}` : "CC N/A");
-        if (d.churn !== undefined) parts.push(`Churn ${d.churn}`);
+        const modOwner = formatMaxCcOwner(d.max_cc_owner);
+        if (modOwner) parts.push(`Owner: ${modOwner}`);
+        if (d.recent_churn_20 !== undefined) parts.push(`Recent churn (20) ${d.recent_churn_20}`);
+        else if (d.churn !== undefined) parts.push(`Churn ${d.churn}`);
         if (d.docstring_coverage !== undefined) parts.push(`Doc ${Math.round(d.docstring_coverage * 100)}%`);
       } else if (d.complexity !== undefined) {
         parts.push(`CC ${d.complexity}`);
@@ -11185,6 +11344,8 @@
         ? Number(data.test_count)
         : ctxMods.reduce((acc, m) => acc + ((m.mapped_tests || []).length || 0), 0);
 
+      const ctxMaxCc = getHotspotMaxCc(data, "context");
+      const ctxOwnerText = formatMaxCcOwner(data.max_cc_owner);
       const ctxMetricPills = [
         el("span", {
           className: "pill pill-amber",
@@ -11192,7 +11353,8 @@
           text: ctxFilesLabel,
         }),
         el("span", { className: "pill pill-slate", text: `LOC ${data.loc || 0}` }),
-        el("span", { className: "pill pill-blue", text: `CC sum ${data.complexity_sum || 0}` }),
+        el("span", { className: "pill pill-blue", title: "True maximum single-callable cyclomatic complexity in this context", text: `Max CC ${ctxMaxCc}` }),
+        el("span", { className: "pill pill-slate", title: "Sum of cyclomatic complexity across modules (not used for Hotspots)", text: `CC sum ${data.complexity_sum || 0}` }),
         churnState.available
           ? el("span", { className: "pill pill-amber", title: "Distinct reachable commits touching this context", text: `Churn ${data.churn || 0}` })
           : el("span", { className: "pill pill-slate", title: churnState.reason, text: "Churn N/A" }),
@@ -11203,6 +11365,13 @@
           text: `Doc ${ctxDocLabel}`,
         }),
       ];
+      if (ctxOwnerText) {
+        ctxMetricPills.push(el("span", {
+          className: "pill pill-blue mono",
+          title: "Single callable owning the peak cyclomatic complexity in this context",
+          text: `Max CC owner: ${ctxOwnerText}`,
+        }));
+      }
       if (populatedFiles < 2) {
         ctxMetricPills.push(el("span", {
           className: "pill pill-slate",
@@ -11331,26 +11500,43 @@
     }
     if (Array.isArray(data.mapped_tests)) metricPills.push(el("span", { className: "pill pill-green", text: `Tests ${data.mapped_tests.length}` }));
     if (sel.kind === "module") {
-      const qState = classifyModuleQualityState(data);
-      metricPills.push(el("span", { className: `pill quality-state-pill ${qState.pillClass}`, text: qState.label }));
-      const hChurn = Number(data.churn || 0);
-      const hCc = Number(data.complexity_max || 0);
+      const rules = getQualityRules(commit);
+      const docPct = Math.round(rules.docstring_threshold * 100);
+      const covMeta = getCoverageMetadata(commit);
+      const sourceLabel = getCoverageSourceLabel(covMeta);
+      const visMods = getVisibleModules(commit);
+      const popMods = visMods.filter((m) => m.is_populated && !m.is_stub && !m.is_generated);
+      const completeMods = popMods.filter((m) => classifyModuleQualityState(m, commit).state === "complete");
+      const qState = classifyModuleQualityState(data, commit);
+      const qEvidenceText = qState.state === "complete"
+        ? `Complete (${completeMods.length}/${popMods.length} · >= ${docPct}% · ${sourceLabel})`
+        : qState.label;
+      metricPills.push(el("span", {
+        className: `pill quality-state-pill ${qState.pillClass}`,
+        title: `Rule: ${rules.complete_rule} · ${completeMods.length}/${popMods.length} complete · source: ${sourceLabel}`,
+        text: qEvidenceText,
+      }));
+      const hs = computeHotspotScore(data, "module");
       const hLoc = Number(data.loc || 0);
       const hStub = Boolean(data.is_stub) || !data.is_populated;
-      const hScore = hChurn * hCc;
-      const hBand = classifyHotspotBand(hChurn, hCc, hLoc, hStub, Math.max(1, hScore));
+      const hBand = classifyHotspotBand(hs.churn, hs.maxCc, hLoc, hStub, Math.max(1, hs.score));
       metricPills.push(el("span", {
         className: hBand === "zero_cc_or_low_mass" ? "pill pill-slate" : "pill pill-amber",
-        title: "Min-mass rule: LOC >= 10, Max CC >= 1 (zero-CC/low-mass/stubs never Critical)",
-        text: `Hotspot Score = ${hChurn} × ${hCc} = ${hScore}${hBand === "zero_cc_or_low_mass" ? " (zero_cc_or_low_mass)" : ""}`,
+        title: `Window: ${hs.windowLabel} · Min-mass rule: LOC >= 10, Max CC >= 1 (zero-CC/low-mass/stubs never Critical)`,
+        text: `Hotspot Score = ${hs.churn} × ${hs.maxCc} = ${hs.score}${hs.isFallback ? " [all-time fallback]" : ""}${hBand === "zero_cc_or_low_mass" ? " (zero_cc_or_low_mass)" : ""}`,
       }));
-      const covMeta = getCoverageMetadata(commit);
-      const rawLineCov = typeof data.line_coverage === "number"
-        ? data.line_coverage
-        : (typeof data.coverage_percent === "number" ? data.coverage_percent : null);
+      const modOwnerText = formatMaxCcOwner(data.max_cc_owner);
+      if (modOwnerText) {
+        metricPills.push(el("span", {
+          className: "pill pill-blue mono",
+          title: "Single callable owning the peak cyclomatic complexity in this module",
+          text: `Max CC owner: ${modOwnerText}`,
+        }));
+      }
+      const rawLineCov = getModuleCoveragePct(data, rules);
       if (rawLineCov !== null && Number.isFinite(rawLineCov)) {
-        const pct = rawLineCov <= 1 ? Math.round(rawLineCov * 100) : Math.round(rawLineCov);
-        metricPills.push(el("span", { className: "pill pill-teal", title: covMeta.noteText, text: `Line Coverage: ${pct}%` }));
+        const pct = Math.round(rawLineCov);
+        metricPills.push(el("span", { className: "pill pill-teal", title: `${covMeta.noteText} · threshold >= ${Math.round(rules.coverage_threshold_pct)}%`, text: `Line Coverage: ${pct}%` }));
       } else {
         metricPills.push(el("span", { className: "pill pill-slate", title: covMeta.noteText, text: "Coverage: not measured" }));
       }
@@ -12211,16 +12397,30 @@
     if (!container) return;
     clear(container);
     const list = Array.isArray(stages) ? stages : [];
+    const maxMap = workspaceState.stageMaxProgress || (workspaceState.stageMaxProgress = {});
     for (const st of list) {
       if (!st || typeof st !== "object") continue;
       const stageId = String(st.id || st.name || "");
       const stageLabel = String(st.label || stageId || "stage");
       const stageStatus = String(st.status || st.state || "pending").toLowerCase();
-      const current = Number(st.current || 0);
+      const rawCurrent = Number(st.current || 0);
       const hasTotal = st.total !== null && st.total !== undefined && Number.isFinite(Number(st.total)) && Number(st.total) > 0;
       const total = hasTotal ? Number(st.total) : null;
-      const hasPct = hasTotal && typeof st.pct === "number" && Number.isFinite(st.pct);
-      const pctVal = hasPct ? clamp(st.pct, 0, 100) : (hasTotal ? clamp((current / total) * 100, 0, 100) : null);
+      const rawHasPct = hasTotal && typeof st.pct === "number" && Number.isFinite(st.pct);
+      const rawPctVal = rawHasPct ? clamp(st.pct, 0, 100) : (hasTotal ? clamp((rawCurrent / total) * 100, 0, 100) : null);
+
+      // Enforce monotonic progress watermarks within the active build.
+      const prev = stageId && maxMap[stageId] ? maxMap[stageId] : { current: 0, pct: 0 };
+      const current = stageStatus === "done" && hasTotal ? Math.max(prev.current, total, rawCurrent) : Math.max(prev.current, rawCurrent);
+      const pctVal = hasTotal
+        ? clamp(stageStatus === "done" ? 100 : Math.max(prev.pct, rawPctVal !== null ? rawPctVal : 0), 0, 100)
+        : null;
+      if (stageId) {
+        maxMap[stageId] = {
+          current,
+          pct: pctVal !== null ? pctVal : prev.pct,
+        };
+      }
 
       const metaParts = [stageStatus];
       if (hasTotal) {
@@ -12277,20 +12477,52 @@
     }
   }
 
+  function updateLoadingPrevProject(prevProject, nextProject) {
+    const noteEl = document.getElementById("atlas-loading-prev-project");
+    if (!noteEl) return;
+    const prevName = String(prevProject || "").trim();
+    const nextName = String(nextProject || "").trim();
+    if (prevName && nextName && prevName !== nextName) {
+      noteEl.textContent = `Viewing previous project: ${prevName} while loading ${nextName}...`;
+      noteEl.hidden = false;
+      return;
+    }
+    noteEl.textContent = "";
+    noteEl.hidden = true;
+  }
+
+  function resetMonotonicProgress(runKey) {
+    workspaceState.progressRunKey = String(runKey || "");
+    workspaceState.maxProgressPct = 0;
+    workspaceState.maxProgressCurrent = 0;
+    workspaceState.stageMaxProgress = {};
+  }
+
   function updateProvisionalMetricsBadge(provisionalFlag) {
     const badge = document.getElementById("provisional-metrics-badge");
     if (typeof provisionalFlag === "boolean") {
       workspaceState.provisionalMetrics = provisionalFlag;
     }
-    const hasIncompleteCommit = Array.isArray(commits) && commits.some((c) => {
-      if (!c || typeof c !== "object") return false;
-      if (typeof c.ingestion_state !== "string" || !c.ingestion_state.trim()) return false;
-      return c.ingestion_state.trim().toLowerCase() !== "ready";
-    });
+    const totalCommits = Array.isArray(commits) ? commits.length : 0;
+    let readyCommits = 0;
+    let hasIncompleteCommit = false;
+    if (Array.isArray(commits)) {
+      for (const c of commits) {
+        if (!c || typeof c !== "object") continue;
+        const st = typeof c.ingestion_state === "string" ? c.ingestion_state.trim().toLowerCase() : "";
+        if (st && st !== "ready") {
+          hasIncompleteCommit = true;
+        } else {
+          readyCommits += 1;
+        }
+      }
+    }
     const show = Boolean(workspaceState.provisionalMetrics || hasIncompleteCommit);
     if (badge) {
       badge.hidden = !show;
-      badge.textContent = "Provisional metrics — historical backfill in progress";
+      badge.textContent = totalCommits > 0 && hasIncompleteCommit
+        ? `Provisional historical metrics (${readyCommits}/${totalCommits} commits ingested)`
+        : "Provisional metrics — historical backfill in progress";
     }
   }
 
@@ -12317,19 +12549,28 @@
     const activeStage = stages.find((s) => s && (s.status === "running" || s.state === "running")) || null;
     const stage = String(progress.stage || (activeStage ? (activeStage.id || activeStage.name) : "discover"));
     const label = String(progress.label || (activeStage ? activeStage.label : stage));
-    const current = Number(progress.current || (activeStage ? activeStage.current : 0) || 0);
+    const rawCurrent = Number(progress.current || (activeStage ? activeStage.current : 0) || 0);
     const totalRaw = progress.total !== undefined ? progress.total : (activeStage ? activeStage.total : null);
     const hasTotal = totalRaw !== null && totalRaw !== undefined && Number.isFinite(Number(totalRaw)) && Number(totalRaw) > 0;
     const total = hasTotal ? Number(totalRaw) : null;
-    const pctVal = hasTotal
+    const rawPctVal = hasTotal
       ? clamp(
         typeof progress.percent === "number"
           ? progress.percent
-          : (activeStage && typeof activeStage.pct === "number" ? activeStage.pct : (current / total) * 100),
+          : (activeStage && typeof activeStage.pct === "number" ? activeStage.pct : (rawCurrent / total) * 100),
         0,
         100
       )
       : null;
+
+    // Never let displayed overall counter or percentage step backward within the same build.
+    const current = Math.max(workspaceState.maxProgressCurrent || 0, rawCurrent);
+    workspaceState.maxProgressCurrent = current;
+    const pctVal = hasTotal
+      ? clamp(Math.max(workspaceState.maxProgressPct || 0, rawPctVal !== null ? rawPctVal : 0), 0, 100)
+      : null;
+    if (pctVal !== null) workspaceState.maxProgressPct = pctVal;
+
     const counterText = hasTotal ? `${current} / ${total}` : label;
     const elapsedText = typeof progress.elapsed_s === "number"
       ? `${progress.elapsed_s.toFixed(1)}s`
@@ -12417,6 +12658,9 @@
       progress.skipped
     );
 
+    if (typeof progress.previous_project === "string" && progress.previous_project.trim()) {
+      updateLoadingPrevProject(progress.previous_project, workspaceState.activeBuildSlug || progress.slug || "");
+    }
     if (typeof progress.provisional_metrics === "boolean") {
       updateProvisionalMetricsBadge(progress.provisional_metrics);
     }
@@ -12512,9 +12756,10 @@
     announce("Analysis cancelled");
   }
 
-  function showLoadingOverlay(title, subtitle, showCancel) {
+  function showLoadingOverlay(title, subtitle, showCancel, prevProject, nextProject) {
     const overlay = document.getElementById("atlas-loading-overlay");
     if (!overlay) return;
+    resetMonotonicProgress(nextProject || title || "build");
     const titleEl = document.getElementById("atlas-loading-title");
     const subtitleEl = document.getElementById("atlas-loading-subtitle");
     const elapsedEl = document.getElementById("atlas-loading-elapsed");
@@ -12523,6 +12768,7 @@
     const cancelBtn = document.getElementById("btn-cancel-loading");
     if (titleEl && title) titleEl.textContent = String(title);
     if (subtitleEl && subtitle) subtitleEl.textContent = String(subtitle);
+    updateLoadingPrevProject(prevProject, nextProject);
     if (elapsedEl) elapsedEl.textContent = "0.0s";
     if (counterEl) counterEl.textContent = "Preparing...";
     if (barEl) barEl.value = 0;
@@ -13868,11 +14114,13 @@
       if (isCachedFastPath) {
         setProjectStatus("Loading cached...", "loading");
       } else if (forceRebuild && commits.length > 0) {
+        resetMonotonicProgress(buildSlug || displayLabel);
         setProjectStatus("Rebuilding...", "loading");
         showStagedBanner(`Rebuilding ${displayLabel}...`);
         startProgressPolling(buildSlug);
       } else {
         setProjectStatus(forceRebuild ? "Rebuilding..." : (isRemote ? "Cloning..." : "Loading..."), "loading");
+        const prevProjLabel = workspaceState.activeSlug || (payload && payload.repo_name) || "";
         showLoadingOverlay(
           forceRebuild
             ? `Rebuilding ${displayLabel}...`
@@ -13880,7 +14128,9 @@
           isRemote
             ? "Checking remote refs via ls-remote, using a self-cleaning ephemeral bare clone (or GitHub API fallback), and building the 5-axis Atlas."
             : "Walking Git branches, parsing AST snapshots, and computing 5-axis metrics. First load caches automatically.",
-          true
+          true,
+          prevProjLabel,
+          displayLabel
         );
         startProgressPolling(buildSlug);
       }
