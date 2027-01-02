@@ -451,3 +451,19 @@ _Avoid_: Unversioned cache blob, mutable snapshot overwrite
 **Live Priority Backfill Worker**:
 The single-writer background worker per project slug that executes `consume_priority_backfill` in production, extracts parent and neighbor commits before draining remaining history, persists incremental `payload_generation` updates and durable `BlobAstCache` entries across restarts, isolates cancellation and project switches via `(slug, run_id)` tokens, and finalizes `provisional_metrics: false` when every commit reaches a terminal state.
 _Avoid_: Test-only priority queue, multi-writer race loop
+
+**Hover Reading Engine**:
+The deterministic client-side interaction layer inside `atl.publishing` governed by WCAG 2.2 SC 1.4.13 (Dismissible via `Escape`, Hoverable via Safe Pointer Bridge, Persistent while hovered or focused, `CLS = 0`, zero focus theft) that lets hover and keyboard focus read, preview, highlight, and reveal context while reserving selection, navigation, pinning, execution, and confirmation strictly for click.
+_Avoid_: Title tooltip patch, hover-to-select mode
+
+**Hover Intent Delay**:
+The calibrated dwell duration applied before revealing a hover surface to suppress flicker and cascading opens during rapid pointer traversal: `0ms` for precomputed canvas relation highlights, `150ms` (`120ms` to `200ms` band) for quick cards (`#atlas-hover-card`), `300ms` (`250ms` to `400ms` band) for top menus and `#config-preview-popover`, and `400ms` (`350ms` to `450ms` band) for Reversible Lens Preview.
+_Avoid_: Zero-delay flicker popup, arbitrary timeout
+
+**Safe Pointer Bridge**:
+The `200ms` (`150ms` to `300ms` band) exit grace window and continuous pointer corridor connecting a trigger element to its revealed popover or card (`#atlas-hover-card`, `#lens-guide-popover`, `#config-preview-popover`, topbar menus) so moving the pointer across the gap never collapses the surface.
+_Avoid_: Instant mouseleave close, brittle gap menu
+
+**Reversible Lens Preview**:
+A temporary hover- or focus-triggered style and legend swap initiated after a `400ms` Hover Intent Delay over a lens option, reusing rendered nodes and edges and displaying `#lens-preview-badge` (`Preview <LensName>`); exiting or pressing `Escape` restores the committed lens without mutating URL, selection, scope, camera, or permanent Inspector.
+_Avoid_: Destructive hover switch, unbadged recolor
