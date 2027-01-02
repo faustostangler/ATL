@@ -7014,3 +7014,51 @@ def test_wave34_hover_card_contrast_token_check() -> None:
     assert "var(--bg-surface, #ffffff)" in block
     assert "var(--text-primary, #0f172a)" in block
     assert "var(--surface, #0f172a)" not in block
+
+
+def test_relation_hue_invariant_hover_selection_and_url_sel_sync() -> None:
+    """Verify orange=Used-by/dependents and purple=Uses/dependencies in both hover and selection."""
+    js = _read_asset(JS_PATH)
+
+    # Extract Cytoscape selector style blocks for blast and hover edges.
+    def _selector_block(selector: str) -> str:
+        pattern = rf'selector:\s*"{re.escape(selector)}",\s*style:\s*\{{[^}}]+\}}'
+        match = re.search(pattern, js)
+        assert match is not None, f"Missing Cytoscape selector block: {selector}"
+        return match.group(0)
+
+    blast_up = _selector_block(".blast-edge-up")
+    blast_down = _selector_block(".blast-edge-down")
+    hover_in = _selector_block(".hover-edge-in")
+    hover_out = _selector_block(".hover-edge-out")
+
+    # Orange (#d97706) is exclusively Used by / Dependents in both selection and hover.
+    assert "#d97706" in blast_up
+    assert "#d97706" in hover_in
+
+    # Purple (#6d28d9) is exclusively Uses / Dependencies in both selection and hover.
+    assert "#6d28d9" in blast_down
+    assert "#6d28d9" in hover_out
+
+    # Hover distinguishes provisional preview via dashed style, never flipping semantic hue.
+    assert '"line-style": "dashed"' in hover_in
+    assert '"line-style": "dashed"' in hover_out
+
+    # Active selection stays un-dimmed during hover on another box, and card declares preview.
+    assert 'cy.nodes(".is-selected").removeClass("hover-dim")' in js
+    assert "Temporary preview · Selected:" in js
+
+    # Escape announces Preview dismissed (not Selection cleared) when closing preview.
+    assert 'announce("Preview dismissed.")' in js
+    assert (
+        'if (hadSelection && typeof announce === "function") announce("Selection cleared.")' in js
+    )
+
+    # Node tap selection syncs URL hash so sel=<id> reflects committed selection.
+    tap_block = re.search(
+        r"state\.blastScope = \{ entityId: entity\.id, zoomLevel: state\.zoomLevel \};"
+        r"[\s\S]{0,220}applyBlastRadiusToCy\(\);[\s\S]{0,120}",
+        js,
+    )
+    assert tap_block is not None
+    assert "syncAtlasHashState()" in tap_block.group(0)

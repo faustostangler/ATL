@@ -1777,6 +1777,8 @@
    *   selection/blast classes, syncs URL hash, and refreshes legend and scope controls.
    */
   function clearSelectionAndBlastRadius() {
+    // Synchronize URL hash and refresh controls, legend, and Inspector (restoring Project Home).
+    const hadSelection = Boolean(state.selected || (state.selectedIds && state.selectedIds.length) || state.selectedEdge || state.activeDocId);
     state.selected = null;
     state.selectedIds = [];
     state.selectedEdge = null;
@@ -1810,7 +1812,7 @@
       renderUniversalLegend(document.getElementById("universal-legend-bar"), state.activeTab, getActiveCommit());
     }
     if (typeof renderInspector === "function") renderInspector();
-    if (typeof announce === "function") announce("Selection cleared.");
+    if (hadSelection && typeof announce === "function") announce("Selection cleared.");
   }
 
   function isModuleGenerated(mod) {
@@ -6591,9 +6593,9 @@
     ], "Empty sections in the Inspector collapse to a single line showing the analyzed denominator."));
 
     body.appendChild(makeSection("Relation Directions", [
-      { color: "#f59e0b", label: "↑ Dependents (import/reach selected)", glyph: "↑" },
-      { color: "#3b82f6", label: "↓ Dependencies (relied on by selected)", glyph: "↓" },
-    ], "Arrow A → B means A depends on B."));
+      { color: "#d97706", label: "↑ Used by / Dependents (orange in selection & hover)", glyph: "↑" },
+      { color: "#6d28d9", label: "↓ Uses / Dependencies (purple in selection & hover)", glyph: "↓" },
+    ], "Arrow A → B means A uses B. Orange is always Used by (dependents); purple is always Uses (dependencies). Hover uses dashed provisional edges without changing hue."));
 
     body.appendChild(makeSection("Timeline Ingestion States", [
       { color: "#10b981", label: "Ready (fully indexed)", glyph: "●" },
@@ -8358,8 +8360,8 @@
         {
           selector: ".blast-down-direct",
           style: {
-            "background-color": "#dbeafe",
-            "border-color": "#1d4ed8",
+            "background-color": "#ede9fe",
+            "border-color": "#6d28d9",
             "border-width": 3.5,
             "border-style": "solid",
           },
@@ -8367,8 +8369,8 @@
         {
           selector: ".blast-down-trans",
           style: {
-            "background-color": "#eff6ff",
-            "border-color": "#3b82f6",
+            "background-color": "#f5f3ff",
+            "border-color": "#7c3aed",
             "border-width": 2.2,
             "border-style": "dashed",
           },
@@ -8395,8 +8397,8 @@
           selector: ".blast-edge-down",
           style: {
             width: 3,
-            "line-color": "#1d4ed8",
-            "target-arrow-color": "#1d4ed8",
+            "line-color": "#6d28d9",
+            "target-arrow-color": "#6d28d9",
             "z-index": 20,
           },
         },
@@ -8470,21 +8472,23 @@
         {
           selector: ".hover-edge-in",
           style: {
-            width: 3.2,
-            "line-color": "#0284c7",
-            "target-arrow-color": "#0284c7",
+            width: 2.8,
+            "line-color": "#d97706",
+            "target-arrow-color": "#d97706",
+            "line-style": "dashed",
             "z-index": 35,
-            opacity: 1,
+            opacity: 0.92,
           },
         },
         {
           selector: ".hover-edge-out",
           style: {
-            width: 3.2,
-            "line-color": "#d97706",
-            "target-arrow-color": "#d97706",
+            width: 2.8,
+            "line-color": "#6d28d9",
+            "target-arrow-color": "#6d28d9",
+            "line-style": "dashed",
             "z-index": 35,
-            opacity: 1,
+            opacity: 0.92,
           },
         },
         {
@@ -8545,6 +8549,7 @@
         if (!state.inspectorOpen) toggleInspector(true);
         renderInspector();
         applyBlastRadiusToCy();
+        if (typeof syncAtlasHashState === "function") syncAtlasHashState();
         return;
       }
 
@@ -8570,6 +8575,7 @@
       if (!state.inspectorOpen) toggleInspector(true);
       renderInspector();
       applyBlastRadiusToCy();
+      if (typeof syncAtlasHashState === "function") syncAtlasHashState();
     });
 
     // Gesture 3: tapping empty canvas background clears selection and Blast Radius.
@@ -8744,7 +8750,7 @@
         : n.hasClass("blast-up-direct") || n.hasClass("blast-up-trans")
           ? "#d97706"
           : n.hasClass("blast-down-direct") || n.hasClass("blast-down-trans")
-            ? "#1d4ed8"
+            ? "#6d28d9"
             : "#64748b";
       svg.appendChild(svgEl("rect", {
         x: sx(nb.x1).toFixed(1),
@@ -15090,6 +15096,8 @@
       );
       cy.nodes("[!isGroup]").addClass("hover-dim");
       cy.edges().addClass("hover-dim");
+      // Preserve committed selection outline and visibility so hover clearly reads as temporary preview.
+      cy.nodes(".is-selected").removeClass("hover-dim");
       node.removeClass("hover-dim").addClass("hover-target");
       for (const item of inList) {
         item.edge.removeClass("hover-dim").addClass("hover-edge-in");
@@ -15342,6 +15350,15 @@
         headerChildren.push(el("span", { className: "hover-card-badge", text: badgeLabel }));
       }
       card.appendChild(el("div", { className: "hover-card-header" }, headerChildren));
+
+      // Declare temporary preview when hovering a node other than the committed selection.
+      if (state.selected && state.selected.id && state.selected.id !== nodeId) {
+        const selName = humanizeHoverEntityName(state.selected.name || state.selected.id);
+        card.appendChild(el("div", {
+          className: "hover-card-subtitle",
+          text: `Temporary preview · Selected: ${selName}`,
+        }));
+      }
 
       // Show human parent context/zone only when it adds distinct context beyond the title.
       const rawParent = entity.kind === "context" ? (d.zone || "") : (entity.context || d.context || d.zone || "");
@@ -15665,6 +15682,21 @@
     if (hoverCardController && hoverCardController.dismiss()) {
       hideAtlasHoverCard();
       clearCanvasHoverHighlight(cyInstance);
+      if (typeof announce === "function") announce("Preview dismissed.");
+      return true;
+    }
+    // Dismiss active canvas hover highlight even if hoverCardController had not yet opened the card.
+    const hoverCardEl = document.getElementById("atlas-hover-card");
+    const hasHoverCardOpen = Boolean(hoverCardEl && !hoverCardEl.hidden);
+    const hasCanvasHover = Boolean(
+      cyInstance &&
+      !(typeof cyInstance.destroyed === "function" && cyInstance.destroyed()) &&
+      cyInstance.elements(".hover-target, .hover-neighbor, .hover-edge-in, .hover-edge-out, .hover-edge-active, .hover-group-outline, .hover-dim").length > 0
+    );
+    if (hasHoverCardOpen || hasCanvasHover) {
+      hideAtlasHoverCard();
+      clearCanvasHoverHighlight(cyInstance);
+      if (typeof announce === "function") announce("Preview dismissed.");
       return true;
     }
     if (configPreviewController && configPreviewController.dismiss()) {
