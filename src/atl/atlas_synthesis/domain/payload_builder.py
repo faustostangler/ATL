@@ -4,6 +4,8 @@ Transforms aligned commit records, snapshots, deltas, and branch descriptors
 into the JSON-serializable Cockpit payload with strict sibling-branch isolation.
 """
 
+import ast
+import re
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
@@ -93,6 +95,212 @@ _EXTENSION_LANGUAGE_MAP: dict[str, str] = {
 
 _SOURCE_PREVIEW_MAX_LINES = 80
 _PROJECT_DOC_MAX_CHARS = 12000
+_REF_ID_RE = re.compile(r"\b((?:ADR|SPEC)-\d{3,4})\b", re.IGNORECASE)
+_REF_EXCERPT_MAX_CHARS = 180
+
+
+def _bound_ref_excerpt(text: str) -> str:
+    """Normalize whitespace and cap a reference evidence excerpt length."""
+    collapsed = " ".join(text.split())
+    if len(collapsed) <= _REF_EXCERPT_MAX_CHARS:
+        return collapsed
+    return collapsed[: _REF_EXCERPT_MAX_CHARS - 3].rstrip() + "..."
+
+
+def _extract_docstring_ref_matches(
+    source: str | None,
+    fallback_summary: str,
+) -> list[tuple[str, int, str]]:
+    """Extract `(doc_id, line, excerpt)` tuples from Python AST docstrings.
+
+    Args:
+        source: Raw Python source text for the module, or ``None``.
+        fallback_summary: Parsed module summary used when source text is absent.
+
+    Returns:
+        List of `(canonical_doc_id, 1_based_line, bounded_excerpt)` tuples.
+    """
+    matches: list[tuple[str, int, str]] = []
+
+    # Prefer AST-backed docstring extraction to obtain exact 1-based line numbers.
+    if isinstance(source, str) and source:
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            tree = None
+        if tree is not None:
+            for node in ast.walk(tree):
+                if not isinstance(
+                    node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+                ):
+                    continue
+                if not node.body:
+                    continue
+                first = node.body[0]
+                if not (
+                    isinstance(first, ast.Expr)
+                    and isinstance(first.value, ast.Constant)
+                    and isinstance(first.value.value, str)
+                ):
+                    continue
+                base_line = first.lineno
+                for offset, raw_line in enumerate(first.value.value.splitlines()):
+                    for found in _REF_ID_RE.finditer(raw_line):
+                        matches.append(
+                            (
+                                found.group(1).upper(),
+                                base_line + offset,
+                                _bound_ref_excerpt(raw_line),
+                            )
+                        )
+            return matches
+
+    # Fall back to scanning the summary string when source text is unavailable.
+    if fallback_summary:
+        for found in _REF_ID_RE.finditer(fallback_summary):
+            matches.append((found.group(1).upper(), 1, _bound_ref_excerpt(fallback_summary)))
+    return matches
+
+
+def _build_ref_evidences(
+    *,
+    commit: CommitRecord,
+    snapshot: RepoSnapshot,
+    sources_by_path: dict[str, str | None],
+) -> tuple[
+    dict[str, list[dict[str, Any]]],
+    dict[str, dict[str, list[dict[str, Any]]]],
+    dict[str, dict[str, list[dict[str, Any]]]],
+]:
+    """Build deterministic `ref_evidences` maps for commit, contexts, and modules.
+
+    Args:
+        commit: Commit metadata containing commit message refs and short SHA.
+        snapshot: Snapshot containing modules, ADR files, and SPEC files.
+        sources_by_path: Mapping from repository-relative module path to source text.
+
+    Returns:
+        Tuple `(commit_evidences, by_context, by_module)` mapping canonical
+        document IDs (`ADR-NNNN` / `SPEC-NNNN`) to sorted evidence lists.
+    """
+    commit_evidences: dict[str, list[dict[str, Any]]] = {}
+    by_context: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    by_module: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    seen_commit: set[tuple[str, str, str, str, str, int, str]] = set()
+
+    def _add_record(
+        target: dict[str, list[dict[str, Any]]],
+        doc_id: str,
+        record: dict[str, Any],
+        seen: set[tuple[str, str, str, str, str, int, str]] | None = None,
+    ) -> None:
+        key = (
+            doc_id,
+            str(record["entity_kind"]),
+            str(record["entity_id"]),
+            str(record["source_kind"]),
+            str(record["file"]),
+            int(record["line"]),
+            str(record["excerpt"]),
+        )
+        if seen is not None:
+            if key in seen:
+                return
+            seen.add(key)
+        target.setdefault(doc_id, []).append(record)
+
+    # Record deterministic commit-message references.
+    subject_excerpt = _bound_ref_excerpt(commit.subject)
+    for raw_ref in sorted(set(commit.refs)):
+        doc_id = raw_ref.upper()
+        record = {
+            "entity_kind": "commit",
+            "entity_id": commit.short_sha,
+            "source_kind": "commit_message",
+            "commit_sha": commit.short_sha,
+            "file": "",
+            "line": 0,
+            "excerpt": subject_excerpt,
+        }
+        _add_record(commit_evidences, doc_id, record, seen_commit)
+
+    # Record deterministic indexed ADR/SPEC document entries.
+    for doc_path in sorted((*snapshot.adr_files, *snapshot.spec_files)):
+        doc_id = extract_doc_id_from_path(doc_path)
+        record = {
+            "entity_kind": "commit",
+            "entity_id": commit.short_sha,
+            "source_kind": "document_index",
+            "commit_sha": commit.short_sha,
+            "file": doc_path,
+            "line": 1,
+            "excerpt": _bound_ref_excerpt(doc_path),
+        }
+        _add_record(commit_evidences, doc_id, record, seen_commit)
+
+    # Record deterministic module and context docstring references with exact file and line.
+    seen_mod: dict[str, set[tuple[str, str, str, str, str, int, str]]] = {}
+    seen_ctx: dict[str, set[tuple[str, str, str, str, str, int, str]]] = {}
+    for mod in sorted(snapshot.modules, key=lambda m: m.module):
+        ctx_name = mod.context or mod.module.split(".", 1)[0]
+        source = sources_by_path.get(mod.path)
+        doc_matches = _extract_docstring_ref_matches(source, mod.doc.summary)
+        for doc_id, lineno, excerpt in doc_matches:
+            mod_record = {
+                "entity_kind": "module",
+                "entity_id": f"mod:{mod.module}",
+                "source_kind": "docstring",
+                "commit_sha": commit.short_sha,
+                "file": mod.path,
+                "line": lineno,
+                "excerpt": excerpt,
+            }
+            _add_record(commit_evidences, doc_id, mod_record, seen_commit)
+            _add_record(
+                by_module.setdefault(mod.module, {}),
+                doc_id,
+                mod_record,
+                seen_mod.setdefault(mod.module, set()),
+            )
+            ctx_record = {
+                "entity_kind": "context",
+                "entity_id": f"ctx:{ctx_name}",
+                "source_kind": "docstring",
+                "commit_sha": commit.short_sha,
+                "file": mod.path,
+                "line": lineno,
+                "excerpt": excerpt,
+            }
+            _add_record(
+                by_context.setdefault(ctx_name, {}),
+                doc_id,
+                ctx_record,
+                seen_ctx.setdefault(ctx_name, set()),
+            )
+
+    def _sort_map(
+        raw_map: dict[str, list[dict[str, Any]]],
+    ) -> dict[str, list[dict[str, Any]]]:
+        return {
+            doc_id: sorted(
+                records,
+                key=lambda r: (
+                    str(r["entity_kind"]),
+                    str(r["entity_id"]),
+                    str(r["source_kind"]),
+                    str(r["file"]),
+                    int(r["line"]),
+                    str(r["excerpt"]),
+                ),
+            )
+            for doc_id, records in sorted(raw_map.items())
+        }
+
+    return (
+        _sort_map(commit_evidences),
+        {name: _sort_map(ev_map) for name, ev_map in sorted(by_context.items())},
+        {name: _sort_map(ev_map) for name, ev_map in sorted(by_module.items())},
+    )
 
 
 def _extract_project_doc(
@@ -972,9 +1180,15 @@ def _build_commit_entry(
         sources_by_path=sources_by_path,
     )
     clone_summaries = duplication_analysis["module_summaries"]
+    commit_ref_evidences, ctx_ref_evidences, mod_ref_evidences = _build_ref_evidences(
+        commit=commit,
+        snapshot=snapshot,
+        sources_by_path=sources_by_path,
+    )
     for ctx_dict in contexts_payload:
         ctx_name = str(ctx_dict["name"])
         ctx_dict["ownership"] = ownership_map_payload["by_context"][ctx_name]
+        ctx_dict["ref_evidences"] = ctx_ref_evidences.get(ctx_name, {})
     for mod_dict in modules_payload:
         mod_name = str(mod_dict["module_name"])
         mod_dict["ownership"] = ownership_map_payload["by_module"][mod_name]
@@ -982,6 +1196,7 @@ def _build_commit_entry(
             mod_name,
             {"group_count": 0, "occurrence_count": 0, "max_lines": 0},
         )
+        mod_dict["ref_evidences"] = mod_ref_evidences.get(mod_name, {})
 
     # Probe static delivery pipeline manifests, workflows, and optional runtime/CI artifacts.
     workflow_files: dict[str, str | None] = {
@@ -1096,6 +1311,7 @@ def _build_commit_entry(
         ],
         "adrs": sorted(snapshot.adr_files),
         "specs": sorted(snapshot.spec_files),
+        "ref_evidences": commit_ref_evidences,
         "contexts": contexts_payload,
         "modules": modules_payload,
         "edges": edges_payload,

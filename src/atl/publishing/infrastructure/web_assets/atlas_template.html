@@ -296,7 +296,7 @@
           <select id="lens-select" class="select-input lens-select">
             <option value="architecture">Architecture</option>
             <option value="diff">Diff (+/~/-)</option>
-            <option value="hotspots">Hotspots &amp; Dormancy</option>
+            <option value="hotspots">Hotspots</option>
             <option value="quality">Quality (Tests &amp; Docs)</option>
             <option value="adr">ADR / SPEC</option>
             <option value="effects">Effects &amp; Purity</option>
@@ -347,7 +347,7 @@
         </div>
 
         <div class="axis-bar-secondary">
-          <label for="adr-select" class="inline-label" id="adr-select-label" hidden>Ref</label>
+          <label for="adr-select" class="inline-label" id="adr-select-label" hidden>Filter by Ref</label>
           <select id="adr-select" class="select-input" hidden></select>
           <button type="button" class="btn btn-sm" id="btn-open-adr-reader" hidden title="Open selected ADR/SPEC document in Inspector">Read Doc</button>
 
@@ -1085,6 +1085,30 @@
                       </tr>
                     </thead>
                     <tbody id="config-dynamic-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card inv-card">
+                <div class="card-header inv-card-header">
+                  <h3 class="card-title">Settings Classes</h3>
+                  <span class="pill pill-slate" id="config-settings-count-pill">0 classes</span>
+                </div>
+                <div id="config-scope-summary" class="insp-meta"></div>
+                <div class="table-wrap config-table-wrap">
+                  <table id="config-settings-table" class="data-table">
+                    <caption class="visually-hidden">Discovered Settings and configuration classes including zero-field definition stubs</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Class</th>
+                        <th scope="col">Module</th>
+                        <th scope="col">Location</th>
+                        <th scope="col">Fields</th>
+                        <th scope="col">Role</th>
+                        <th scope="col">Bases</th>
+                      </tr>
+                    </thead>
+                    <tbody id="config-settings-tbody"></tbody>
                   </table>
                 </div>
               </div>

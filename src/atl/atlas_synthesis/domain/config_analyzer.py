@@ -12,8 +12,8 @@ Key dependencies:
 
 Public exports:
     `REDACTED_SECRET_DEFAULT`, `SECRET_NAME_PATTERNS`, `SECURITY_NOTICE`,
-    `CONFIG_ROLES`, `is_secret_name`, `is_secret_type`,
-    `parse_versioned_pyproject`, `analyze_commit_config`.
+    `CONFIG_ROLES`, `CONFIG_MARKERS_SEARCHED`, `is_secret_name`,
+    `is_secret_type`, `parse_versioned_pyproject`, `analyze_commit_config`.
 
 Import side effects:
     None.
@@ -54,7 +54,17 @@ CONFIG_ROLES: tuple[str, ...] = (
     "secret_reader",
     "reader",
     "receiver",
+    "definition_stub",
     "none",
+)
+
+CONFIG_MARKERS_SEARCHED: tuple[str, ...] = (
+    "BaseSettings",
+    "*Settings",
+    "@dataclass *Config",
+    "os.environ",
+    "os.getenv",
+    "pyproject.toml",
 )
 
 _DYNAMIC_REASON: str = "Dynamic configuration key cannot be resolved statically"
@@ -65,10 +75,11 @@ _SETTINGS_VAR_HINTS: tuple[str, ...] = ("settings", "config", "cfg")
 _SKIP_FIELD_NAMES: frozenset[str] = frozenset({"model_config"})
 _ROLE_PRECEDENCE: dict[str, int] = {
     "none": 0,
-    "receiver": 1,
-    "reader": 2,
-    "secret_reader": 3,
-    "definition": 4,
+    "definition_stub": 1,
+    "receiver": 2,
+    "reader": 3,
+    "secret_reader": 4,
+    "definition": 5,
 }
 
 
@@ -79,6 +90,8 @@ class _SettingsClassMeta:
     class_name: str
     module_name: str
     repo_path: str
+    lineno: int
+    bases: list[str]
     env_prefix: str
     field_names: set[str]
 
@@ -364,6 +377,8 @@ def _extract_settings_entries(
                 class_name=node.name,
                 module_name=module_name,
                 repo_path=repo_path,
+                lineno=node.lineno,
+                bases=[_safe_unparse(base) for base in node.bases],
                 env_prefix=env_prefix,
                 field_names=field_names,
             )
@@ -610,6 +625,8 @@ def analyze_commit_config(
     parsed_trees: list[tuple[str, str, ast.Module, dict[str, str]]] = []
     module_roles: dict[str, str] = {}
     module_refs: dict[str, set[str]] = {}
+    analyzed_modules = 0
+    analyzed_classes = 0
 
     # Pass 1: parse module ASTs and extract Settings definitions and env lookups.
     for mod in sorted(modules, key=lambda item: str(item.get("module_name", ""))):
@@ -626,12 +643,19 @@ def analyze_commit_config(
         except SyntaxError:
             continue
 
+        analyzed_modules += 1
+        analyzed_classes += sum(1 for node in ast.walk(tree) if isinstance(node, ast.ClassDef))
         aliases = _collect_import_aliases(tree)
         parsed_trees.append((module_name, repo_path, tree, aliases))
 
         mod_settings, mod_meta = _extract_settings_entries(tree, module_name, repo_path, aliases)
         if mod_meta:
-            _promote_role(module_roles, module_name, "definition")
+            for meta in mod_meta:
+                _promote_role(
+                    module_roles,
+                    module_name,
+                    "definition" if meta.field_names else "definition_stub",
+                )
             settings_meta.extend(mod_meta)
         for entry in mod_settings:
             entries.append(entry)
@@ -709,11 +733,32 @@ def analyze_commit_config(
     secret_references = [_build_secret_reference_record(e) for e in entries if e["is_secret_ref"]]
     versioned_config_files = parse_versioned_pyproject(pyproject_text)
 
+    # Emit deterministic inventory of all Settings/Config classes including 0-field stubs.
+    settings_classes = [
+        {
+            "class_name": meta.class_name,
+            "module": meta.module_name,
+            "file": meta.repo_path,
+            "line": meta.lineno,
+            "field_count": len(meta.field_names),
+            "is_stub": len(meta.field_names) == 0,
+            "bases": list(meta.bases),
+        }
+        for meta in sorted(
+            settings_meta,
+            key=lambda m: (m.repo_path, m.lineno, m.class_name),
+        )
+    ]
+
     config_map: dict[str, Any] = {
         "entries": entries,
         "secret_references": secret_references,
         "unresolved_dynamic": unresolved_dynamic,
         "versioned_config_files": versioned_config_files,
+        "analyzed_modules": analyzed_modules,
+        "analyzed_classes": analyzed_classes,
+        "markers_searched": list(CONFIG_MARKERS_SEARCHED),
+        "settings_classes": settings_classes,
         "summary": {
             "total_entries": len(entries),
             "required_count": sum(1 for e in entries if e["required"]),
@@ -736,6 +781,7 @@ def analyze_commit_config(
 
 
 __all__: list[str] = [
+    "CONFIG_MARKERS_SEARCHED",
     "CONFIG_ROLES",
     "REDACTED_SECRET_DEFAULT",
     "SECRET_NAME_PATTERNS",
