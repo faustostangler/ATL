@@ -94,7 +94,12 @@ def test_blob_ast_cache_parses_unchanged_file_once_across_commits() -> None:
     assert len(extractor.parse_calls) == 1
     assert use_case.cache_misses == 1
     assert use_case.cache_hits == 2
-    assert use_case.blob_cache.stats() == {"hits": 2, "misses": 1, "size": 1}
+    assert use_case.blob_cache.stats() == {
+        "hits": 2,
+        "misses": 1,
+        "blobs_read": 3,
+        "files_parsed": 1,
+    }
 
 
 def test_blob_ast_cache_invalidates_on_content_path_version_and_policy_change() -> None:
@@ -167,4 +172,9 @@ def test_blob_ast_cache_caches_none_for_unparseable_files_and_supports_clear() -
     assert use_case.cache_misses == 1
 
     use_case.blob_cache.clear()
-    assert use_case.blob_cache.stats() == {"hits": 0, "misses": 0, "size": 0}
+    assert use_case.blob_cache.stats() == {
+        "hits": 0,
+        "misses": 0,
+        "blobs_read": 0,
+        "files_parsed": 0,
+    }
