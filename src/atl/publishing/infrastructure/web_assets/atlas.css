@@ -5,6 +5,8 @@
   --bg-canvas: #f8fafc;
   --bg-grid: #e8edf3;
   --bg-surface: #ffffff;
+  --surface: #ffffff;
+  --surface-subtle: #f8fafc;
   --bg-subtle: #f1f5f9;
   /* Decorative hairline separator (non-essential visual divider outside SC 1.4.11 active UI boundaries). */
   --border-subtle: #cbd5e1;
@@ -6667,10 +6669,11 @@ mark.tree-match,
   padding: 10px 12px;
   border-radius: 8px;
   border: 1px solid var(--border-strong, #64748b);
-  background: var(--surface, #0f172a);
-  color: var(--text-primary, #f8fafc);
-  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.28);
-  font-size: 11.5px;
+  background: var(--bg-surface, #ffffff);
+  color: var(--text-primary, #0f172a);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16);
+  opacity: 1;
+  font-size: 12px;
   line-height: 1.4;
   pointer-events: auto;
 }

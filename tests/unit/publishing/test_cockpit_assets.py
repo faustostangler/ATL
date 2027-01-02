@@ -6737,6 +6737,8 @@ def test_wave34_wcag_aa_contrast_audit() -> None:
     for required in (
         "--bg-canvas",
         "--bg-surface",
+        "--surface",
+        "--surface-subtle",
         "--bg-subtle",
         "--text-primary",
         "--text-secondary",
@@ -6744,6 +6746,14 @@ def test_wave34_wcag_aa_contrast_audit() -> None:
         "--border-strong",
     ):
         assert required in tokens, f"Missing CSS token {required}"
+
+    # Verify hover card uses light surface with dark ink instead of dark-on-dark fallback.
+    hover_card_match = re.search(r"\.atlas-hover-card\s*\{([^}]+)\}", css)
+    assert hover_card_match is not None, "Missing .atlas-hover-card rule in atlas.css"
+    hover_card_block = hover_card_match.group(1)
+    assert "var(--surface, #0f172a)" not in hover_card_block
+    assert "--bg-surface" in hover_card_block
+    assert _contrast_ratio(tokens["--text-primary"], tokens["--surface"]) >= 4.5
 
     # Verify core text tokens achieve >= 4.5:1 against canvas and surface.
     for fg in ("--text-primary", "--text-secondary", "--text-muted"):
@@ -6891,3 +6901,33 @@ assert.ok(!hubDoi.visibleIds.has("n0"));
     )
     res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr or res.stdout
+
+
+def _wcag_relative_luminance(hex_color: str) -> float:
+    """Compute WCAG 2.2 relative luminance from a 6-digit hex color string."""
+    h = hex_color.lstrip("#")
+    r, g, b = (int(h[i : i + 2], 16) / 255.0 for i in (0, 2, 4))
+
+    def _lin(channel: float) -> float:
+        return channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
+
+    return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+
+
+def _wcag_contrast_ratio(fg_hex: str, bg_hex: str) -> float:
+    """Compute WCAG 2.2 contrast ratio between foreground and background hex colors."""
+    l1 = _wcag_relative_luminance(fg_hex)
+    l2 = _wcag_relative_luminance(bg_hex)
+    hi, lo = (l1, l2) if l1 >= l2 else (l2, l1)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def test_wave34_hover_card_contrast_token_check() -> None:
+    """Verify atlas.css defines light --surface fallback and hover card contrast."""
+    css = _read_asset(CSS_PATH)
+    hover_card_match = re.search(r"\.atlas-hover-card\s*\{([^}]+)\}", css)
+    assert hover_card_match is not None
+    block = hover_card_match.group(1)
+    assert "var(--bg-surface, #ffffff)" in block
+    assert "var(--text-primary, #0f172a)" in block
+    assert "var(--surface, #0f172a)" not in block
