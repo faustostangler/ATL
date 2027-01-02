@@ -2205,7 +2205,7 @@ def test_wave19b_template_nav_saved_views_help_and_a11y_tables() -> None:
         "Zed",
         "Windsurf",
         "Custom",
-        "Ctrl/Cmd+K",
+        'data-shortcut-label="quick-search"',
         "Alt+←",
         "Alt+→",
     )
@@ -6480,6 +6480,153 @@ function makeFakeClock() {
 }
 """,
         ]
+    )
+    res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr or res.stdout
+
+
+def test_wave32_template_twin_tables_live_status_and_shortcut_guard() -> None:
+    """Confirm Wave 32 template hooks for twin tables, status role, and SC 2.1.4 toggle."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    required_tokens = (
+        'id="live-status" class="visually-hidden" role="status" aria-live="polite"',
+        'id="graph-frame" aria-busy="false"',
+        'id="graph-a11y-details"',
+        'id="graph-a11y-table"',
+        'id="treemap-a11y-details"',
+        'id="treemap-a11y-table"',
+        'id="chk-disable-single-key-shortcuts"',
+        'data-shortcut-label="quick-search"',
+        '<kbd class="kbd">Alt+1</kbd>\u2013<kbd class="kbd">Alt+6</kbd>',
+        "Accessible Blueprint Graph Data Table",
+        "Accessible Treemap Data Table",
+    )
+    for token in required_tokens:
+        assert token in html, f"Missing required Wave 32 template token: {token}"
+
+
+def test_wave32_js_worker_refetch_restyle_and_escape_contracts() -> None:
+    """Verify Wave 32 Web Worker, non-destructive refetch, twin tables, and Escape fix."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "function runElkLayoutInWorker(",
+        "function restyleBlueprintForLens(",
+        "function buildElkGraphFromElements(",
+        "function renderGraphA11yTable(",
+        "function renderTreemapA11yTable(",
+        "function getQuickSearchShortcutLabel(",
+        "function resolveCockpitShortcutAction(",
+        "atl_disable_single_key_shortcuts_v1",
+        "is-refetching",
+        "aria-busy",
+        "Updating view...",
+        "isLensPopOpen",
+        "new Blob([workerSource]",
+        "URL.createObjectURL",
+        "URL.revokeObjectURL",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 32 JS token: {token}"
+
+    assert "innerHTML" not in js
+    assert "eval(" not in js
+    assert "new Function(" not in js
+
+
+def test_wave32_css_refetch_container_queries_reflow_targets_and_contrast() -> None:
+    """Verify Wave 32 CSS rules for refetch, container queries, reflow, targets, and contrast."""
+    css = _read_asset(CSS_PATH)
+
+    required_tokens = (
+        "is-refetching",
+        "container-type: inline-size",
+        "scroll-padding-top: 64px",
+        "@media (pointer: coarse)",
+        "min-width: 44px;",
+        "min-height: 44px;",
+        "min-width: 24px;",
+        "min-height: 24px;",
+        "prefers-contrast: more",
+        "@media (max-width: 640px)",
+        "@media (max-width: 390px)",
+        "@media (max-width: 320px)",
+    )
+    for token in required_tokens:
+        assert token in css, f"Missing required Wave 32 CSS token: {token}"
+
+
+def test_wave32_js_shortcut_collision_and_platform_label_unit() -> None:
+    """Execute `resolveCockpitShortcutAction` and `getQuickSearchShortcutLabel` via Node.js."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    label_match = re.search(
+        r"function getQuickSearchShortcutLabel\(nav\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    shortcut_match = re.search(
+        r"function resolveCockpitShortcutAction\(e, activeTab, disableSingleKey\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert label_match is not None, "getQuickSearchShortcutLabel not found in atlas.js"
+    assert shortcut_match is not None, "resolveCockpitShortcutAction not found in atlas.js"
+
+    script = (
+        label_match.group(0)
+        + "\n"
+        + shortcut_match.group(0)
+        + """
+const assert = require("assert");
+
+// Platform-adaptive Quick Search labels
+assert.strictEqual(getQuickSearchShortcutLabel({ platform: "MacIntel" }), "Cmd+K");
+assert.strictEqual(getQuickSearchShortcutLabel({ userAgentData: { platform: "macOS" } }), "Cmd+K");
+assert.strictEqual(getQuickSearchShortcutLabel({ platform: "Linux x86_64" }), "Ctrl+K");
+assert.strictEqual(getQuickSearchShortcutLabel({ platform: "Win32" }), "Ctrl+K");
+
+// Alt+1..6 switches projection tabs regardless of single-key guard
+assert.deepStrictEqual(
+  resolveCockpitShortcutAction({ key: "1", altKey: true }, "panel-dsm", false),
+  { type: "tab", panel: "panel-graph" }
+);
+assert.deepStrictEqual(
+  resolveCockpitShortcutAction({ key: "6", altKey: true }, "panel-graph", true),
+  { type: "tab", panel: "panel-investigate" }
+);
+
+// Bare 0..3 switches semantic zoom Z0..Z3 on panel-graph when single-key enabled
+for (let z = 0; z <= 3; z += 1) {
+  assert.deepStrictEqual(
+    resolveCockpitShortcutAction({ key: String(z) }, "panel-graph", false),
+    { type: "zoom", level: z }
+  );
+}
+
+// Bare 0..3 does nothing on non-graph tabs
+assert.strictEqual(resolveCockpitShortcutAction({ key: "1" }, "panel-dsm", false), null);
+
+// SC 2.1.4 guard disables single-key shortcuts while keeping modifier shortcuts active
+assert.strictEqual(resolveCockpitShortcutAction({ key: "1" }, "panel-graph", true), null);
+assert.strictEqual(resolveCockpitShortcutAction({ key: "2" }, "panel-graph", true), null);
+assert.strictEqual(resolveCockpitShortcutAction({ key: "3" }, "panel-graph", true), null);
+assert.strictEqual(resolveCockpitShortcutAction({ key: "/" }, "panel-graph", true), null);
+assert.strictEqual(resolveCockpitShortcutAction({ key: "?" }, "panel-graph", true), null);
+assert.strictEqual(resolveCockpitShortcutAction({ key: " " }, "panel-graph", true), null);
+assert.deepStrictEqual(
+  resolveCockpitShortcutAction({ key: "k", ctrlKey: true }, "panel-graph", true),
+  { type: "search" }
+);
+assert.deepStrictEqual(
+  resolveCockpitShortcutAction({ key: "k", metaKey: true }, "panel-graph", true),
+  { type: "search" }
+);
+"""
     )
     res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr or res.stdout

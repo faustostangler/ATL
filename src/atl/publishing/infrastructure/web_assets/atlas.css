@@ -6815,3 +6815,166 @@ mark.tree-match,
   opacity: 1;
   filter: drop-shadow(0 0 4px rgba(37, 99, 235, 0.55));
 }
+
+/* Wave 32: Non-Destructive Refetch Transitions (AP-17), SC 2.4.11, SC 2.5.8/2.5.5,
+ * High Contrast (AP-21), Container Queries & 640px/320px Reflow (AP-22). */
+html,
+.workspace,
+.stage,
+.scroll-frame,
+.analytics-scroll {
+  scroll-padding-top: 64px;
+}
+
+.workspace,
+.panel-inner {
+  container-type: inline-size;
+}
+
+#graph-frame.is-refetching #cy-container,
+#graph-frame.is-refetching .cy-container {
+  opacity: 0.55;
+  transition: opacity 150ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #graph-frame.is-refetching #cy-container,
+  #graph-frame.is-refetching .cy-container {
+    transition: none;
+  }
+}
+
+.help-shortcut-guard {
+  margin-top: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* SC 2.5.8: Minimum 24x24px interactive hit targets */
+.btn,
+.btn-sm,
+.btn-icon,
+.seg-btn,
+[role="tab"],
+.topbar-menu-trigger,
+.lens-label-trigger {
+  min-width: 24px;
+  min-height: 24px;
+}
+
+/* SC 2.5.5: Coarse pointer / touch hit targets */
+@media (pointer: coarse) {
+  .btn,
+  .btn-sm,
+  .btn-icon,
+  .seg-btn,
+  [role="tab"],
+  .topbar-menu-trigger,
+  .lens-label-trigger {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+/* AP-21: High contrast preference token overrides */
+@media (prefers-contrast: more) {
+  :root {
+    --border-subtle: #475569;
+    --border-strong: #0f172a;
+    --text-primary: #020617;
+    --text-secondary: #0f172a;
+    --text-muted: #1e293b;
+  }
+
+  :where(button, input, select, a, [tabindex="0"]):focus-visible {
+    outline: 3px solid #0f172a;
+    outline-offset: 2px;
+  }
+
+  .btn,
+  .select-input,
+  .text-input,
+  .card,
+  .canvas-frame {
+    border-width: 1.5px;
+  }
+}
+
+/* AP-22 / SC 1.4.10: Reflow stacking for 640px, 390px, and 320px viewports */
+@media (max-width: 640px) {
+  .app-shell {
+    height: auto;
+    min-height: 100vh;
+    overflow-x: clip;
+  }
+
+  .workspace {
+    flex-direction: column;
+    overflow-y: visible;
+    overflow-x: clip;
+  }
+
+  .stage {
+    width: 100%;
+    min-width: 0;
+    min-height: 420px;
+  }
+
+  .inspector-resizer {
+    display: none;
+  }
+
+  .inspector {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    border-left: 0;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .subbar,
+  .axis-bar,
+  .topbar-row {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+
+  .text-input {
+    min-inline-size: 0;
+    width: 100%;
+  }
+}
+
+@media (max-width: 390px) {
+  .topbar,
+  .axis-bar,
+  .subbar {
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+
+  .brand-title,
+  .config-readout,
+  .content-view-title {
+    overflow-wrap: anywhere;
+    min-width: 0;
+  }
+}
+
+@media (max-width: 320px) {
+  html,
+  body,
+  .app-shell,
+  .workspace,
+  .stage,
+  .inspector,
+  .panel-inner {
+    width: 100%;
+    min-width: 0;
+    overflow-x: clip;
+    overflow-wrap: anywhere;
+  }
+}

@@ -22,8 +22,103 @@
   let cyInstance = null;
   let graphRenderGen = 0;
   let activeLayout = null;
+  let activeElkWorker = null;
+  let activeElkWorkerUrl = null;
+  let lastBlueprintTopologyKey = null;
   let isProgrammaticViewport = false;
   let lastGraphViewportKey = null;
+
+  const SINGLE_KEY_SHORTCUTS_STORAGE_KEY = "atl_disable_single_key_shortcuts_v1";
+
+  // Return platform-adaptive Quick Search shortcut label ("Cmd+K" on Apple, "Ctrl+K" elsewhere).
+  function getQuickSearchShortcutLabel(nav) {
+    const targetNav = nav || (typeof navigator !== "undefined" ? navigator : null);
+    if (!targetNav) return "Ctrl+K";
+    const platform = String(
+      (targetNav.userAgentData && targetNav.userAgentData.platform) ||
+      targetNav.platform ||
+      targetNav.userAgent ||
+      ""
+    );
+    return /mac|iphone|ipad|ipod/i.test(platform) ? "Cmd+K" : "Ctrl+K";
+  }
+
+  function applyPlatformShortcutLabels() {
+    const label = getQuickSearchShortcutLabel();
+    document.querySelectorAll('[data-shortcut-label="quick-search"]').forEach((node) => {
+      node.textContent = label;
+    });
+  }
+
+  function isSingleKeyShortcutsDisabled() {
+    try {
+      return window.localStorage.getItem(SINGLE_KEY_SHORTCUTS_STORAGE_KEY) === "true";
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function setSingleKeyShortcutsDisabled(disabled) {
+    try {
+      window.localStorage.setItem(SINGLE_KEY_SHORTCUTS_STORAGE_KEY, disabled ? "true" : "false");
+    } catch (_err) { /* ignore storage errors */ }
+  }
+
+  // Resolve global cockpit keyboard shortcut without 1..6 vs 0..3 collision.
+  function resolveCockpitShortcutAction(e, activeTab, disableSingleKey) {
+    if (!e || typeof e.key !== "string") return null;
+    const key = e.key;
+    const lower = key.toLowerCase();
+    const hasCtrlOrMeta = Boolean(e.ctrlKey || e.metaKey);
+    const hasAlt = Boolean(e.altKey);
+
+    // Modifier shortcuts stay active even when single-key shortcuts are disabled (SC 2.1.4).
+    if (hasCtrlOrMeta && lower === "k") {
+      return { type: "search" };
+    }
+    if (hasAlt && !hasCtrlOrMeta && key === "ArrowLeft") {
+      return { type: "history", delta: -1 };
+    }
+    if (hasAlt && !hasCtrlOrMeta && key === "ArrowRight") {
+      return { type: "history", delta: 1 };
+    }
+    if (hasAlt && !hasCtrlOrMeta && /^[1-6]$/.test(key)) {
+      const panelMap = ["panel-graph", "panel-treemap", "panel-dsm", "panel-tree", "panel-analytics", "panel-investigate"];
+      return { type: "tab", panel: panelMap[Number(key) - 1] };
+    }
+
+    // Navigation keys that are not single-character shortcuts.
+    if (!hasCtrlOrMeta && !hasAlt && key === "ArrowLeft") {
+      return { type: "commit", delta: -1 };
+    }
+    if (!hasCtrlOrMeta && !hasAlt && key === "ArrowRight") {
+      return { type: "commit", delta: 1 };
+    }
+    if (!hasCtrlOrMeta && !hasAlt && key === "Home") {
+      return { type: "endpoint", which: "first" };
+    }
+    if (!hasCtrlOrMeta && !hasAlt && key === "End") {
+      return { type: "endpoint", which: "last" };
+    }
+
+    // Unmodified single-key shortcuts gated by SC 2.1.4 preference.
+    if (disableSingleKey || hasCtrlOrMeta || hasAlt) {
+      return null;
+    }
+    if (key === "/") {
+      return { type: "search" };
+    }
+    if (key === "?") {
+      return { type: "help" };
+    }
+    if (key === " ") {
+      return { type: "play" };
+    }
+    if (/^[0-3]$/.test(key) && activeTab === "panel-graph") {
+      return { type: "zoom", level: Number(key) };
+    }
+    return null;
+  }
 
   function normCtx(value) {
     return String(value || "").replace(/^ctx:/, "");
@@ -3698,12 +3793,35 @@
     const adrSel = document.getElementById("adr-select");
     const adrReaderBtn = document.getElementById("btn-open-adr-reader");
     lensSel.addEventListener("change", () => {
+      const prevLens = state.lens;
       state.lens = lensSel.value;
       const showAdr = state.lens === "adr";
       adrSel.hidden = !showAdr;
       document.getElementById("adr-select-label").hidden = !showAdr;
       if (showAdr) populateAdrSelect();
       if (adrReaderBtn) adrReaderBtn.hidden = !showAdr || !state.adrRef;
+
+      // Pure lens restyle avoids element removal and ELK relayout when topology is unchanged (AP-17).
+      const commit = getActiveCommit();
+      const canRestyleInPlace = (
+        state.activeTab === "panel-graph" &&
+        prevLens !== "diff" &&
+        state.lens !== "diff" &&
+        commit &&
+        cyInstance &&
+        !cyInstance.destroyed() &&
+        cyInstance.elements().length > 0 &&
+        getBlueprintTopologyKey(commit) === lastBlueprintTopologyKey
+      );
+      if (canRestyleInPlace) {
+        restyleBlueprintForLens();
+        renderLensNoticeBanner();
+        renderInspector();
+        syncWave26Chrome();
+        syncAtlasHashState();
+        pushNavHistory(false);
+        return;
+      }
       renderAll();
     });
     adrSel.addEventListener("change", () => {
@@ -4109,50 +4227,40 @@
       }
       const tag = (e.target && e.target.tagName) || "";
       const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(e.target && e.target.isContentEditable);
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      const isCtrlOrMetaK = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k";
+      if (!isCtrlOrMetaK && inInput) return;
+
+      const action = resolveCockpitShortcutAction(e, state.activeTab, isSingleKeyShortcutsDisabled());
+      if (!action) return;
+
+      if (action.type === "search") {
         e.preventDefault();
         openSearchDialog();
-      } else if (!inInput && e.key === "/") {
-        e.preventDefault();
-        openSearchDialog();
-      } else if (!inInput && e.key === "?") {
+      } else if (action.type === "help") {
         e.preventDefault();
         openHelpDialog();
-      } else if (!inInput && e.altKey && e.key === "ArrowLeft") {
+      } else if (action.type === "history") {
         e.preventDefault();
-        stepNavHistory(-1);
-      } else if (!inInput && e.altKey && e.key === "ArrowRight") {
-        e.preventDefault();
-        stepNavHistory(1);
-      } else if (!inInput && e.key === "ArrowLeft" && !e.altKey && !e.metaKey) {
+        stepNavHistory(action.delta);
+      } else if (action.type === "commit") {
         if (document.activeElement && document.activeElement.getAttribute("role") === "tab") return;
-        stepCommit(-1);
-      } else if (!inInput && e.key === "ArrowRight" && !e.altKey && !e.metaKey) {
-        if (document.activeElement && document.activeElement.getAttribute("role") === "tab") return;
-        stepCommit(1);
-      } else if (!inInput && e.key === "Home" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        stepCommit(action.delta);
+      } else if (action.type === "endpoint") {
         e.preventDefault();
-        jumpToBranchEndpoint("first");
-      } else if (!inInput && e.key === "End" && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        e.preventDefault();
-        jumpToBranchEndpoint("last");
-      } else if (!inInput && e.key === " " && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        jumpToBranchEndpoint(action.which);
+      } else if (action.type === "play") {
         if (tag === "BUTTON" || tag === "A") return;
         e.preventDefault();
         togglePlay();
-      } else if (!inInput && !e.ctrlKey && !e.metaKey && !e.altKey && /^[1-6]$/.test(e.key)) {
-        const panelMap = ["panel-graph", "panel-treemap", "panel-dsm", "panel-tree", "panel-analytics", "panel-investigate"];
-        const targetPanel = panelMap[Number(e.key) - 1];
-        const tabBtn = document.querySelector(`[role="tab"][data-panel="${targetPanel}"]`);
+      } else if (action.type === "tab") {
+        const tabBtn = document.querySelector(`[role="tab"][data-panel="${action.panel}"]`);
         if (tabBtn) {
           e.preventDefault();
           activateTab(tabBtn);
         }
-      } else if (!inInput && !e.ctrlKey && !e.metaKey && !e.altKey && /^[0-3]$/.test(e.key)) {
-        if (state.activeTab === "panel-graph") {
-          e.preventDefault();
-          setSemanticZoom(Number(e.key));
-        }
+      } else if (action.type === "zoom") {
+        e.preventDefault();
+        setSemanticZoom(action.level);
       }
     });
 
@@ -5621,6 +5729,17 @@
     if (btn && dialog) {
       btn.addEventListener("click", openHelpDialog);
       installDialogLightDismissFallback(dialog);
+    }
+
+    applyPlatformShortcutLabels();
+
+    const singleKeyChk = document.getElementById("chk-disable-single-key-shortcuts");
+    if (singleKeyChk) {
+      singleKeyChk.checked = isSingleKeyShortcutsDisabled();
+      singleKeyChk.addEventListener("change", () => {
+        setSingleKeyShortcutsDisabled(singleKeyChk.checked);
+        announce(singleKeyChk.checked ? "Single-key shortcuts disabled" : "Single-key shortcuts enabled");
+      });
     }
 
     const presetSel = document.getElementById("editor-uri-preset");
@@ -8138,15 +8257,340 @@
     }));
   }
 
+  function getBlueprintTopologyKey(commit) {
+    if (!commit) return "";
+    const sc = state.scope || {};
+    return [
+      commit.sha || state.commitIndex,
+      state.mode,
+      state.mode === "diff" ? state.baseIndex : "",
+      state.zoomLevel,
+      sc.context || "",
+      sc.module || "",
+      sc.cls || "",
+      state.showStubs ? "1" : "0",
+      state.showExternalBoundary ? "1" : "0",
+      state.includeGenerated ? "1" : "0",
+      state.z1DepFilter || "all",
+      state.attentionFilter || "all",
+      state.graphSizeMetric || "uniform",
+      state.adrRef || "",
+    ].join("|");
+  }
+
+  function setGraphRefetching(isRefetching) {
+    const frame = document.getElementById("graph-frame");
+    if (!frame) return;
+    frame.classList.toggle("is-refetching", Boolean(isRefetching));
+    frame.setAttribute("aria-busy", isRefetching ? "true" : "false");
+  }
+
+  function terminateActiveElkWorker() {
+    if (activeElkWorker) {
+      try { activeElkWorker.terminate(); } catch (_err) { /* ignore */ }
+      activeElkWorker = null;
+    }
+    if (activeElkWorkerUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+      try { URL.revokeObjectURL(activeElkWorkerUrl); } catch (_err) { /* ignore */ }
+      activeElkWorkerUrl = null;
+    }
+  }
+
+  function buildElkGraphFromElements(elements, layoutOptions) {
+    const nodeMap = new Map();
+    const roots = [];
+    const edges = [];
+
+    for (const item of elements || []) {
+      if (!item || !item.data) continue;
+      if (item.group === "nodes") {
+        const d = item.data;
+        nodeMap.set(d.id, {
+          id: d.id,
+          width: Number(d.width) || 215,
+          height: Number(d.height) || 68,
+          parent: d.parent || null,
+          children: [],
+        });
+      }
+    }
+
+    for (const node of nodeMap.values()) {
+      const elkNode = { id: node.id, width: node.width, height: node.height };
+      if (node.parent && nodeMap.has(node.parent)) {
+        const parentNode = nodeMap.get(node.parent);
+        parentNode.children.push(elkNode);
+      }
+      node._elk = elkNode;
+    }
+
+    for (const node of nodeMap.values()) {
+      if (node.children.length > 0) {
+        node._elk.children = node.children;
+      }
+      if (!node.parent || !nodeMap.has(node.parent)) {
+        roots.push(node._elk);
+      }
+    }
+
+    for (const item of elements || []) {
+      if (!item || !item.data || item.group !== "edges") continue;
+      const d = item.data;
+      if (!nodeMap.has(d.source) || !nodeMap.has(d.target)) continue;
+      edges.push({
+        id: d.id || `${d.source}->${d.target}`,
+        sources: [d.source],
+        targets: [d.target],
+      });
+    }
+
+    return {
+      id: "root",
+      layoutOptions: layoutOptions || {
+        "elk.algorithm": "layered",
+        "elk.direction": "RIGHT",
+        "elk.spacing.nodeNode": "28",
+        "elk.layered.spacing.nodeNodeBetweenLayers": "76",
+        "elk.hierarchyHandling": "INCLUDE_CHILDREN",
+      },
+      children: roots,
+      edges,
+    };
+  }
+
+  // Offload layered graph layout to an inline Blob Web Worker fenced by graphRenderGen (AP-13).
+  function runElkLayoutInWorker(elkGraph, gen) {
+    if (
+      typeof Worker === "undefined" ||
+      typeof Blob === "undefined" ||
+      typeof URL === "undefined" ||
+      typeof URL.createObjectURL !== "function"
+    ) {
+      return Promise.resolve({ gen, ok: false, fallback: true, error: "Web Worker unavailable" });
+    }
+
+    terminateActiveElkWorker();
+
+    const workerSource = [
+      "self.onmessage = function(ev) {",
+      "  var msg = ev.data || {};",
+      "  var gen = msg.gen;",
+      "  var graph = msg.graph || {};",
+      "  try {",
+      "    var nodes = Array.isArray(graph.children) ? graph.children : [];",
+      "    var edges = Array.isArray(graph.edges) ? graph.edges : [];",
+      "    var inDeg = {};",
+      "    var adj = {};",
+      "    var byId = {};",
+      "    function register(list) {",
+      "      for (var i = 0; i < list.length; i++) {",
+      "        var n = list[i];",
+      "        byId[n.id] = n;",
+      "        inDeg[n.id] = 0;",
+      "        adj[n.id] = [];",
+      "        if (Array.isArray(n.children) && n.children.length) register(n.children);",
+      "      }",
+      "    }",
+      "    register(nodes);",
+      "    for (var ei = 0; ei < edges.length; ei++) {",
+      "      var e = edges[ei];",
+      "      var s = e.sources && e.sources[0];",
+      "      var t = e.targets && e.targets[0];",
+      "      if (s && t && byId[s] && byId[t] && s !== t) {",
+      "        adj[s].push(t);",
+      "        inDeg[t] = (inDeg[t] || 0) + 1;",
+      "      }",
+      "    }",
+      "    var layer = {};",
+      "    var queue = [];",
+      "    var ids = Object.keys(byId);",
+      "    for (var k = 0; k < ids.length; k++) {",
+      "      if ((inDeg[ids[k]] || 0) === 0) { queue.push(ids[k]); layer[ids[k]] = 0; }",
+      "    }",
+      "    var head = 0;",
+      "    while (head < queue.length) {",
+      "      var u = queue[head++];",
+      "      var outs = adj[u] || [];",
+      "      for (var oi = 0; oi < outs.length; oi++) {",
+      "        var v = outs[oi];",
+      "        var nextL = (layer[u] || 0) + 1;",
+      "        if (layer[v] === undefined || nextL > layer[v]) layer[v] = nextL;",
+      "        inDeg[v] -= 1;",
+      "        if (inDeg[v] <= 0) queue.push(v);",
+      "      }",
+      "    }",
+      "    var columns = {};",
+      "    for (var idIdx = 0; idIdx < ids.length; idIdx++) {",
+      "      var nid = ids[idIdx];",
+      "      if (byId[nid].children && byId[nid].children.length) continue;",
+      "      var col = layer[nid] !== undefined ? layer[nid] : 0;",
+      "      if (!columns[col]) columns[col] = [];",
+      "      columns[col].push(nid);",
+      "    }",
+      "    var positions = {};",
+      "    var colKeys = Object.keys(columns).map(Number).sort(function(a, b) { return a - b; });",
+      "    var colX = 40;",
+      "    for (var ck = 0; ck < colKeys.length; ck++) {",
+      "      var colIds = columns[colKeys[ck]];",
+      "      var maxW = 215;",
+      "      var curY = 40;",
+      "      for (var ri = 0; ri < colIds.length; ri++) {",
+      "        var item = byId[colIds[ri]];",
+      "        var w = item.width || 215;",
+      "        var h = item.height || 68;",
+      "        if (w > maxW) maxW = w;",
+      "        positions[colIds[ri]] = { x: colX + w / 2, y: curY + h / 2, width: w, height: h };",
+      "        curY += h + 32;",
+      "      }",
+      "      colX += maxW + 84;",
+      "    }",
+      "    self.postMessage({ gen: gen, ok: true, positions: positions });",
+      "  } catch (err) {",
+      "    self.postMessage({ gen: gen, ok: false, error: String(err && err.message ? err.message : err) });",
+      "  }",
+      "};",
+    ].join("\n");
+
+    let blobUrl = null;
+    let worker = null;
+    try {
+      const blob = new Blob([workerSource], { type: "application/javascript" });
+      blobUrl = URL.createObjectURL(blob);
+      worker = new Worker(blobUrl);
+      activeElkWorker = worker;
+      activeElkWorkerUrl = blobUrl;
+    } catch (err) {
+      if (blobUrl && typeof URL.revokeObjectURL === "function") {
+        try { URL.revokeObjectURL(blobUrl); } catch (_e) { /* ignore */ }
+      }
+      return Promise.resolve({ gen, ok: false, fallback: true, error: String(err && err.message ? err.message : err) });
+    }
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        if (activeElkWorker === worker) {
+          terminateActiveElkWorker();
+        } else {
+          try { worker.terminate(); } catch (_e) { /* ignore */ }
+          if (blobUrl && typeof URL.revokeObjectURL === "function") {
+            try { URL.revokeObjectURL(blobUrl); } catch (_e) { /* ignore */ }
+          }
+        }
+        resolve(result);
+      };
+
+      worker.onmessage = (ev) => {
+        const msg = ev && ev.data ? ev.data : {};
+        if (msg.gen !== gen || gen !== graphRenderGen) {
+          finish({ gen: msg.gen, ok: false, stale: true });
+          return;
+        }
+        finish(msg);
+      };
+      worker.onerror = (ev) => {
+        finish({ gen, ok: false, fallback: true, error: String((ev && ev.message) || "Worker error") });
+      };
+      worker.postMessage({ gen, graph: elkGraph });
+    });
+  }
+
+  function renderGraphA11yTable(cy, commit, diff) {
+    const table = document.getElementById("graph-a11y-table");
+    if (!table) return;
+    const tbody = table.querySelector("tbody");
+    if (!tbody) return;
+    clear(tbody);
+    if (!cy || (typeof cy.destroyed === "function" && cy.destroyed())) return;
+
+    const nodes = cy.nodes("[!isGroup]");
+    nodes.forEach((n) => {
+      const entity = n.data("entity") || {};
+      const dataObj = entity.data || {};
+      const name = String(n.data("origLabel") || entity.name || n.id() || "").replace(/\s+/g, " ").trim();
+      const kind = String(entity.kind || n.data("kind") || "node");
+      const zone = String(dataObj.zone || dataObj.layer || n.data("ctxKey") || "—");
+      const metricSt = commit ? lensStyle(dataObj, kind, commit, diff) : null;
+      const metricText = (metricSt && metricSt.badge) || (dataObj.loc !== undefined ? `${dataObj.loc} LOC` : "—");
+      const depUp = n.incomers("edge").length;
+      const depDown = n.outgoers("edge").length;
+      tbody.appendChild(el("tr", {},
+        el("td", { text: trunc(name, 80) }),
+        el("td", { text: kind }),
+        el("td", { text: zone }),
+        el("td", { text: String(metricText) }),
+        el("td", { text: String(depUp) }),
+        el("td", { text: String(depDown) })
+      ));
+    });
+  }
+
+  function renderTreemapA11yTable(leaves, unit) {
+    const table = document.getElementById("treemap-a11y-table");
+    if (!table) return;
+    const tbody = table.querySelector("tbody");
+    if (!tbody) return;
+    clear(tbody);
+    for (const d of leaves || []) {
+      const info = d.data || {};
+      const entity = info.entity || {};
+      const parentName = (d.parent && d.parent.data && (d.parent.data.label || d.parent.data.name)) || "Root";
+      const valText = info.rawValue !== undefined ? `${info.rawValue} ${unit || ""}`.trim() : "—";
+      const shareText = info.pctOfTotal !== undefined ? `${info.pctOfTotal}%` : "—";
+      tbody.appendChild(el("tr", {},
+        el("td", { text: String(info.label || entity.name || entity.id || "") }),
+        el("td", { text: String(entity.kind || "tile") }),
+        el("td", { text: String(parentName) }),
+        el("td", { text: valText }),
+        el("td", { text: shareText })
+      ));
+    }
+  }
+
+  // Update Blueprint node/edge lens styles, legend, and a11y table in place without relayout (AP-17).
+  function restyleBlueprintForLens() {
+    if (!cyInstance || cyInstance.destroyed()) return false;
+    const commit = getActiveCommit();
+    if (!commit) return false;
+    const diff = computeDiff(getBaseCommit(), commit);
+    cyInstance.batch(() => {
+      cyInstance.nodes("[!isGroup]").forEach((n) => {
+        const entity = n.data("entity");
+        if (!entity) return;
+        const st = lensStyle(entity.data || entity, entity.kind, commit, diff);
+        if (!st) return;
+        if (st.fill) n.style("background-color", st.fill);
+        if (st.stroke) n.style("border-color", st.stroke);
+        if (st.text) n.style("color", st.text);
+        if (st.bg) n.style("background-color", st.bg);
+        if (st.border) n.style("border-color", st.border);
+        n.data("lens", state.lens);
+      });
+      cyInstance.edges().forEach((e) => {
+        e.data("lens", state.lens);
+      });
+    });
+    renderUniversalLegend(document.getElementById("universal-legend-bar"), state.activeTab, commit);
+    renderGraphA11yTable(cyInstance, commit, diff);
+    applyBlastRadiusToCy();
+    return true;
+  }
+
   function renderBlueprintGraph() {
     renderGraphBreadcrumb();
     const container = document.getElementById("cy-container");
     const commit = getActiveCommit();
     if (!commit || !cyLib) {
+      terminateActiveElkWorker();
+      setGraphRefetching(false);
       if (container && !cyLib) container.textContent = "Cytoscape.js bundle missing.";
       else if (cyInstance && !cyInstance.destroyed()) {
         cyInstance.elements().remove();
+        renderGraphA11yTable(cyInstance, null, null);
       }
+      lastBlueprintTopologyKey = null;
       renderMinimap();
       return;
     }
@@ -8156,15 +8600,13 @@
       try { activeLayout.stop(); } catch (_err) { /* ignore stale stop errors */ }
       activeLayout = null;
     }
+    terminateActiveElkWorker();
 
     const diff = computeDiff(getBaseCommit(), commit);
     const elements = buildCytoscapeElements(commit, diff);
     const cy = ensureCyInstance(container);
-
-    cy.batch(() => {
-      cy.elements().remove();
-      cy.add(elements);
-    });
+    const hasPreviousGraph = cy.elements().length > 0;
+    const nextTopologyKey = getBlueprintTopologyKey(commit);
 
     const vpKey = viewportKey();
     const isSameView = vpKey === lastGraphViewportKey;
@@ -8180,50 +8622,99 @@
         cyInstance.fit(undefined, 28);
       }
       lastGraphViewportKey = vpKey;
+      lastBlueprintTopologyKey = nextTopologyKey;
       isProgrammaticViewport = false;
       const pctEl = document.getElementById("graph-zoom-pct");
       if (pctEl) pctEl.textContent = `${Math.round(cyInstance.zoom() * 100)}%`;
+      setGraphRefetching(false);
       applyBlastRadiusToCy();
+      renderGraphA11yTable(cyInstance, commit, diff);
       renderMinimap();
     };
 
     const leafCount = elements.filter((e) => e.group === "nodes" && !e.data.isGroup).length;
     const runFallbackLayout = () => {
       if (gen !== graphRenderGen || !cyInstance || cyInstance.destroyed()) return;
+      cyInstance.batch(() => {
+        cyInstance.elements().remove();
+        cyInstance.add(elements);
+      });
       const layoutName = leafCount > 1 ? "breadthfirst" : "grid";
       activeLayout = cyInstance.layout({ name: layoutName, directed: true, padding: 32, fit: true, animate: false });
       activeLayout.run();
       applyViewportAfterLayout();
     };
 
-    if (elkAvailable && leafCount > 1) {
-      try {
-        const layout = cy.layout({
-          name: "elk",
-          fit: true,
-          padding: 32,
-          elk: {
-            algorithm: "layered",
-            "elk.direction": "RIGHT",
-            "elk.aspectRatio": 1.85,
-            "elk.layered.nodePlacement.strategy": "BRANDES_KOEPF",
-            "elk.edgeRouting": "ORTHOGONAL",
-            "elk.spacing.nodeNode": 28,
-            "elk.layered.spacing.nodeNodeBetweenLayers": 76,
-            "elk.hierarchyHandling": "INCLUDE_CHILDREN",
-            "elk.padding": "[top=36,left=22,bottom=22,right=22]",
-          },
-        });
-        activeLayout = layout;
-        layout.on("layoutstop", () => {
-          if (gen !== graphRenderGen || !cyInstance || cyInstance.destroyed()) return;
-          applyViewportAfterLayout();
-        });
-        layout.run();
-      } catch (err) {
-        console.warn("ELK layout failed, falling back:", err);
-        runFallbackLayout();
+    const runSyncElkFallback = () => {
+      if (gen !== graphRenderGen || !cyInstance || cyInstance.destroyed()) return;
+      cyInstance.batch(() => {
+        cyInstance.elements().remove();
+        cyInstance.add(elements);
+      });
+      if (elkAvailable && leafCount > 1) {
+        try {
+          const layout = cyInstance.layout({
+            name: "elk",
+            fit: true,
+            padding: 32,
+            elk: {
+              algorithm: "layered",
+              "elk.direction": "RIGHT",
+              "elk.aspectRatio": 1.85,
+              "elk.layered.nodePlacement.strategy": "BRANDES_KOEPF",
+              "elk.edgeRouting": "ORTHOGONAL",
+              "elk.spacing.nodeNode": 28,
+              "elk.layered.spacing.nodeNodeBetweenLayers": 76,
+              "elk.hierarchyHandling": "INCLUDE_CHILDREN",
+              "elk.padding": "[top=36,left=22,bottom=22,right=22]",
+            },
+          });
+          activeLayout = layout;
+          layout.on("layoutstop", () => {
+            if (gen !== graphRenderGen || !cyInstance || cyInstance.destroyed()) return;
+            applyViewportAfterLayout();
+          });
+          layout.run();
+          return;
+        } catch (err) {
+          console.warn("ELK layout failed, falling back:", err);
+        }
       }
+      runFallbackLayout();
+    };
+
+    // Preserve previous graph visible at reduced opacity during non-destructive refetch (AP-17).
+    if (hasPreviousGraph) {
+      setGraphRefetching(true);
+      announce("Updating view...");
+    }
+
+    if (leafCount > 1) {
+      const elkGraph = buildElkGraphFromElements(elements);
+      runElkLayoutInWorker(elkGraph, gen).then((result) => {
+        if (gen !== graphRenderGen || !cyInstance || cyInstance.destroyed()) return;
+        if (result && result.stale) return;
+        if (result && result.ok && result.positions) {
+          const posMap = result.positions;
+          const positionedElements = elements.map((item) => {
+            if (item.group === "nodes" && item.data && posMap[item.data.id]) {
+              const p = posMap[item.data.id];
+              return Object.assign({}, item, { position: { x: p.x, y: p.y } });
+            }
+            return item;
+          });
+          cyInstance.batch(() => {
+            cyInstance.elements().remove();
+            cyInstance.add(positionedElements);
+          });
+          applyViewportAfterLayout();
+          return;
+        }
+        runSyncElkFallback();
+      }).catch(() => {
+        if (gen !== graphRenderGen) return;
+        runSyncElkFallback();
+      });
     } else {
       runFallbackLayout();
     }
@@ -8851,6 +9342,7 @@
       }
     }
 
+    renderTreemapA11yTable(leaves, unit);
     syncTreemapSelectionHighlight(svg, smallContainer);
   }
 
@@ -14398,7 +14890,34 @@
     }
     if (lensGuideController && lensGuideController.dismiss()) {
       closeAllTopbarPopovers("");
+      const trigger = document.getElementById("lens-label-trigger");
+      if (trigger) {
+        trigger.setAttribute("aria-expanded", "false");
+        if (typeof trigger.focus === "function") trigger.focus();
+      }
       return true;
+    }
+    // Wave 31 residual fix: close #lens-guide-popover even when opened/pinned via click.
+    const lensPop = document.getElementById("lens-guide-popover");
+    if (lensPop) {
+      let isLensPopOpen = false;
+      try {
+        isLensPopOpen = lensPop.matches(":popover-open") || lensPop.classList.contains("is-open");
+      } catch (_err) {
+        isLensPopOpen = lensPop.classList.contains("is-open");
+      }
+      if (isLensPopOpen) {
+        const focusWasInside = lensPop.contains(document.activeElement);
+        if (lensGuideController) lensGuideController.reset();
+        revertLensPreview();
+        closeAllTopbarPopovers("");
+        const trigger = document.getElementById("lens-label-trigger");
+        if (trigger) {
+          trigger.setAttribute("aria-expanded", "false");
+          if (focusWasInside && typeof trigger.focus === "function") trigger.focus();
+        }
+        return true;
+      }
     }
     for (const entry of topbarMenuControllers) {
       if (entry.controller.getState() !== "IDLE") {
