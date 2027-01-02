@@ -527,3 +527,19 @@ _Avoid_: Bare LCOM score, quality grade, assumed cohesion on DTOs
 **Declared Instability**:
 The neutral structural dependency balance ratio `fan_out_direct / (fan_in_direct + fan_out_direct)` computed over collision-free scoped entity identifiers (`None` when the denominator is zero), expressing outgoing versus incoming change-propagation exposure without ever representing code quality.
 _Avoid_: Quality score, health metric, badness ratio
+
+**Test Adequacy Denominator**:
+An explicit measurable baseline paired with a test proof count (`cc_sum`, `callable_count`, `public_functions_total`, `public_entrypoints_total`, `declared_errors_total`, `effects_total`, or branch `total`) under `mapping_rule_version = "static-v2"`, replacing unqualified test counts and returning `None` whenever the denominator is zero.
+_Avoid_: Bare test count, binary tested flag, zero-filled ratio
+
+**Branch Coverage Freshness**:
+The deterministic git-ancestry classification (`same_commit`, `ancestor`, `divergent`, `unknown`, `none`) comparing a coverage artifact's `artifact_commit` against the active snapshot commit SHA; any non-`same_commit` artifact transitions `branch_coverage.status` to `"stale"` and never relies on file modification timestamps.
+_Avoid_: Artifact mtime check, assumed fresh coverage, silent stale report
+
+**Controlled Effect Double**:
+A statically detected test isolation mechanism (`unittest.mock.patch`, `patch.object`, `monkeypatch.setattr`, `monkeypatch.setenv`, `MagicMock`, `AsyncMock`, or explicit `Fake*`/`Stub*` argument substitution) bound to a side-effecting call under `EFFECTS_TABLE_VERSION = "1.0.0"` and counted separately under `effects_with_doubles`.
+_Avoid_: Implicit mock credit, unverified side-effect test
+
+**Live Risk Axes**:
+The orthogonal, composite-free set of raw factual metrics published per row in `commit["live_risk_rows"]` (`cc`, `max_nesting_depth`, `recent_churn_20`, `last_touch_days`, `fan_in_direct`, `fan_out_direct`, `errors_missing_count`, `effects_missing_count`, `branch_status`, `uncovered_branch_count`, `missing_proof_reasons`) ordered lexicographically without any hidden weighted score.
+_Avoid_: Composite risk score, opaque health index, weighted badness rank
