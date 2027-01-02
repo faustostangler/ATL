@@ -7425,6 +7425,18 @@ button.legend-filter-btn[aria-pressed="true"] {
 }
 
 @media (prefers-color-scheme: dark) {
+  :root {
+    --bg-canvas: #0f172a;
+    --bg-surface: #1e293b;
+    --surface: #1e293b;
+    --surface-subtle: #0f172a;
+    --bg-subtle: #1e293b;
+    --text-primary: #f8fafc;
+    --text-secondary: #cbd5e1;
+    --text-muted: #94a3b8;
+    --border-strong: #94a3b8;
+  }
+
   .insp-cc-bucket-chip,
   .insp-history-notice,
   .insp-cohesion-badge-neutral {
