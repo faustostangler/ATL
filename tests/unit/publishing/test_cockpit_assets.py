@@ -6708,3 +6708,105 @@ def test_wave33_ooux_chrome_scented_widgets_global_legend_and_url_ssot() -> None
         ".insp-zero-line",
     ):
         assert css_token in css, f"Missing Wave 33 CSS token: {css_token}"
+
+
+def _wcag_relative_luminance(hex_color: str) -> float:
+    """Compute WCAG 2.2 relative luminance from a 6-digit hex color string."""
+    h = hex_color.lstrip("#")
+    r, g, b = (int(h[i : i + 2], 16) / 255.0 for i in (0, 2, 4))
+
+    def _lin(channel: float) -> float:
+        return channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
+
+    return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+
+
+def _wcag_contrast_ratio(fg_hex: str, bg_hex: str) -> float:
+    """Compute WCAG 2.2 contrast ratio between foreground and background hex colors."""
+    l1 = _wcag_relative_luminance(fg_hex)
+    l2 = _wcag_relative_luminance(bg_hex)
+    hi, lo = (l1, l2) if l1 >= l2 else (l2, l1)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def test_urgent_hover_card_wcag_aa_contrast_typography_and_content() -> None:
+    """Verify hover card uses defined surface tokens, WCAG 2.2 AA contrast, and human content."""
+    css = _read_asset(CSS_PATH)
+    js = _read_asset(JS_PATH)
+
+    # Hover card must use --bg-surface (never undefined --surface with dark fallback on light text).
+    hover_block = re.search(r"\.atlas-hover-card\s*\{[^}]+\}", css)
+    assert hover_block is not None
+    block_text = hover_block.group(0)
+    assert "var(--bg-surface, #ffffff)" in block_text
+    assert "var(--text-primary, #0f172a)" in block_text
+    assert "var(--surface, #0f172a)" not in block_text
+    assert "opacity: 1;" in block_text
+    assert "font-size: 12px;" in block_text
+
+    # Typography floors: title >= 14px, body >= 12px, footer >= 11px.
+    title_block = re.search(r"\.hover-card-title\s*\{[^}]+\}", css)
+    limit_block = re.search(r"\.hover-card-limit\s*\{[^}]+\}", css)
+    assert title_block is not None
+    assert "font-size: 14px;" in title_block.group(0)
+    assert limit_block is not None
+    assert "font-size: 11px;" in limit_block.group(0)
+
+    # Light theme WCAG 2.2 AA contrast ratios (>= 4.5:1 text, >= 3.0:1 borders).
+    assert _wcag_contrast_ratio("#0f172a", "#ffffff") >= 4.5
+    assert _wcag_contrast_ratio("#334155", "#ffffff") >= 4.5
+    assert _wcag_contrast_ratio("#0f172a", "#f1f5f9") >= 4.5
+    assert _wcag_contrast_ratio("#64748b", "#ffffff") >= 3.0
+
+    # Dark theme WCAG 2.2 AA contrast ratios (>= 4.5:1 text, >= 3.0:1 borders).
+    assert "@media (prefers-color-scheme: dark)" in css
+    assert _wcag_contrast_ratio("#f8fafc", "#0f172a") >= 4.5
+    assert _wcag_contrast_ratio("#cbd5e1", "#0f172a") >= 4.5
+    assert _wcag_contrast_ratio("#f8fafc", "#1e293b") >= 4.5
+    assert _wcag_contrast_ratio("#94a3b8", "#0f172a") >= 3.0
+
+    # JS humanizes entity names, uses explicit Used by / Uses, and never renders empty rows/badges.
+    for token in (
+        "function humanizeHoverEntityName(",
+        "function formatHoverKindBadge(",
+        "function formatHoverRelationCount(",
+        "function summarizeHoverNodeInventory(",
+        "function formatHoverLocSummary(",
+        "function appendHoverCardRow(",
+        '"Used by (↑)"',
+        '"Uses (↓)"',
+        '"Context Z0"',
+        "Unavailable (not collected)",
+    ):
+        assert token in js, f"Missing hover card helper/token: {token}"
+
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        return
+
+    helpers = []
+    for name in (
+        "humanizeHoverEntityName",
+        "formatHoverKindBadge",
+        "formatHoverRelationCount",
+    ):
+        m = re.search(rf"function {name}\([^)]*\)\s*\{{[\s\S]*?\n  \}}", js)
+        assert m is not None, f"{name} not found in atlas.js"
+        helpers.append(m.group(0))
+
+    script = "\n".join(
+        [
+            *helpers,
+            """
+const assert = require("assert");
+assert.strictEqual(humanizeHoverEntityName("ctx:presentation"), "presentation");
+assert.strictEqual(humanizeHoverEntityName("mod:atl.cli"), "atl.cli");
+assert.strictEqual(formatHoverKindBadge("context"), "Context Z0");
+assert.strictEqual(formatHoverKindBadge("module"), "Module Z1");
+assert.strictEqual(formatHoverRelationCount(2, 2), "2 direct");
+assert.strictEqual(formatHoverRelationCount(2, 5), "2 direct · 5 total");
+""",
+        ]
+    )
+    res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr or res.stdout

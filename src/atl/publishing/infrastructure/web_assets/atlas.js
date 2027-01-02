@@ -14924,26 +14924,160 @@
     };
   }
 
+  function humanizeHoverEntityName(raw) {
+    const text = String(raw || "").trim();
+    if (!text) return "Unnamed";
+    return text.replace(/^(ctx|mod|cls|fn|meth|ext|pkg|grp):/i, "");
+  }
+
+  function formatHoverKindBadge(kind) {
+    const k = String(kind || "").toLowerCase();
+    if (k === "context") return "Context Z0";
+    if (k === "module") return "Module Z1";
+    if (k === "class") return "Class Z2";
+    if (k === "function") return "Function Z3";
+    if (k === "method") return "Method Z3";
+    if (k === "external") return "External";
+    if (k === "group" || k === "area") return "Area";
+    if (k === "edge") return "Dependency";
+    return kind ? String(kind) : "";
+  }
+
+  function formatHoverRelationCount(directCount, totalCount) {
+    const d = Number.isFinite(directCount) ? directCount : 0;
+    const t = Number.isFinite(totalCount) ? totalCount : d;
+    if (t > d) return `${d} direct · ${t} total`;
+    return `${d} direct`;
+  }
+
+  function summarizeHoverNodeInventory(entity, commit) {
+    const d = (entity && entity.data) || {};
+    const kind = String((entity && entity.kind) || "").toLowerCase();
+
+    // Aggregate context scale counts from visible modules in the active commit.
+    if (kind === "context") {
+      const ctxKey = normCtx(entity.id || d.id || entity.name);
+      const visibleMods = commit
+        ? getVisibleModules(commit).filter((m) => normCtx(m.context) === ctxKey)
+        : [];
+      if (visibleMods.length > 0) {
+        let classCount = 0;
+        let fnCount = 0;
+        for (const m of visibleMods) {
+          const classes = Array.isArray(m.classes) ? m.classes : [];
+          classCount += classes.length;
+          fnCount += Array.isArray(m.functions) ? m.functions.length : 0;
+          for (const cls of classes) {
+            fnCount += Array.isArray(cls.methods) ? cls.methods.length : 0;
+          }
+        }
+        const totalFiles = Number(d.files !== undefined ? d.files : visibleMods.length);
+        const popFiles = Number(d.populated_files !== undefined ? d.populated_files : visibleMods.length);
+        const parts = [`${popFiles}/${totalFiles} modules`];
+        parts.push(`${classCount} classes`);
+        parts.push(`${fnCount} functions`);
+        return parts.join(" · ");
+      }
+      if (d.files !== undefined) {
+        return `${d.populated_files || 0}/${d.files || 0} files`;
+      }
+      return "Unavailable (not in snapshot)";
+    }
+
+    if (kind === "module") {
+      const classes = Array.isArray(d.classes) ? d.classes : [];
+      const fns = Array.isArray(d.functions) ? d.functions : [];
+      let methods = 0;
+      for (const cls of classes) {
+        methods += Array.isArray(cls.methods) ? cls.methods.length : 0;
+      }
+      return `${classes.length} classes · ${fns.length + methods} functions`;
+    }
+
+    if (kind === "class") {
+      const methods = Array.isArray(d.methods) ? d.methods : [];
+      return `${methods.length} methods`;
+    }
+
+    if (kind === "function" || kind === "method") {
+      const calls = Array.isArray(d.calls) ? d.calls : [];
+      const cc = d.complexity !== undefined && d.complexity !== null ? d.complexity : null;
+      return cc !== null ? `${calls.length} calls · CC ${cc}` : `${calls.length} calls`;
+    }
+
+    if (d.symbols !== undefined) {
+      return `${d.symbols} symbols`;
+    }
+    return "Unavailable (not collected)";
+  }
+
+  function formatHoverLocSummary(entity) {
+    const d = (entity && entity.data) || {};
+    if (typeof d.loc === "number" && Number.isFinite(d.loc)) {
+      const scope = entity && entity.kind === "context"
+        ? (state.includeGenerated ? "all files" : "visible code")
+        : "lines";
+      return `${d.loc} LOC (${scope})`;
+    }
+    if (typeof d.lineno === "number" && typeof d.end_lineno === "number" && d.end_lineno >= d.lineno) {
+      return `${d.end_lineno - d.lineno + 1} LOC (L${d.lineno}–L${d.end_lineno})`;
+    }
+    return "Unavailable (not collected)";
+  }
+
   function positionHoverCard(anchorRect, cardEl) {
     if (!cardEl) return;
-    const pad = 10;
+    const pad = 12;
+    const gap = 12;
     const vw = window.innerWidth || 1280;
     const vh = window.innerHeight || 720;
     const rect = anchorRect || { left: 40, right: 80, top: 80, bottom: 100 };
     const cardW = Math.min(360, cardEl.offsetWidth || 280);
-    const cardH = Math.min(340, cardEl.offsetHeight || 160);
-    let left = Math.round(rect.right + 12);
-    if (left + cardW > vw - pad) {
-      left = Math.round(rect.left - cardW - 12);
+    const cardH = Math.min(380, cardEl.offsetHeight || 160);
+
+    // Choose non-overlapping placement around the hovered node (right -> left -> below -> above).
+    const candidates = [
+      { left: Math.round(rect.right + gap), top: Math.round(rect.top) },
+      { left: Math.round(rect.left - cardW - gap), top: Math.round(rect.top) },
+      { left: Math.round(rect.left), top: Math.round(rect.bottom + gap) },
+      { left: Math.round(rect.left), top: Math.round(rect.top - cardH - gap) },
+    ];
+
+    const overlaps = (pos) =>
+      pos.left < rect.right + 4 &&
+      pos.left + cardW > rect.left - 4 &&
+      pos.top < rect.bottom + 4 &&
+      pos.top + cardH > rect.top - 4;
+
+    const fitsViewport = (pos) =>
+      pos.left >= pad &&
+      pos.left + cardW <= vw - pad &&
+      pos.top >= pad &&
+      pos.top + cardH <= vh - pad;
+
+    let chosen = null;
+    for (const cand of candidates) {
+      const clamped = {
+        left: clamp(cand.left, pad, Math.max(pad, vw - cardW - pad)),
+        top: clamp(cand.top, pad, Math.max(pad, vh - cardH - pad)),
+      };
+      if (fitsViewport(cand) && !overlaps(cand)) {
+        chosen = cand;
+        break;
+      }
+      if (!chosen && !overlaps(clamped)) {
+        chosen = clamped;
+      }
     }
-    left = clamp(left, pad, Math.max(pad, vw - cardW - pad));
-    let top = Math.round(rect.top);
-    if (top + cardH > vh - pad) {
-      top = Math.round(vh - cardH - pad);
+    if (!chosen) {
+      chosen = {
+        left: clamp(candidates[0].left, pad, Math.max(pad, vw - cardW - pad)),
+        top: clamp(candidates[0].top, pad, Math.max(pad, vh - cardH - pad)),
+      };
     }
-    top = clamp(top, pad, Math.max(pad, vh - cardH - pad));
-    cardEl.style.left = `${left}px`;
-    cardEl.style.top = `${top}px`;
+
+    cardEl.style.left = `${chosen.left}px`;
+    cardEl.style.top = `${chosen.top}px`;
   }
 
   function countTransitiveReach(startId, directionMap) {
@@ -14963,6 +15097,14 @@
     return Math.max(0, visited.size - 1);
   }
 
+  function appendHoverCardRow(grid, label, value) {
+    const cleanLabel = String(label || "").trim();
+    const cleanValue = String(value === undefined || value === null ? "" : value).trim();
+    if (!cleanLabel) return;
+    grid.appendChild(el("dt", { text: cleanLabel }));
+    grid.appendChild(el("dd", { text: cleanValue || "Unavailable (not collected)" }));
+  }
+
   function renderHoverCardContent(payload) {
     const card = document.getElementById("atlas-hover-card");
     if (!card || !payload) return;
@@ -14971,73 +15113,73 @@
     if (payload.kind === "node" && payload.entity) {
       const entity = payload.entity;
       const d = entity.data || {};
+      const commit = getActiveCommit();
       const nodeId = payload.target && typeof payload.target.id === "function" ? payload.target.id() : entity.id;
       const directInCount = (graphAdjacencyIndex.directIn.get(nodeId) || []).length;
       const directOutCount = (graphAdjacencyIndex.directOut.get(nodeId) || []).length;
       const transInCount = countTransitiveReach(nodeId, graphAdjacencyIndex.directIn);
       const transOutCount = countTransitiveReach(nodeId, graphAdjacencyIndex.directOut);
 
-      card.appendChild(el("div", { className: "hover-card-header" },
-        el("span", { className: "hover-card-title", text: entity.name || entity.id || "Entity" }),
-        el("span", { className: "hover-card-badge", text: String(entity.kind || "node") })
-      ));
-      const parentText = entity.context || d.context || d.zone || "";
-      if (parentText) {
-        card.appendChild(el("div", { className: "hover-card-subtitle", text: `Area: ${parentText}` }));
+      const displayTitle = humanizeHoverEntityName(entity.name || d.name || entity.id);
+      const badgeLabel = formatHoverKindBadge(entity.kind || "node");
+      const headerChildren = [el("span", { className: "hover-card-title", text: displayTitle })];
+      if (badgeLabel) {
+        headerChildren.push(el("span", { className: "hover-card-badge", text: badgeLabel }));
       }
+      card.appendChild(el("div", { className: "hover-card-header" }, headerChildren));
+
+      // Show human parent context/zone only when it adds distinct context beyond the title.
+      const rawParent = entity.kind === "context" ? (d.zone || "") : (entity.context || d.context || d.zone || "");
+      const humanParent = rawParent ? humanizeHoverEntityName(rawParent) : "";
+      if (humanParent && humanParent.toLowerCase() !== displayTitle.toLowerCase()) {
+        const prefix = entity.kind === "context" ? "Zone" : "Context";
+        card.appendChild(el("div", { className: "hover-card-subtitle", text: `${prefix}: ${humanParent}` }));
+      }
+
       const desc = d.docstring || d.description || d.summary || "";
       if (desc) {
-        card.appendChild(el("div", { className: "hover-card-desc", text: String(desc).slice(0, 180) }));
+        card.appendChild(el("div", { className: "hover-card-desc", text: String(desc).trim().slice(0, 180) }));
       }
+
       const grid = el("dl", { className: "hover-card-grid" });
-      grid.appendChild(el("dt", { text: "Dependents ↑" }));
-      grid.appendChild(el("dd", { text: `${directInCount} direct · ${transInCount} transitive` }));
-      grid.appendChild(el("dt", { text: "Dependencies ↓" }));
-      grid.appendChild(el("dd", { text: `${directOutCount} direct · ${transOutCount} transitive` }));
-      if (d.files !== undefined) {
-        grid.appendChild(el("dt", { text: "Inventory" }));
-        grid.appendChild(el("dd", { text: `${d.populated_files || 0}/${d.files || 0} files` }));
-      } else if (d.symbols !== undefined) {
-        grid.appendChild(el("dt", { text: "Inventory" }));
-        grid.appendChild(el("dd", { text: `${d.symbols} symbols` }));
-      }
-      if (d.loc !== undefined) {
-        grid.appendChild(el("dt", { text: "LOC" }));
-        grid.appendChild(el("dd", { text: String(d.loc) }));
-      }
+      appendHoverCardRow(grid, "Used by (↑)", formatHoverRelationCount(directInCount, transInCount));
+      appendHoverCardRow(grid, "Uses (↓)", formatHoverRelationCount(directOutCount, transOutCount));
+      appendHoverCardRow(grid, "Inventory", summarizeHoverNodeInventory(entity, commit));
+      appendHoverCardRow(grid, "Size", formatHoverLocSummary(entity));
+
       const lensLabel = LENS_LABELS_W26[state.lens] || state.lens;
       if (state.lens === "hotspots") {
         const maxCc = entity.kind === "context" ? getHotspotMaxCc(d, "context") : (d.complexity_max ?? d.complexity ?? 0);
-        grid.appendChild(el("dt", { text: `${lensLabel}` }));
-        grid.appendChild(el("dd", { text: `Max CC ${maxCc} · Churn ${d.recent_churn_20 ?? d.churn ?? 0}` }));
-      } else if (d.docstring_coverage !== undefined) {
-        grid.appendChild(el("dt", { text: `${lensLabel}` }));
-        grid.appendChild(el("dd", { text: `Doc ${Math.round(d.docstring_coverage * 100)}%` }));
+        const churnVal = d.recent_churn_20 ?? d.churn;
+        const churnText = churnVal !== undefined && churnVal !== null ? `Churn ${churnVal}` : "Churn unavailable";
+        appendHoverCardRow(grid, lensLabel, `Max CC ${maxCc} · ${churnText}`);
+      } else if (d.docstring_coverage !== undefined && d.docstring_coverage !== null) {
+        appendHoverCardRow(grid, lensLabel, `Doc ${Math.round(d.docstring_coverage * 100)}%`);
       }
+
       card.appendChild(grid);
       card.appendChild(el("div", {
         className: "hover-card-limit",
-        text: "Click to select · Double-click to drill down · Esc dismisses preview",
+        text: "Click selects · Double-click drills down · Esc closes preview",
       }));
     } else if (payload.kind === "edge" && payload.edgeData) {
       const ed = payload.edgeData;
-      const src = ed.source || "source";
-      const tgt = ed.target || "target";
-      const edgeKind = ed.edgeKind || "dependency";
-      card.appendChild(el("div", { className: "hover-card-header" },
-        el("span", { className: "hover-card-title", text: `${src} → ${tgt}` }),
-        el("span", { className: "hover-card-badge", text: edgeKind })
-      ));
+      const src = humanizeHoverEntityName(ed.source || "source");
+      const tgt = humanizeHoverEntityName(ed.target || "target");
+      const edgeKind = ed.edgeKind ? String(ed.edgeKind) : "Dependency";
+      const headerChildren = [el("span", { className: "hover-card-title", text: `${src} → ${tgt}` })];
+      if (edgeKind) {
+        headerChildren.push(el("span", { className: "hover-card-badge", text: edgeKind }));
+      }
+      card.appendChild(el("div", { className: "hover-card-header" }, headerChildren));
+
       const grid = el("dl", { className: "hover-card-grid" });
-      grid.appendChild(el("dt", { text: "Direction" }));
-      grid.appendChild(el("dd", { text: `${src} depends on ${tgt}` }));
-      grid.appendChild(el("dt", { text: "Weight" }));
-      grid.appendChild(el("dd", { text: String(ed.weight || 1) }));
-      grid.appendChild(el("dt", { text: "Scope" }));
-      grid.appendChild(el("dd", { text: ed.isInternal ? "Internal" : "Cross-context" }));
+      appendHoverCardRow(grid, "Uses (↓)", `${src} uses ${tgt}`);
+      appendHoverCardRow(grid, "Used by (↑)", `${tgt} is used by ${src}`);
+      appendHoverCardRow(grid, "Weight", `${ed.weight || 1} reference${(ed.weight || 1) === 1 ? "" : "s"}`);
+      appendHoverCardRow(grid, "Scope", ed.isInternal ? "Internal" : "Cross-context");
       if (ed.isCycle) {
-        grid.appendChild(el("dt", { text: "Cycle" }));
-        grid.appendChild(el("dd", { text: "Part of dependency cycle" }));
+        appendHoverCardRow(grid, "Cycle", "Part of dependency cycle");
       }
       const evs = Array.isArray(ed.evidences) ? ed.evidences : [];
       if (evs.length > 0) {
@@ -15045,13 +15187,12 @@
         const loc = typeof firstEv === "string"
           ? firstEv
           : `${firstEv.file || firstEv.path || ""}:${firstEv.line || ""}`;
-        grid.appendChild(el("dt", { text: "Evidence" }));
-        grid.appendChild(el("dd", { text: evs.length > 1 ? `${loc} (+${evs.length - 1} more)` : loc }));
+        appendHoverCardRow(grid, "Evidence", evs.length > 1 ? `${loc} (+${evs.length - 1} more)` : loc);
       }
       card.appendChild(grid);
       card.appendChild(el("div", {
         className: "hover-card-limit",
-        text: "Click edge to pin full evidence in Inspector",
+        text: "Click edge to pin full evidence in Inspector · Esc closes preview",
       }));
     } else if (payload.kind === "group" && payload.target) {
       const grp = payload.target;
@@ -15067,32 +15208,35 @@
           if (d.is_generated) generated += 1;
         });
       }
-      const label = (grp.data && (grp.data("label") || grp.id())) || "Area";
+      const label = humanizeHoverEntityName((grp.data && (grp.data("label") || grp.id())) || "Area");
       card.appendChild(el("div", { className: "hover-card-header" },
-        el("span", { className: "hover-card-title", text: String(label) }),
-        el("span", { className: "hover-card-badge", text: "area" })
+        el("span", { className: "hover-card-title", text: label }),
+        el("span", { className: "hover-card-badge", text: "Area" })
       ));
       const grid = el("dl", { className: "hover-card-grid" });
-      grid.appendChild(el("dt", { text: "Visible / Total" }));
-      grid.appendChild(el("dd", { text: `${total} / ${total}` }));
-      grid.appendChild(el("dt", { text: "Stubs" }));
-      grid.appendChild(el("dd", { text: String(stubs) }));
-      grid.appendChild(el("dt", { text: "Generated" }));
-      grid.appendChild(el("dd", { text: String(generated) }));
+      appendHoverCardRow(grid, "Visible / Total", `${total} / ${total}`);
+      appendHoverCardRow(grid, "Stubs", String(stubs));
+      appendHoverCardRow(grid, "Generated", String(generated));
       card.appendChild(grid);
+      card.appendChild(el("div", {
+        className: "hover-card-limit",
+        text: "Click area to scope · Esc closes preview",
+      }));
     } else if (payload.kind === "info") {
-      card.appendChild(el("div", { className: "hover-card-header" },
-        el("span", { className: "hover-card-title", text: String(payload.title || "Info") }),
-        payload.badge ? el("span", { className: "hover-card-badge", text: String(payload.badge) }) : el("span", { text: "" })
-      ));
+      const headerChildren = [
+        el("span", { className: "hover-card-title", text: String(payload.title || "Details") }),
+      ];
+      if (payload.badge && String(payload.badge).trim()) {
+        headerChildren.push(el("span", { className: "hover-card-badge", text: String(payload.badge).trim() }));
+      }
+      card.appendChild(el("div", { className: "hover-card-header" }, headerChildren));
       if (payload.body) {
         card.appendChild(el("div", { className: "hover-card-desc", text: String(payload.body) }));
       }
       if (Array.isArray(payload.rows) && payload.rows.length > 0) {
         const grid = el("dl", { className: "hover-card-grid" });
         for (const [k, v] of payload.rows) {
-          grid.appendChild(el("dt", { text: String(k) }));
-          grid.appendChild(el("dd", { text: String(v) }));
+          appendHoverCardRow(grid, k, v);
         }
         card.appendChild(grid);
       }
