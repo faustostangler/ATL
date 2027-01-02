@@ -1114,6 +1114,167 @@
     return `${num}/${denom}`;
   }
 
+  // Wave 37: Format mutation adequacy ratio alongside survival count and commit freshness.
+  function formatMutationStatus(mutation) {
+    if (!mutation || typeof mutation !== "object") {
+      return "Not measured (no artifact)";
+    }
+    const status = String(mutation.status || "not_measured").trim().toLowerCase();
+    const freshness = String(mutation.freshness || "none").trim().toLowerCase();
+    if (status === "not_measured" || freshness === "none") {
+      return "Not measured (no artifact)";
+    }
+    const hasCounts =
+      typeof mutation.killed === "number" && Number.isFinite(mutation.killed)
+      && typeof mutation.generated === "number" && Number.isFinite(mutation.generated);
+    const hasSurvived =
+      typeof mutation.survived === "number" && Number.isFinite(mutation.survived);
+    const ratioPart = hasCounts
+      ? (hasSurvived
+        ? `${mutation.killed}/${mutation.generated} killed (${mutation.survived} survived)`
+        : `${mutation.killed}/${mutation.generated} killed`)
+      : "";
+    const rawCommit = String(mutation.artifact_commit || "").trim();
+    const shortCommit = rawCommit ? rawCommit.slice(0, 7) : "unknown commit";
+    if (status === "stale") {
+      return ratioPart
+        ? `${ratioPart} · stale (${freshness} · ${shortCommit})`
+        : `stale (${freshness} · ${shortCommit})`;
+    }
+    if (status === "partial") {
+      const inc = mutation.scope_files_included;
+      const tot = mutation.scope_files_total;
+      const scopePart = (typeof inc === "number" && Number.isFinite(inc) && typeof tot === "number" && Number.isFinite(tot) && tot > 0)
+        ? ` · ${inc}/${tot} files`
+        : "";
+      return ratioPart
+        ? `${ratioPart} · partial (${freshness}${scopePart})`
+        : `partial (${freshness}${scopePart})`;
+    }
+    if (status === "measured" && ratioPart) {
+      return `${ratioPart} · ${freshness}`;
+    }
+    if (ratioPart) {
+      return `${ratioPart} · ${status} (${freshness})`;
+    }
+    return "Not measured (no artifact)";
+  }
+
+  // Wave 37: Format suite execution outcomes, duration, and commit freshness.
+  function formatSuiteExecutionStatus(suiteExec) {
+    if (!suiteExec || typeof suiteExec !== "object") {
+      return "Not measured (no artifact)";
+    }
+    const status = String(suiteExec.status || "not_measured").trim().toLowerCase();
+    const freshness = String(suiteExec.freshness || "none").trim().toLowerCase();
+    if (status === "not_measured" || freshness === "none") {
+      return "Not measured (no artifact)";
+    }
+    const hasCore =
+      typeof suiteExec.passed === "number" && Number.isFinite(suiteExec.passed)
+      && typeof suiteExec.total === "number" && Number.isFinite(suiteExec.total);
+    const failed = typeof suiteExec.failed === "number" && Number.isFinite(suiteExec.failed)
+      ? suiteExec.failed
+      : 0;
+    const skipped = typeof suiteExec.skipped === "number" && Number.isFinite(suiteExec.skipped)
+      ? suiteExec.skipped
+      : 0;
+    const hasDuration =
+      typeof suiteExec.duration_seconds === "number" && Number.isFinite(suiteExec.duration_seconds);
+    const durPart = hasDuration ? ` · ${suiteExec.duration_seconds.toFixed(1)}s` : "";
+    const summary = hasCore
+      ? `${suiteExec.passed}/${suiteExec.total} passed · ${failed} failed · ${skipped} skipped${durPart}`
+      : "";
+    const rawCommit = String(suiteExec.artifact_commit || "").trim();
+    const shortCommit = rawCommit ? rawCommit.slice(0, 7) : "unknown commit";
+    if (status === "stale") {
+      return summary
+        ? `${summary} · stale (${freshness} · ${shortCommit})`
+        : `stale (${freshness} · ${shortCommit})`;
+    }
+    if (status === "partial") {
+      return summary
+        ? `${summary} · partial (${freshness})`
+        : `partial (${freshness})`;
+    }
+    if (status === "measured" && summary) {
+      return `${summary} · ${freshness}`;
+    }
+    if (summary) {
+      return `${summary} · ${status} (${freshness})`;
+    }
+    return "Not measured (no artifact)";
+  }
+
+  // Wave 37: Collect 1-indexed Source Preview markers for surviving mutants and uncovered branches.
+  function collectSourceLineMarkers(modObj, filePath) {
+    const markers = new Map();
+    if (!modObj || typeof modObj !== "object") return markers;
+    const norm = (p) => String(p || "").replace(/\\/g, "/").replace(/^\.\//, "").trim();
+    const targetPath = norm(filePath);
+    const matchesFile = (candidate) => {
+      const c = norm(candidate);
+      if (!targetPath || !c) return true;
+      return c === targetPath;
+    };
+    const pushMarker = (lineNum, marker) => {
+      const line = Math.floor(Number(lineNum));
+      if (!Number.isFinite(line) || line < 1) return;
+      if (!markers.has(line)) markers.set(line, []);
+      markers.get(line).push(marker);
+    };
+
+    const survivors = modObj.mutation_adequacy && Array.isArray(modObj.mutation_adequacy.survivors)
+      ? modObj.mutation_adequacy.survivors
+      : [];
+    for (const s of survivors) {
+      if (!s || !matchesFile(s.file)) continue;
+      const op = String(s.operator || "mutation").trim();
+      const sym = String(s.symbol || "").trim();
+      const hint = String(s.diff_hint || "").trim();
+      const detailParts = [
+        sym ? `Symbol: ${sym}` : "",
+        op ? `Operator: ${op}` : "",
+        hint ? `Hint: ${hint}` : "",
+        s.id ? `ID: ${s.id}` : "",
+      ].filter(Boolean);
+      pushMarker(s.line, {
+        kind: "survivor",
+        label: `Survivor: ${op}`,
+        detail: detailParts.join(" · ") || `Surviving mutant at line ${s.line}`,
+        id: String(s.id || ""),
+        operator: op,
+        symbol: sym,
+        file: norm(s.file || filePath),
+        line: Math.floor(Number(s.line)),
+      });
+    }
+
+    const uncovered = modObj.test_adequacy
+      && modObj.test_adequacy.branch_coverage
+      && Array.isArray(modObj.test_adequacy.branch_coverage.uncovered_branches)
+      ? modObj.test_adequacy.branch_coverage.uncovered_branches
+      : [];
+    for (const b of uncovered) {
+      if (!b || !matchesFile(b.file)) continue;
+      const cond = String(b.condition || "branch").trim();
+      const detailParts = [
+        `Condition: ${cond}`,
+        b.cc !== undefined && b.cc !== null ? `CC: ${b.cc}` : "",
+        b.symbol ? `Symbol: ${b.symbol}` : "",
+      ].filter(Boolean);
+      pushMarker(b.line, {
+        kind: "uncovered_branch",
+        label: "Uncovered branch",
+        detail: detailParts.join(" · ") || `Uncovered branch at line ${b.line}`,
+        condition: cond,
+        file: norm(b.file || filePath),
+        line: Math.floor(Number(b.line)),
+      });
+    }
+    return markers;
+  }
+
   // Wave 36: Format branch coverage ratio alongside explicit commit freshness state.
   function formatBranchCoverageStatus(branchCov) {
     if (!branchCov || typeof branchCov !== "object") {
@@ -6225,19 +6386,113 @@
       }
     }
 
+    const markersByLine = collectSourceLineMarkers(modObj, repoPath);
     const linesWrap = el("div", { className: "source-preview-lines", role: "region", "aria-label": subtitle });
     lines.forEach((lineText, idx) => {
-      linesWrap.appendChild(el("div", { className: "source-preview-line" },
-        el("span", { className: "source-preview-lineno", text: String(idx + 1) }),
-        el("code", { className: "source-preview-code", text: String(lineText) })
-      ));
+      const lineNo = idx + 1;
+      const lineMarkers = markersByLine.get(lineNo) || [];
+      const survivors = lineMarkers.filter((m) => m.kind === "survivor");
+      const branches = lineMarkers.filter((m) => m.kind === "uncovered_branch");
+      const rowClasses = ["source-preview-line"];
+      if (survivors.length > 0) rowClasses.push("is-surviving-mutant");
+      if (branches.length > 0) rowClasses.push("is-uncovered-branch");
+
+      const rowAttrs = {
+        className: rowClasses.join(" "),
+        "data-line": String(lineNo),
+      };
+      if (survivors.length > 0) rowAttrs["data-mutant-count"] = String(survivors.length);
+      if (branches.length > 0) rowAttrs["data-uncovered-branch"] = "true";
+
+      const lineEl = el("div", rowAttrs,
+        el("span", { className: "source-preview-lineno", text: String(lineNo) })
+      );
+
+      if (survivors.length > 0) {
+        const hover = survivors.map((m) => `${m.label}: ${m.detail}`).join(" | ");
+        const chipText = survivors.length > 1 ? `✕ M×${survivors.length}` : "✕ M";
+        lineEl.appendChild(el("span", {
+          className: "source-preview-marker source-preview-marker-mutant",
+          text: chipText,
+          title: hover,
+          "aria-label": hover,
+          "data-hover-detail": hover,
+        }));
+      }
+
+      if (branches.length > 0) {
+        const hover = branches.map((m) => `${m.label}: ${m.detail}`).join(" | ");
+        const chipText = branches.length > 1 ? `⑂ B×${branches.length}` : "⑂ B";
+        lineEl.appendChild(el("span", {
+          className: "source-preview-marker source-preview-marker-branch",
+          text: chipText,
+          title: hover,
+          "aria-label": hover,
+          "data-hover-detail": hover,
+        }));
+      }
+
+      lineEl.appendChild(el("code", { className: "source-preview-code", text: String(lineText) }));
+      linesWrap.appendChild(lineEl);
     });
 
-    parent.appendChild(el("div", { className: "insp-section" },
+    const noticeSlot = el("div", { className: "source-preview-out-of-window", hidden: true });
+
+    parent.appendChild(el("div", { className: "insp-section", "data-source-preview-path": String(repoPath || "") },
       el("h4", { className: "insp-section-title", text: subtitle }),
       headerActions,
+      noticeSlot,
       linesWrap
     ));
+  }
+
+  // Wave 37: Scroll and focus a Source Preview line or disclose out-of-window fallback actions.
+  function focusSourcePreviewLine(inspectorBody, lineNo, filePath) {
+    if (!inspectorBody) return false;
+    const targetLine = Math.floor(Number(lineNo));
+    if (!Number.isFinite(targetLine) || targetLine < 1) return false;
+    const prev = inspectorBody.querySelectorAll(".source-preview-line.is-marker-focused");
+    for (const node of prev) node.classList.remove("is-marker-focused");
+    const row = inspectorBody.querySelector(`.source-preview-line[data-line="${targetLine}"]`);
+    const notice = inspectorBody.querySelector(".source-preview-out-of-window");
+    if (row) {
+      if (notice) {
+        clear(notice);
+        notice.hidden = true;
+      }
+      row.classList.add("is-marker-focused");
+      if (typeof row.scrollIntoView === "function") {
+        row.scrollIntoView({ block: "center" });
+      }
+      announce(`Focused line ${targetLine} in source preview${filePath ? ` (${filePath})` : ""}.`);
+      return true;
+    }
+    if (notice) {
+      clear(notice);
+      notice.hidden = false;
+      notice.appendChild(el("span", {
+        text: `Line ${targetLine} is outside the preview window.`,
+      }));
+      if (filePath) {
+        const copyBtn = el("button", {
+          type: "button",
+          className: "btn btn-sm",
+          text: `Copy ${filePath}:${targetLine}`,
+          onClick: () => copyTextToClipboard(`${filePath}:${targetLine}`, copyBtn),
+        });
+        notice.appendChild(copyBtn);
+        const href = buildSafeEditorHref(repoRoot, filePath, targetLine, getConfiguredEditorUriTemplate());
+        if (href) {
+          notice.appendChild(el("a", {
+            className: "btn btn-sm insp-link",
+            href,
+            text: "Open in Editor",
+          }));
+        }
+      }
+    }
+    announce(`Line ${targetLine} is outside the preview window.`);
+    return false;
   }
 
   // ── Wave 19b: Accessible <details> Table Fallbacks (P2-06 / ATLAS-D06) ─────
@@ -6785,6 +7040,12 @@
       { color: "#f59e0b", label: "Stale: artifact commit is ancestor, divergent, or unknown vs snapshot commit", glyph: "◆" },
       { color: "#6366f1", label: "Controlled double: mock, patch, monkeypatch, Fake, or Stub isolating a side effect", glyph: "■" },
     ], "All adequacy metrics disclose numerator/denominator pairs explicitly. Cases per path is descriptive only and never proof of coverage."));
+
+    body.appendChild(makeSection("Mutation & Suite Execution", [
+      { color: "#dc2626", label: "Surviving mutant: mutation survived test assertions (click to jump to line)", glyph: "✕" },
+      { color: "#d97706", label: "Uncovered branch: branch condition not exercised by coverage artifact", glyph: "⑂" },
+      { color: "#f59e0b", label: "Stale execution artifact: commit ancestry differs from active snapshot", dashed: true, glyph: "◆" },
+    ], "Missing mutation or suite execution artifacts always display Not measured (no artifact) instead of 0%."));
 
     body.appendChild(makeSection("Effects, Config, Concurrency & Errors", [
       { color: "#10b981", label: "Pure / no observed effects", glyph: "●" },
@@ -13062,6 +13323,59 @@
       ));
     };
 
+    // Wave 37: Render collapsible slowest, flaky, and skipped suite execution details.
+    const buildSuiteExecutionDetails = (suiteExec) => {
+      if (!suiteExec || typeof suiteExec !== "object") return [];
+      const groups = [];
+      const slowest = Array.isArray(suiteExec.slowest_tests) ? suiteExec.slowest_tests : [];
+      if (slowest.length > 0) {
+        const d = el("details", { className: "insp-adequacy-missing-group" });
+        d.appendChild(el("summary", { text: `Slowest tests (${slowest.length})` }));
+        const list = el("div", { className: "suite-exec-list" });
+        for (const t of slowest) {
+          const dur = typeof t.duration_seconds === "number" && Number.isFinite(t.duration_seconds)
+            ? `${t.duration_seconds.toFixed(2)}s`
+            : "N/A";
+          list.appendChild(el("div", { className: "suite-exec-row" },
+            el("span", { className: "mono", text: String(t.name || "unknown") }),
+            el("span", { className: "suite-exec-meta", text: `${dur} · ${t.outcome || "unknown"}` })
+          ));
+        }
+        d.appendChild(list);
+        groups.push(d);
+      }
+      const flaky = Array.isArray(suiteExec.flaky_tests) ? suiteExec.flaky_tests : [];
+      if (flaky.length > 0) {
+        const d = el("details", { className: "insp-adequacy-missing-group" });
+        d.appendChild(el("summary", { text: `Flaky tests (${flaky.length})` }));
+        const list = el("div", { className: "suite-exec-list" });
+        for (const t of flaky) {
+          const win = `${t.divergent_runs ?? 0}/${t.window_runs ?? 0}${t.window_label ? ` (${t.window_label})` : ""}`;
+          list.appendChild(el("div", { className: "suite-exec-row" },
+            el("span", { className: "mono", text: String(t.name || "unknown") }),
+            el("span", { className: "suite-exec-meta", text: win })
+          ));
+        }
+        d.appendChild(list);
+        groups.push(d);
+      }
+      const skipped = Array.isArray(suiteExec.skipped_with_reason) ? suiteExec.skipped_with_reason : [];
+      if (skipped.length > 0) {
+        const d = el("details", { className: "insp-adequacy-missing-group" });
+        d.appendChild(el("summary", { text: `Skipped tests (${skipped.length})` }));
+        const list = el("div", { className: "suite-exec-list" });
+        for (const t of skipped) {
+          list.appendChild(el("div", { className: "suite-exec-row" },
+            el("span", { className: "mono", text: String(t.name || "unknown") }),
+            el("span", { className: "suite-exec-meta", text: String(t.reason || "no reason provided") })
+          ));
+        }
+        d.appendChild(list);
+        groups.push(d);
+      }
+      return groups;
+    };
+
     // Wave 36: Render neutral Test Adequacy section with explicit denominators and missing-proof lists.
     const renderTestAdequacySection = (parent, entityData) => {
       const ta = entityData && entityData.test_adequacy;
@@ -13079,6 +13393,22 @@
         : branchCov && branchCov.status === "not_measured"
           ? "No structured coverage artifact available for this snapshot. Never coerced to 0%."
           : `Branch coverage artifact (${(branchCov && branchCov.artifact_tool) || "unknown tool"}) anchored to snapshot commit ancestry.`;
+      const mutation = entityData && entityData.mutation_adequacy && typeof entityData.mutation_adequacy === "object"
+        ? entityData.mutation_adequacy
+        : null;
+      const mutationDetail = mutation && mutation.status === "stale"
+        ? `Artifact commit ${mutation.artifact_commit || "unknown"}${mutation.artifact_date ? ` · ${mutation.artifact_date}` : ""}${mutation.artifact_tool ? ` · ${mutation.artifact_tool}` : ""}. Freshness checked via git ancestry.`
+        : (!mutation || mutation.status === "not_measured")
+          ? "No mutation adequacy artifact available for this snapshot. Never coerced to 0%."
+          : `Mutation artifact (${mutation.artifact_tool || "unknown tool"}) scope ${mutation.scope_files_included ?? 0}/${mutation.scope_files_total ?? 0} files.`;
+      const suiteExec = commit && commit.suite_execution && typeof commit.suite_execution === "object"
+        ? commit.suite_execution
+        : null;
+      const suiteDetail = suiteExec && suiteExec.status === "stale"
+        ? `Artifact commit ${suiteExec.artifact_commit || "unknown"}${suiteExec.artifact_branch ? ` (${suiteExec.artifact_branch})` : ""}${suiteExec.artifact_origin ? ` · ${suiteExec.artifact_origin}` : ""}. Freshness checked via git ancestry.`
+        : (!suiteExec || suiteExec.status === "not_measured")
+          ? "No suite execution artifact available for this snapshot. Never coerced to 0%."
+          : `Suite execution artifact${suiteExec.artifact_origin ? ` (${suiteExec.artifact_origin})` : ""}${suiteExec.command ? ` · ${suiteExec.command}` : ""}.`;
 
       const rows = [
         [
@@ -13105,6 +13435,16 @@
           "Branch coverage",
           formatBranchCoverageStatus(branchCov),
           branchDetail,
+        ],
+        [
+          "Mutation",
+          formatMutationStatus(mutation),
+          mutationDetail,
+        ],
+        [
+          "Suite execution",
+          formatSuiteExecutionStatus(suiteExec),
+          suiteDetail,
         ],
         [
           "Cases per path",
@@ -13143,7 +13483,53 @@
         return details;
       };
 
+      const survivors = mutation && Array.isArray(mutation.survivors) ? mutation.survivors : [];
+      let survivorGroup = null;
+      if (survivors.length > 0) {
+        survivorGroup = el("details", { className: "insp-adequacy-missing-group" });
+        survivorGroup.appendChild(el("summary", { text: `Surviving mutants (${survivors.length})` }));
+        const sList = el("div", { className: "insp-adequacy-missing-list" });
+        for (const s of survivors) {
+          const sFile = String(s.file || "");
+          const sLine = Number(s.line || 1);
+          const sOp = String(s.operator || "mutation");
+          const sSym = String(s.symbol || s.module || sFile || "unknown");
+          const sHint = String(s.diff_hint || "");
+          const hover = `${sOp} · ${sFile}:${sLine}${sHint ? ` · ${sHint}` : ""}`;
+          sList.appendChild(el("button", {
+            type: "button",
+            className: "insp-adequacy-missing-row survivor-row-btn",
+            "data-survivor-file": sFile,
+            "data-survivor-line": String(sLine),
+            "data-survivor-id": String(s.id || ""),
+            "data-hover-detail": hover,
+            onClick: () => {
+              const targetMod = (commit.modules || []).find((m) =>
+                (s.module && (m.id === s.module || m.module_name === s.module))
+                || (sFile && m.repo_path === sFile)
+              ) || null;
+              if (targetMod && !(state.selection && state.selection.kind === "module" && state.selection.id === targetMod.id)) {
+                selectEntity({
+                  kind: "module",
+                  id: targetMod.id,
+                  name: targetMod.short_name || targetMod.module_name || targetMod.id,
+                  module: targetMod.id,
+                  context: targetMod.context,
+                  data: targetMod,
+                });
+              }
+              const inspBody = document.getElementById("inspector-body") || body;
+              focusSourcePreviewLine(inspBody, sLine, sFile);
+            },
+          },
+          el("span", { className: "insp-adequacy-missing-symbol mono", text: `${sOp} · ${sSym}` }),
+          el("span", { className: "insp-adequacy-missing-meta", text: `${sFile}:${sLine}${sHint ? ` · ${sHint}` : ""}` })));
+        }
+        survivorGroup.appendChild(sList);
+      }
+
       const groups = [
+        survivorGroup,
         makeMissingGroup(
           "High CC untested",
           ta.high_cc_untested,
@@ -13169,6 +13555,7 @@
           branchCov && branchCov.uncovered_branches,
           (item) => `${item.condition || "branch"} · CC ${item.cc ?? "N/A"} · ${item.file || ""}:${item.line || 1}`
         ),
+        ...buildSuiteExecutionDetails(suiteExec),
       ].filter(Boolean);
 
       for (const group of groups) {
@@ -16749,6 +17136,68 @@
     }
     denomCard.appendChild(denomGrid);
     root.appendChild(denomCard);
+
+    // Wave 37: Project Home Suite Execution summary card (strict not_measured when absent).
+    const suiteExec = commit && commit.suite_execution && typeof commit.suite_execution === "object"
+      ? commit.suite_execution
+      : null;
+    const suiteCard = el("section", { className: "ph-card", "aria-label": "Suite Execution" });
+    suiteCard.appendChild(el("div", { className: "ph-card-header" },
+      el("h3", { className: "ph-card-title", text: "Suite execution" }),
+      el("span", {
+        className: suiteExec && suiteExec.status === "measured"
+          ? "pill pill-teal ph-doc-provenance"
+          : (suiteExec && suiteExec.status === "stale" ? "pill pill-amber ph-doc-provenance" : "pill pill-slate ph-doc-provenance"),
+        text: suiteExec ? String(suiteExec.status || "not_measured") : "not_measured",
+      })
+    ));
+    suiteCard.appendChild(el("p", {
+      className: "ph-doc-absent",
+      text: formatSuiteExecutionStatus(suiteExec),
+    }));
+    if (suiteExec && suiteExec.status !== "not_measured" && suiteExec.freshness !== "none") {
+      const metaBits = [
+        suiteExec.artifact_origin ? `Origin: ${suiteExec.artifact_origin}` : "",
+        suiteExec.artifact_branch ? `Branch: ${suiteExec.artifact_branch}` : "",
+        suiteExec.artifact_commit ? `Commit: ${String(suiteExec.artifact_commit).slice(0, 7)}` : "",
+        suiteExec.command ? `Cmd: ${suiteExec.command}` : "",
+      ].filter(Boolean);
+      if (metaBits.length > 0) {
+        suiteCard.appendChild(el("p", { className: "insp-adequacy-subtitle", text: metaBits.join(" · ") }));
+      }
+      for (const [label, items, rowFn] of [
+        [
+          "Slowest tests",
+          Array.isArray(suiteExec.slowest_tests) ? suiteExec.slowest_tests : [],
+          (t) => [String(t.name || "unknown"), `${typeof t.duration_seconds === "number" ? t.duration_seconds.toFixed(2) : "N/A"}s · ${t.outcome || "unknown"}`],
+        ],
+        [
+          "Flaky tests",
+          Array.isArray(suiteExec.flaky_tests) ? suiteExec.flaky_tests : [],
+          (t) => [String(t.name || "unknown"), `${t.divergent_runs ?? 0}/${t.window_runs ?? 0}${t.window_label ? ` (${t.window_label})` : ""}`],
+        ],
+        [
+          "Skipped tests",
+          Array.isArray(suiteExec.skipped_with_reason) ? suiteExec.skipped_with_reason : [],
+          (t) => [String(t.name || "unknown"), String(t.reason || "no reason provided")],
+        ],
+      ]) {
+        if (!items.length) continue;
+        const det = el("details", { className: "insp-adequacy-missing-group" });
+        det.appendChild(el("summary", { text: `${label} (${items.length})` }));
+        const list = el("div", { className: "suite-exec-list" });
+        for (const item of items) {
+          const [title, meta] = rowFn(item);
+          list.appendChild(el("div", { className: "suite-exec-row" },
+            el("span", { className: "mono", text: title }),
+            el("span", { className: "suite-exec-meta", text: meta })
+          ));
+        }
+        det.appendChild(list);
+        suiteCard.appendChild(det);
+      }
+    }
+    root.appendChild(suiteCard);
 
     // Card 3: Commit README.md (Sanitized pure-DOM Markdown)
     const readmeCard = el("section", { className: "ph-card", "aria-label": "Commit README" });
