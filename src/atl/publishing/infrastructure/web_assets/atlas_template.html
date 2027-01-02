@@ -153,10 +153,10 @@
                 <div class="identity-strip" id="identity-strip" aria-label="Target repository identity">
                   <span class="identity-field-label">Project:</span>
                   <h1 class="brand-title" id="atlas-title">atl</h1>
-                  <span class="pill pill-teal identity-lang-pill" id="identity-languages-pill" title="Languages detected in the analyzed repository">Python</span>
+                  <span class="pill pill-teal identity-lang-pill" id="identity-languages-pill" data-hover-detail="Languages detected in the analyzed repository" tabindex="0">Python</span>
                 </div>
 
-                <span class="pill pill-dark header-commit-pill" id="header-commit-pill" title="Active commit snapshot and position in branch">Commit: — · 0 of 0</span>
+                <span class="pill pill-dark header-commit-pill" id="header-commit-pill" data-hover-detail="Active commit snapshot and position in branch" tabindex="0">Commit: — · 0 of 0</span>
 
                 <div class="branch-controls" aria-label="Branch navigation">
                   <label for="branch-select" class="inline-label">Branch:</label>
@@ -478,8 +478,8 @@
                   <select id="scope-class-select" class="select-input scope-select" aria-label="Graph scope class" hidden></select>
                 </div>
                 <span class="pill pill-slate scope-status-pill" id="scope-status-pill">Scope: All · Z0</span>
-                <button type="button" class="pill pill-rose pill-btn cycle-status-pill" id="cycle-status-pill" hidden title="Inspect detected dependency cycles"></button>
-                <button type="button" class="pill pill-slate pill-btn rules-status-pill" id="rules-status-pill" title="Inspect architecture rules evaluation">No rules declared</button>
+                <button type="button" class="pill pill-rose pill-btn cycle-status-pill" id="cycle-status-pill" hidden data-hover-detail="Inspect detected dependency cycles"></button>
+                <button type="button" class="pill pill-slate pill-btn rules-status-pill" id="rules-status-pill" data-hover-detail="Inspect architecture rules evaluation">No rules declared</button>
               </div>
 
               <!-- Block 2: Filters & Encoding -->
@@ -551,6 +551,10 @@
               </div>
             </div>
 
+            <div id="doi-density-banner" class="doi-density-banner" role="status" hidden>
+              <span id="doi-density-text" class="doi-density-text"></span>
+              <button type="button" class="btn btn-sm" id="btn-doi-show-all">Show all</button>
+            </div>
             <div class="canvas-frame blueprint-bg" id="graph-frame" aria-busy="false">
               <div id="cy-container" class="cy-container" role="img" aria-label="Blueprint architecture graph"></div>
               <div class="canvas-hint" id="canvas-hint">Click node: inspect &amp; reach outlines · Ctrl/Cmd+click: multi-select · Double-click: drill down · Click edge: inspect evidence</div>
@@ -636,7 +640,7 @@
               <label class="checkbox-label"><input type="checkbox" id="chk-dsm-cycles-only"> Cycles only</label>
               <label class="checkbox-label"><input type="checkbox" id="chk-dsm-violations-only"> Violations only</label>
               <span id="dsm-cycle-pill" class="pill pill-slate">0 cycles</span>
-              <button type="button" class="pill pill-slate pill-btn rules-status-pill" id="dsm-rules-status-pill" title="Inspect architecture rules evaluation">No rules declared</button>
+              <button type="button" class="pill pill-slate pill-btn rules-status-pill" id="dsm-rules-status-pill" data-hover-detail="Inspect architecture rules evaluation">No rules declared</button>
               <span class="subbar-note" id="dsm-info">Row imports Column · Click cell to inspect imports</span>
             </div>
 
