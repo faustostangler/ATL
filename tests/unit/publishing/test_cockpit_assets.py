@@ -5695,3 +5695,121 @@ def test_wave27_css_status_wrapping_and_ref_evidence_styles() -> None:
     )
     for sel in required_selectors:
         assert sel in css, f"Missing required Wave 27 CSS selector: {sel}"
+
+
+def test_wave28_template_reorganized_modal_and_multiphase_progress_hooks() -> None:
+    """Confirm Wave 28 template hooks for 4-section repertoire modal and multiphase progress."""
+    html = _read_asset(TEMPLATE_PATH)
+
+    required_tokens = (
+        'id="project-card-search"',
+        'id="project-sort-select"',
+        'id="btn-rescan-projects"',
+        'id="repertoire-continue-section"',
+        'id="repertoire-continue-list"',
+        '<details id="repertoire-discovered-details"',
+        'id="repertoire-discovered-summary"',
+        'id="repertoire-discovered-list"',
+        'id="repertoire-remote-section"',
+        'id="repertoire-remote-list"',
+        'id="repertoire-add-section"',
+        'id="repertoire-add-form"',
+        'id="repertoire-git-form"',
+        'id="repertoire-workspace-form"',
+        'id="atlas-loading-current-item"',
+        'id="atlas-loading-eta"',
+        'id="atlas-loading-errors-details"',
+        'id="atlas-loading-skipped-details"',
+        'id="staged-banner-stages"',
+        'id="staged-banner-current-item"',
+        'id="staged-banner-eta"',
+        'id="staged-banner-errors-details"',
+        'id="staged-banner-skipped-details"',
+        'id="provisional-metrics-badge"',
+        "Provisional metrics — historical backfill in progress",
+        "Discovered locally (0)",
+    )
+    for token in required_tokens:
+        assert token in html, f"Missing required Wave 28 template hook: {token}"
+
+
+def test_wave28_js_contracts_and_hard_invariants() -> None:
+    """Verify Wave 28 JS helpers, endpoints, overflow scopes, and zero unsafe DOM APIs."""
+    js = _read_asset(JS_PATH)
+
+    required_tokens = (
+        "function formatCacheSize(",
+        "function renderMultiphaseStages(",
+        "function renderProgressDisclosure(",
+        "function updateProvisionalMetricsBadge(",
+        "function prioritizeWorkspaceCommit(",
+        "delete_cache: purgeCache",
+        "/prioritize",
+        "Remove from list",
+        "Remove list & cache",
+        "ETA unknown",
+        "Provisional metrics — historical backfill in progress",
+        "parent_dir",
+        "cache_state",
+        "last_checked_at",
+        "last_error",
+        "payload_size_bytes",
+    )
+    for token in required_tokens:
+        assert token in js, f"Missing required Wave 28 JS token: {token}"
+
+    assert "innerHTML" not in js
+    assert "eval(" not in js
+    assert "new Function(" not in js
+
+
+def test_wave28_js_format_cache_size_unit() -> None:
+    """Execute `formatCacheSize` via Node.js confirming honest size labels and no 0.0 MB."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary not installed in environment")
+
+    js = _read_asset(JS_PATH)
+    fn_match = re.search(
+        r"function formatCacheSize\(bytes,\s*isCached\)\s*\{.*?\n  \}",
+        js,
+        re.DOTALL,
+    )
+    assert fn_match is not None, "formatCacheSize not found in atlas.js"
+
+    script = (
+        fn_match.group(0)
+        + """
+const assert = require("assert");
+assert.strictEqual(formatCacheSize(0, false), "Not built");
+assert.strictEqual(formatCacheSize(0, true), "Metadata missing");
+assert.strictEqual(formatCacheSize(null, false), "Not built");
+assert.strictEqual(formatCacheSize(null, true), "Metadata missing");
+assert.strictEqual(formatCacheSize(512, true), "512 B");
+assert.strictEqual(formatCacheSize(1536, true), "1.5 KB");
+assert.strictEqual(formatCacheSize(2 * 1024 * 1024, true), "2.0 MB");
+assert.notStrictEqual(formatCacheSize(0, false), "0.0 MB");
+assert.notStrictEqual(formatCacheSize(0, true), "0.0 MB");
+assert.notStrictEqual(formatCacheSize(null, true), "0.0 MB");
+"""
+    )
+    res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr or res.stdout
+
+
+def test_wave28_css_repertoire_sections_and_progress_styles() -> None:
+    """Verify Wave 28 CSS rules for repertoire sections, overflow menu, and stage progress."""
+    css = _read_asset(CSS_PATH)
+
+    required_selectors = (
+        ".repertoire-sections-scroll",
+        ".repertoire-section",
+        ".repertoire-row",
+        ".repertoire-overflow-menu",
+        ".staged-banner-stages",
+        ".progress-stage-row",
+        ".progress-disclosure",
+        ".provisional-metrics-badge",
+    )
+    for sel in required_selectors:
+        assert sel in css, f"Missing required Wave 28 CSS selector: {sel}"

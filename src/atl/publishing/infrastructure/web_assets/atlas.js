@@ -127,6 +127,17 @@
     return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
   }
 
+  function formatCacheSize(bytes, isCached) {
+    const n = Number(bytes);
+    if (Number.isFinite(n) && n > 0) {
+      if (n < 1024) return `${Math.round(n)} B`;
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+      if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+      return `${(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+    }
+    return isCached ? "Metadata missing" : "Not built";
+  }
+
   function validateRepoInput(raw) {
     const text = typeof raw === "string" ? raw.trim() : "";
     if (!text) return { ok: false, error: "Please enter a local path or remote Git URL." };
@@ -339,10 +350,15 @@
   const workspaceState = {
     serverMode: false,
     projects: [],
+    workspaceRoots: [],
     activeSlug: "",
     activeRepoPath: "",
     defaultRepo: "",
     loading: false,
+    repertoireSort: "recent",
+    repertoireSearch: "",
+    renamingSlug: "",
+    provisionalMetrics: false,
     projectPollTimer: null,
     workspacePollTimer: null,
     progressPollTimer: null,
@@ -3162,6 +3178,7 @@
     state.diffCache = null;
     state.diffCacheKey = "";
     searchItems = [];
+    updateProvisionalMetricsBadge(newPayload && newPayload.provisional_metrics);
 
     // Update target repository identity strip while keeping fixed viewer identity (ATL / Code Atlas).
     const repoLabel = String(payload.repo_name || "ATL");
@@ -4297,6 +4314,14 @@
 
       g.addEventListener("click", (e) => {
         e.stopPropagation();
+        if (
+          workspaceState.serverMode
+          && workspaceState.activeSlug
+          && (node.ingestionState === "queued" || node.ingestionState === "partial")
+          && c && c.sha
+        ) {
+          void prioritizeWorkspaceCommit(workspaceState.activeSlug, String(c.sha));
+        }
         jumpToCommitByIndex(node.commitIndex);
       });
       g.addEventListener("keydown", (e) => {
@@ -12028,39 +12053,218 @@
     });
   }
 
+  function renderMultiphaseStages(container, stages) {
+    if (!container) return;
+    clear(container);
+    const list = Array.isArray(stages) ? stages : [];
+    for (const st of list) {
+      if (!st || typeof st !== "object") continue;
+      const stageId = String(st.id || st.name || "");
+      const stageLabel = String(st.label || stageId || "stage");
+      const stageStatus = String(st.status || st.state || "pending").toLowerCase();
+      const current = Number(st.current || 0);
+      const hasTotal = st.total !== null && st.total !== undefined && Number.isFinite(Number(st.total)) && Number(st.total) > 0;
+      const total = hasTotal ? Number(st.total) : null;
+      const hasPct = hasTotal && typeof st.pct === "number" && Number.isFinite(st.pct);
+      const pctVal = hasPct ? clamp(st.pct, 0, 100) : (hasTotal ? clamp((current / total) * 100, 0, 100) : null);
+
+      const metaParts = [stageStatus];
+      if (hasTotal) {
+        metaParts.push(`${current}/${total}`);
+        metaParts.push(`${Math.round(pctVal)}%`);
+      } else if (current > 0) {
+        metaParts.push(String(current));
+      }
+
+      const cls = stageStatus === "done"
+        ? "loading-stage-item is-done"
+        : (stageStatus === "running" || stageStatus === "active"
+          ? "loading-stage-item is-active"
+          : "loading-stage-item");
+
+      const row = el("div", { className: `progress-stage-row ${cls}`, "data-stage-id": stageId },
+        el("div", { className: "progress-stage-head" },
+          el("span", { className: "progress-stage-label", text: stageLabel }),
+          el("span", { className: "mono", text: metaParts.join(" · ") })
+        )
+      );
+      const bar = el("progress", { className: "progress-stage-bar", max: "100", "aria-label": `${stageLabel} progress` });
+      if (hasTotal && pctVal !== null) {
+        bar.value = pctVal;
+      }
+      row.appendChild(bar);
+      container.appendChild(row);
+    }
+  }
+
+  function renderProgressDisclosure(detailsId, summaryId, listId, label, items) {
+    const detailsEl = document.getElementById(detailsId);
+    const summaryEl = document.getElementById(summaryId);
+    const listEl = document.getElementById(listId);
+    if (!detailsEl || !summaryEl || !listEl) return;
+    const arr = Array.isArray(items) ? items : [];
+    clear(listEl);
+    summaryEl.textContent = `${label} (${arr.length})`;
+    if (arr.length === 0) {
+      detailsEl.hidden = true;
+      return;
+    }
+    detailsEl.hidden = false;
+    for (const entry of arr) {
+      let text = "";
+      if (typeof entry === "string") {
+        text = entry;
+      } else if (entry && typeof entry === "object") {
+        const item = entry.item ? String(entry.item) : "";
+        const msg = entry.message || entry.reason || entry.error || "";
+        text = item && msg ? `${item}: ${msg}` : (item || String(msg));
+      }
+      if (text) listEl.appendChild(el("li", { text }));
+    }
+  }
+
+  function updateProvisionalMetricsBadge(provisionalFlag) {
+    const badge = document.getElementById("provisional-metrics-badge");
+    if (typeof provisionalFlag === "boolean") {
+      workspaceState.provisionalMetrics = provisionalFlag;
+    }
+    const hasIncompleteCommit = Array.isArray(commits) && commits.some((c) => {
+      if (!c || typeof c !== "object") return false;
+      if (typeof c.ingestion_state !== "string" || !c.ingestion_state.trim()) return false;
+      return c.ingestion_state.trim().toLowerCase() !== "ready";
+    });
+    const show = Boolean(workspaceState.provisionalMetrics || hasIncompleteCommit);
+    if (badge) {
+      badge.hidden = !show;
+      badge.textContent = "Provisional metrics — historical backfill in progress";
+    }
+  }
+
+  async function prioritizeWorkspaceCommit(slug, sha) {
+    const targetSha = String(sha || "").trim();
+    if (!slug || !targetSha) return false;
+    try {
+      const resp = await fetch(`/api/projects/${encodeURIComponent(slug)}/prioritize`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ sha: targetSha }),
+      });
+      if (!resp.ok) return false;
+      announce(`Prioritized commit ${targetSha.slice(0, 7)} in backfill queue`);
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
   function applyProgressToUI(progress) {
     if (!progress || typeof progress !== "object") return;
-    const stage = String(progress.stage || "discover");
-    const label = String(progress.label || stage);
-    const current = Number(progress.current || 0);
-    const total = Number(progress.total || 0);
-    const pct = clamp(Number(progress.percent || 0), 0, 100);
-    const counterText = total > 0 ? `${current} / ${total}` : label;
+    const stages = Array.isArray(progress.stages) ? progress.stages : [];
+    const activeStage = stages.find((s) => s && (s.status === "running" || s.state === "running")) || null;
+    const stage = String(progress.stage || (activeStage ? (activeStage.id || activeStage.name) : "discover"));
+    const label = String(progress.label || (activeStage ? activeStage.label : stage));
+    const current = Number(progress.current || (activeStage ? activeStage.current : 0) || 0);
+    const totalRaw = progress.total !== undefined ? progress.total : (activeStage ? activeStage.total : null);
+    const hasTotal = totalRaw !== null && totalRaw !== undefined && Number.isFinite(Number(totalRaw)) && Number(totalRaw) > 0;
+    const total = hasTotal ? Number(totalRaw) : null;
+    const pctVal = hasTotal
+      ? clamp(
+        typeof progress.percent === "number"
+          ? progress.percent
+          : (activeStage && typeof activeStage.pct === "number" ? activeStage.pct : (current / total) * 100),
+        0,
+        100
+      )
+      : null;
+    const counterText = hasTotal ? `${current} / ${total}` : label;
     const elapsedText = typeof progress.elapsed_s === "number"
       ? `${progress.elapsed_s.toFixed(1)}s`
       : null;
+    const etaText = typeof progress.eta_label === "string" && progress.eta_label.trim()
+      ? progress.eta_label.trim()
+      : "ETA unknown";
+    const currentItem = typeof progress.current_item === "string" ? progress.current_item.trim() : "";
 
-    renderLoadingStages(stage);
+    if (stages.length > 0) {
+      renderMultiphaseStages(document.getElementById("atlas-loading-stages"), stages);
+      renderMultiphaseStages(document.getElementById("staged-banner-stages"), stages);
+    } else {
+      renderLoadingStages(stage);
+    }
+
     const overlayBar = document.getElementById("atlas-stage-progress");
-    if (overlayBar) overlayBar.value = pct;
+    if (overlayBar) {
+      if (pctVal !== null) overlayBar.value = pctVal;
+      else overlayBar.removeAttribute("value");
+    }
     const overlayCounter = document.getElementById("atlas-loading-counter");
     if (overlayCounter) overlayCounter.textContent = counterText;
     const overlayTitle = document.getElementById("atlas-loading-title");
     if (overlayTitle && label) overlayTitle.textContent = label;
+    const overlayEta = document.getElementById("atlas-loading-eta");
+    if (overlayEta) overlayEta.textContent = etaText;
+    const overlayItem = document.getElementById("atlas-loading-current-item");
+    if (overlayItem) {
+      overlayItem.textContent = currentItem;
+      overlayItem.hidden = !currentItem;
+    }
     if (elapsedText) {
       const overlayElapsed = document.getElementById("atlas-loading-elapsed");
       if (overlayElapsed) overlayElapsed.textContent = elapsedText;
     }
 
     const bannerBar = document.getElementById("staged-banner-progress");
-    if (bannerBar) bannerBar.value = pct;
+    if (bannerBar) {
+      if (pctVal !== null) bannerBar.value = pctVal;
+      else bannerBar.removeAttribute("value");
+    }
     const bannerLabel = document.getElementById("staged-banner-label");
     if (bannerLabel && label) bannerLabel.textContent = label;
     const bannerCounter = document.getElementById("staged-banner-counter");
     if (bannerCounter) bannerCounter.textContent = counterText;
+    const bannerEta = document.getElementById("staged-banner-eta");
+    if (bannerEta) bannerEta.textContent = etaText;
+    const bannerItem = document.getElementById("staged-banner-current-item");
+    if (bannerItem) {
+      bannerItem.textContent = currentItem;
+      bannerItem.hidden = !currentItem;
+    }
     if (elapsedText) {
       const bannerElapsed = document.getElementById("staged-banner-elapsed");
       if (bannerElapsed) bannerElapsed.textContent = elapsedText;
+    }
+
+    renderProgressDisclosure(
+      "atlas-loading-errors-details",
+      "atlas-loading-errors-summary",
+      "atlas-loading-errors-list",
+      "Errors",
+      progress.errors
+    );
+    renderProgressDisclosure(
+      "atlas-loading-skipped-details",
+      "atlas-loading-skipped-summary",
+      "atlas-loading-skipped-list",
+      "Skipped",
+      progress.skipped
+    );
+    renderProgressDisclosure(
+      "staged-banner-errors-details",
+      "staged-banner-errors-summary",
+      "staged-banner-errors-list",
+      "Errors",
+      progress.errors
+    );
+    renderProgressDisclosure(
+      "staged-banner-skipped-details",
+      "staged-banner-skipped-summary",
+      "staged-banner-skipped-list",
+      "Skipped",
+      progress.skipped
+    );
+
+    if (typeof progress.provisional_metrics === "boolean") {
+      updateProvisionalMetricsBadge(progress.provisional_metrics);
     }
   }
 
@@ -12080,7 +12284,15 @@
         if (!resp.ok) return;
         const data = await resp.json();
         const prog = data && data.progress ? data.progress : data;
-        if (prog && typeof prog === "object" && (prog.stage || typeof prog.percent === "number")) {
+        if (
+          prog && typeof prog === "object"
+          && (
+            prog.stage
+            || typeof prog.percent === "number"
+            || Array.isArray(prog.stages)
+            || typeof prog.provisional_metrics === "boolean"
+          )
+        ) {
           applyProgressToUI(prog);
         }
       } catch (_err) {
@@ -12955,11 +13167,13 @@
     }
   }
 
-  async function removeWorkspaceProjectFromList(slug, displayLabel) {
+  async function removeWorkspaceProjectFromList(slug, displayLabel, deleteCache) {
+    const purgeCache = Boolean(deleteCache);
     try {
       const resp = await fetch(`/api/projects/${encodeURIComponent(slug)}/remove`, {
         method: "POST",
-        headers: { Accept: "application/json" },
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ delete_cache: purgeCache }),
       });
       const body = await resp.json().catch(() => null);
       if (!resp.ok) {
@@ -12967,10 +13181,15 @@
         setProjectStatus(msg, "error");
         return { ok: false, error: msg };
       }
-      workspaceState.projects = workspaceState.projects.filter((p) => p.slug !== slug);
+      if (purgeCache) {
+        workspaceState.projects = workspaceState.projects.filter((p) => p.slug !== slug);
+      } else {
+        workspaceState.projects = workspaceState.projects.filter((p) => p.slug !== slug);
+      }
       renderProjectSelect();
-      setProjectStatus(`Removed ${displayLabel} from list`, "ok");
-      announce(`Removed ${displayLabel} from ATL list and cache`);
+      const scopeLabel = purgeCache ? "list and cache" : "list";
+      setProjectStatus(`Removed ${displayLabel} from ${scopeLabel}`, "ok");
+      announce(`Removed ${displayLabel} from ATL ${scopeLabel}`);
       return { ok: true };
     } catch (err) {
       const msg = err && err.message ? String(err.message) : "Network error removing project";
@@ -12979,15 +13198,277 @@
     }
   }
 
+  function resolveProjectCacheState(proj) {
+    const raw = String((proj && (proj.cache_state || proj.status)) || "").trim().toLowerCase();
+    if (raw === "ready" || raw === "cached") return "ready";
+    if (raw === "updating" || raw === "refreshing") return "updating";
+    if (raw === "stale") return "stale";
+    if (raw === "failed" || raw === "error") return "failed";
+    return "not_built";
+  }
+
+  function getStatusPillClass(cacheState) {
+    if (cacheState === "ready") return "pill pill-green";
+    if (cacheState === "updating") return "pill pill-blue";
+    if (cacheState === "stale") return "pill pill-amber";
+    if (cacheState === "failed") return "pill pill-rose";
+    return "pill pill-slate";
+  }
+
+  function getProjectParentDir(proj) {
+    if (proj && proj.parent_dir) return String(proj.parent_dir);
+    if (proj && proj.parent_folder) return String(proj.parent_folder);
+    const loc = String((proj && (proj.repo_path || proj.full_path || proj.source_url || proj.remote_url)) || "");
+    const parts = loc.replace(/[/\\]+$/, "").split(/[/\\:]/).filter(Boolean);
+    return parts.length >= 2 ? parts[parts.length - 2] : "";
+  }
+
+  function sortRepertoireProjects(list, sortMode) {
+    const statusOrder = { failed: 0, updating: 1, stale: 2, ready: 3, not_built: 4 };
+    const mode = String(sortMode || "recent");
+    return list.slice().sort((a, b) => {
+      const aActive = Boolean(workspaceState.activeRepoPath && a.repo_path === workspaceState.activeRepoPath);
+      const bActive = Boolean(workspaceState.activeRepoPath && b.repo_path === workspaceState.activeRepoPath);
+      if (aActive !== bActive) return aActive ? -1 : 1;
+
+      if (mode === "name") {
+        const an = String(a.display_name || a.repo_name || a.slug || "").toLowerCase();
+        const bn = String(b.display_name || b.repo_name || b.slug || "").toLowerCase();
+        return an.localeCompare(bn);
+      }
+      if (mode === "size") {
+        const as = Number(a.payload_size_bytes || a.size_bytes || 0);
+        const bs = Number(b.payload_size_bytes || b.size_bytes || 0);
+        return bs - as;
+      }
+      if (mode === "status") {
+        const ao = statusOrder[resolveProjectCacheState(a)] ?? 9;
+        const bo = statusOrder[resolveProjectCacheState(b)] ?? 9;
+        if (ao !== bo) return ao - bo;
+        return String(a.display_name || a.repo_name || "").localeCompare(String(b.display_name || b.repo_name || ""));
+      }
+      const at = String(a.last_accessed_at || a.last_opened_at || a.updated_at || a.last_checked_at || "");
+      const bt = String(b.last_accessed_at || b.last_opened_at || b.updated_at || b.last_checked_at || "");
+      return bt.localeCompare(at);
+    });
+  }
+
+  function buildRepertoireRow(proj, nameCounts) {
+    const cacheState = resolveProjectCacheState(proj);
+    const isCached = Boolean(
+      proj.is_cached === true || cacheState === "ready" || cacheState === "updating" || cacheState === "stale" || proj.status === "cached"
+    );
+    const isRemote = proj.source_kind === "remote";
+    const isActive = Boolean(
+      workspaceState.activeRepoPath && proj.repo_path === workspaceState.activeRepoPath
+    );
+    const displayName = String(proj.display_name || proj.repo_name || proj.slug || "repo");
+    const parentDir = getProjectParentDir(proj);
+    const isDuplicateName = (nameCounts.get(displayName.toLowerCase()) || 0) > 1;
+    const fullLoc = isRemote && (proj.source_url || proj.remote_url)
+      ? String(proj.source_url || proj.remote_url)
+      : String(proj.full_path || proj.repo_path || "");
+    const rawBytes = proj.payload_size_bytes !== undefined && proj.payload_size_bytes !== null
+      ? proj.payload_size_bytes
+      : (proj.size_bytes !== undefined && proj.size_bytes !== null ? proj.size_bytes : 0);
+    const sizeText = formatCacheSize(rawBytes, isCached);
+    const branchText = proj.branch || proj.default_branch || "";
+    const commitShaText = proj.commit_sha ? String(proj.commit_sha).slice(0, 7) : "";
+    const cacheDateRaw = proj.last_checked_at || proj.updated_at || proj.last_accessed_at || "";
+    const cacheDateText = cacheDateRaw
+      ? (formatHumanDate(cacheDateRaw) || String(cacheDateRaw).slice(0, 16).replace("T", " "))
+      : "Never checked";
+    const langsText = Array.isArray(proj.languages) && proj.languages.length > 0
+      ? proj.languages.join(", ")
+      : "";
+    const lastError = proj.last_error ? String(proj.last_error) : "";
+    const statusLabel = cacheState.replace("_", " ");
+    const cacheExplain = isCached
+      ? (isRemote ? "Remote repo cached locally" : "Cached snapshot ready")
+      : "Not built yet — click to analyze";
+    const statusTitle = [
+      cacheExplain,
+      `Status: ${statusLabel}`,
+      proj.last_checked_at ? `Last checked: ${proj.last_checked_at}` : "Last checked: never",
+      lastError ? `Error: ${lastError}` : "",
+    ].filter(Boolean).join(" | ");
+
+    const titleLine = el("div", { className: "repertoire-row-title-line" },
+      el("span", { className: "repertoire-row-name", title: fullLoc, text: displayName })
+    );
+    if (parentDir) {
+      titleLine.appendChild(el("span", {
+        className: isDuplicateName ? "pill pill-amber mono" : "pill pill-slate mono",
+        title: fullLoc,
+        text: parentDir,
+      }));
+    }
+    if (isActive) {
+      titleLine.appendChild(el("span", { className: "pill pill-dark", text: "ACTIVE" }));
+    }
+    titleLine.appendChild(el("span", {
+      className: getStatusPillClass(cacheState),
+      title: statusTitle,
+      text: statusLabel,
+    }));
+
+    const metaParts = [];
+    if (branchText) metaParts.push(el("span", { className: "mono", text: `branch: ${branchText}` }));
+    if (commitShaText) metaParts.push(el("span", { className: "mono", text: `sha: ${commitShaText}` }));
+    metaParts.push(el("span", { text: `checked: ${cacheDateText}` }));
+    metaParts.push(el("span", { className: "mono", text: `size: ${sizeText}` }));
+    if (langsText) metaParts.push(el("span", { text: langsText }));
+    if (lastError) metaParts.push(el("span", { className: "pill pill-rose", title: lastError, text: trunc(lastError, 48) }));
+
+    const renameControls = workspaceState.renamingSlug === proj.slug
+      ? el("form", {
+          className: "project-card-rename-form",
+          onClick: (ev) => ev.stopPropagation(),
+          onSubmit: async (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            const input = ev.target.querySelector("input");
+            const res = await renameWorkspaceProject(proj.slug, input ? input.value : "");
+            if (res.ok) {
+              workspaceState.renamingSlug = "";
+              renderProjectRepertoireModal();
+            }
+          },
+        },
+        el("input", {
+          type: "text",
+          className: "project-card-rename-input",
+          value: displayName,
+          maxlength: "80",
+          "aria-label": `New display name for ${displayName}`,
+        }),
+        el("button", { type: "submit", className: "btn btn-sm btn-active", text: "Save" }),
+        el("button", {
+          type: "button",
+          className: "btn btn-sm",
+          text: "Cancel",
+          onClick: (ev) => {
+            ev.stopPropagation();
+            workspaceState.renamingSlug = "";
+            renderProjectRepertoireModal();
+          },
+        })
+      )
+      : null;
+
+    const menuItems = [
+      el("button", {
+        type: "button",
+        className: "repertoire-overflow-item",
+        role: "menuitem",
+        text: "Rename",
+        onClick: (ev) => {
+          ev.stopPropagation();
+          workspaceState.renamingSlug = workspaceState.renamingSlug === proj.slug ? "" : proj.slug;
+          renderProjectRepertoireModal();
+        },
+      }),
+      el("button", {
+        type: "button",
+        className: "repertoire-overflow-item",
+        role: "menuitem",
+        text: "Rebuild",
+        onClick: (ev) => {
+          ev.stopPropagation();
+          const picker = document.getElementById("project-picker-dialog");
+          if (picker && picker.open) picker.close();
+          void loadWorkspaceProject(proj.repo_path, true);
+        },
+      }),
+      el("button", {
+        type: "button",
+        className: "repertoire-overflow-item",
+        role: "menuitem",
+        text: "Remove from list",
+        title: "Unregister from list while keeping cached artifacts and repository files intact",
+        onClick: (ev) => {
+          ev.stopPropagation();
+          void removeWorkspaceProjectFromList(proj.slug, displayName, false);
+        },
+      }),
+      el("button", {
+        type: "button",
+        className: "repertoire-overflow-item is-danger",
+        role: "menuitem",
+        text: "Remove list & cache",
+        title: "Unregister from list and delete derived cache only (never deletes repository files on disk)",
+        onClick: (ev) => {
+          ev.stopPropagation();
+          const confirmed = window.confirm(
+            `Remove '${displayName}' from list and delete derived cache? Your Git repository files at ${fullLoc} will NOT be deleted.`
+          );
+          if (!confirmed) return;
+          void removeWorkspaceProjectFromList(proj.slug, displayName, true);
+        },
+      }),
+    ];
+
+    const overflowMenu = el("details", { className: "repertoire-overflow" },
+      el("summary", {
+        className: "btn btn-sm repertoire-overflow-trigger",
+        "aria-label": `More actions for ${displayName}`,
+        text: "⋯",
+      }),
+      el("div", { className: "repertoire-overflow-menu", role: "menu" }, ...menuItems)
+    );
+
+    return el(
+      "div",
+      {
+        className: `repertoire-row${isActive ? " is-active" : ""}`,
+        role: "listitem",
+        title: fullLoc,
+        "data-slug": String(proj.slug || ""),
+        "data-cache-state": cacheState,
+      },
+      el("div", { className: "repertoire-row-main" },
+        titleLine,
+        renameControls,
+        el("div", { className: "repertoire-row-meta" }, ...metaParts)
+      ),
+      el("div", { className: "repertoire-row-controls" },
+        el("button", {
+          type: "button",
+          className: "btn btn-sm btn-active",
+          text: "Open",
+          onClick: (ev) => {
+            ev.stopPropagation();
+            const picker = document.getElementById("project-picker-dialog");
+            if (picker && picker.open) picker.close();
+            void loadWorkspaceProject(proj.repo_path, false);
+          },
+        }),
+        overflowMenu
+      )
+    );
+  }
+
   function renderProjectRepertoireModal() {
-    const grid = document.getElementById("project-card-grid");
+    const continueList = document.getElementById("repertoire-continue-list");
+    const continueEmpty = document.getElementById("repertoire-continue-empty");
+    const continueCount = document.getElementById("repertoire-continue-count");
+    const discoveredSummary = document.getElementById("repertoire-discovered-summary");
+    const discoveredList = document.getElementById("repertoire-discovered-list");
+    const discoveredEmpty = document.getElementById("repertoire-discovered-empty");
+    const remoteList = document.getElementById("repertoire-remote-list");
+    const remoteEmpty = document.getElementById("repertoire-remote-empty");
+    const remoteCount = document.getElementById("repertoire-remote-count");
     const emptyEl = document.getElementById("project-card-empty");
     const summaryEl = document.getElementById("project-repertoire-summary");
     const rootsEl = document.getElementById("workspace-roots-list");
-    if (!grid) return;
+    if (!continueList || !discoveredList || !remoteList) return;
 
-    const total = workspaceState.projects.length;
-    const cachedCount = workspaceState.projects.filter((p) => p.status === "cached").length;
+    const allProjects = Array.isArray(workspaceState.projects) ? workspaceState.projects : [];
+    const total = allProjects.length;
+    const cachedCount = allProjects.filter((p) => {
+      const st = resolveProjectCacheState(p);
+      return p.is_cached === true || st === "ready" || st === "updating" || st === "stale";
+    }).length;
     if (summaryEl) {
       summaryEl.textContent = `${total} total · ${cachedCount} cached`;
     }
@@ -13000,199 +13481,55 @@
       }
     }
 
-    // Count duplicate repo_name entries to highlight full-path disambiguation.
     const nameCounts = new Map();
-    for (const p of workspaceState.projects) {
+    for (const p of allProjects) {
       const key = String(p.display_name || p.repo_name || p.slug || "").toLowerCase();
       nameCounts.set(key, (nameCounts.get(key) || 0) + 1);
     }
 
-    const filterMode = workspaceState.repertoireFilter || "all";
     const query = String(workspaceState.repertoireSearch || "").trim().toLowerCase();
-    const filtered = workspaceState.projects.filter((proj) => {
-      const isRemote = proj.source_kind === "remote";
-      if (filterMode === "cached" && proj.status !== "cached") return false;
-      if (filterMode === "local" && isRemote) return false;
-      if (filterMode === "remote" && !isRemote) return false;
+    const filtered = allProjects.filter((proj) => {
       if (!query) return true;
-      const hay = `${proj.display_name || ""} ${proj.repo_name || ""} ${proj.repo_path || ""} ${proj.source_url || ""} ${proj.slug || ""}`.toLowerCase();
+      const parentDir = getProjectParentDir(proj);
+      const hay = `${proj.display_name || ""} ${proj.repo_name || ""} ${parentDir} ${proj.repo_path || ""} ${proj.full_path || ""} ${proj.source_url || ""} ${proj.remote_url || ""} ${proj.slug || ""}`.toLowerCase();
       return hay.includes(query);
     });
 
-    // Pin the currently active project to the top of the grid.
-    filtered.sort((a, b) => {
-      const aActive = Boolean(workspaceState.activeRepoPath && a.repo_path === workspaceState.activeRepoPath);
-      const bActive = Boolean(workspaceState.activeRepoPath && b.repo_path === workspaceState.activeRepoPath);
-      if (aActive !== bActive) return aActive ? -1 : 1;
-      return 0;
-    });
+    const sorted = sortRepertoireProjects(filtered, workspaceState.repertoireSort || "recent");
+    const continueItems = [];
+    const discoveredItems = [];
+    const remoteItems = [];
 
-    clear(grid);
-    if (emptyEl) emptyEl.hidden = filtered.length > 0;
-
-    for (const proj of filtered) {
-      const isCached = proj.status === "cached";
-      const isRemote = proj.source_kind === "remote";
-      const isActive = Boolean(
-        workspaceState.activeRepoPath && proj.repo_path === workspaceState.activeRepoPath
+    for (const proj of sorted) {
+      const isRemote = proj.source_kind === "remote" || proj.section === "remote";
+      const cacheState = resolveProjectCacheState(proj);
+      const isCached = Boolean(
+        proj.is_cached === true || cacheState === "ready" || cacheState === "updating" || cacheState === "stale"
       );
-      const displayName = String(proj.display_name || proj.repo_name || proj.slug || "repo");
-      const isDuplicateName = (nameCounts.get(displayName.toLowerCase()) || 0) > 1;
-      const displayLoc = isRemote && proj.source_url ? String(proj.source_url) : String(proj.repo_path || "");
-      const accessedRaw = proj.last_accessed_at || proj.updated_at || "";
-      const accessedText = accessedRaw
-        ? (formatHumanDate(accessedRaw) || String(accessedRaw).slice(0, 16).replace("T", " "))
-        : "Not accessed yet";
-      const sizeText = isCached && proj.payload_size_bytes > 0
-        ? formatByteSize(proj.payload_size_bytes)
-        : (isCached ? "0 B" : "Not cached");
-      const cacheExplain = isCached
-        ? (isRemote ? "Remote repo cached locally" : "Cached snapshot ready")
-        : "Not built yet — click to analyze";
-
-      const cardClasses = ["project-card"];
-      if (isCached) cardClasses.push("is-cached");
-      if (isActive) cardClasses.push("is-active");
-
-      const badges = [];
-      if (isActive) badges.push(el("span", { className: "pill pill-dark", text: "ACTIVE" }));
-      badges.push(el("span", { className: isCached ? "pill pill-green" : "pill pill-slate", text: isCached ? "Cached" : "Not Built" }));
-      badges.push(el("span", { className: isRemote ? "pill pill-purple" : "pill pill-blue", text: isRemote ? "Remote" : "Local" }));
-      if (proj.has_offline_html) badges.push(el("span", { className: "pill pill-teal", text: "HTML" }));
-      if (isDuplicateName) badges.push(el("span", { className: "pill pill-amber", text: "Duplicate name" }));
-
-      const footerActions = [];
-      if (isCached) {
-        footerActions.push(
-          el("button", {
-            type: "button",
-            className: "btn btn-sm",
-            text: "Rebuild",
-            title: "Rebuild: re-walk Git history and re-parse AST snapshots from scratch",
-            onClick: (ev) => {
-              ev.stopPropagation();
-              const picker = document.getElementById("project-picker-dialog");
-              if (picker && picker.open) picker.close();
-              void loadWorkspaceProject(proj.repo_path, true);
-            },
-          })
-        );
+      if (isRemote) {
+        remoteItems.push(proj);
+      } else if (proj.section === "continue" || isCached || Boolean(proj.last_opened_at || proj.last_accessed_at)) {
+        continueItems.push(proj);
+      } else {
+        discoveredItems.push(proj);
       }
-      footerActions.push(
-        el("button", {
-          type: "button",
-          className: "btn btn-sm",
-          text: "Rename",
-          onClick: (ev) => {
-            ev.stopPropagation();
-            workspaceState.renamingSlug = workspaceState.renamingSlug === proj.slug ? "" : proj.slug;
-            renderProjectRepertoireModal();
-          },
-        })
-      );
-      if (!isActive) {
-        footerActions.push(
-          el("button", {
-            type: "button",
-            className: "btn btn-sm btn-danger-outline",
-            text: "Remove",
-            title: "Remove from ATL list and cache (never deletes your Git repository files)",
-            onClick: (ev) => {
-              ev.stopPropagation();
-              const confirmed = window.confirm(
-                `Remove '${displayName}' from ATL list and cache? Your Git repository files at ${displayLoc} will NOT be deleted.`
-              );
-              if (!confirmed) return;
-              void removeWorkspaceProjectFromList(proj.slug, displayName);
-            },
-          })
-        );
-      }
-
-      const renameControls = workspaceState.renamingSlug === proj.slug
-        ? el("form", {
-            className: "project-card-rename-form",
-            onClick: (ev) => ev.stopPropagation(),
-            onSubmit: async (ev) => {
-              ev.preventDefault();
-              ev.stopPropagation();
-              const input = ev.target.querySelector("input");
-              const res = await renameWorkspaceProject(proj.slug, input ? input.value : "");
-              if (res.ok) {
-                workspaceState.renamingSlug = "";
-                renderProjectRepertoireModal();
-              }
-            },
-          },
-          el("input", {
-            type: "text",
-            className: "project-card-rename-input",
-            value: displayName,
-            maxlength: "80",
-            "aria-label": `New display name for ${displayName}`,
-          }),
-          el("button", { type: "submit", className: "btn btn-sm btn-active", text: "Save" }),
-          el("button", {
-            type: "button",
-            className: "btn btn-sm",
-            text: "Cancel",
-            onClick: (ev) => {
-              ev.stopPropagation();
-              workspaceState.renamingSlug = "";
-              renderProjectRepertoireModal();
-            },
-          })
-        )
-        : null;
-
-      const card = el(
-        "div",
-        {
-          className: cardClasses.join(" "),
-          role: "listitem",
-          tabindex: "0",
-          onClick: () => {
-            if (workspaceState.renamingSlug === proj.slug) return;
-            const picker = document.getElementById("project-picker-dialog");
-            if (picker && picker.open) picker.close();
-            void loadWorkspaceProject(proj.repo_path, false);
-          },
-          onKeydown: (ev) => {
-            if (workspaceState.renamingSlug === proj.slug) return;
-            if (ev.key === "Enter" || ev.key === " ") {
-              ev.preventDefault();
-              const picker = document.getElementById("project-picker-dialog");
-              if (picker && picker.open) picker.close();
-              void loadWorkspaceProject(proj.repo_path, false);
-            }
-          },
-        },
-        el(
-          "div",
-          { className: "project-card-head" },
-          el("span", { className: "project-card-mark", text: String(proj.brand_mark || "ATL").slice(0, 4) }),
-          el(
-            "div",
-            { className: "project-card-title-wrap" },
-            el("h2", { className: "project-card-name", title: `${displayName} — ${displayLoc}`, text: displayName })
-          )
-        ),
-        renameControls,
-        el("div", { className: "project-card-badges" }, ...badges),
-        el("p", { className: "project-card-path", title: displayLoc, text: displayLoc }),
-        el("div", { className: "project-card-meta-line" },
-          el("span", { text: `Last accessed: ${accessedText}` }),
-          el("span", { text: `Cache: ${sizeText}` })
-        ),
-        el("div", { className: "project-card-status-note", text: cacheExplain }),
-        el(
-          "div",
-          { className: "project-card-footer" },
-          el("div", { className: "project-card-actions" }, ...footerActions)
-        )
-      );
-      grid.appendChild(card);
     }
+
+    clear(continueList);
+    clear(discoveredList);
+    clear(remoteList);
+
+    for (const proj of continueItems) continueList.appendChild(buildRepertoireRow(proj, nameCounts));
+    for (const proj of discoveredItems) discoveredList.appendChild(buildRepertoireRow(proj, nameCounts));
+    for (const proj of remoteItems) remoteList.appendChild(buildRepertoireRow(proj, nameCounts));
+
+    if (continueCount) continueCount.textContent = String(continueItems.length);
+    if (continueEmpty) continueEmpty.hidden = continueItems.length > 0;
+    if (discoveredSummary) discoveredSummary.textContent = `Discovered locally (${discoveredItems.length})`;
+    if (discoveredEmpty) discoveredEmpty.hidden = discoveredItems.length > 0;
+    if (remoteCount) remoteCount.textContent = String(remoteItems.length);
+    if (remoteEmpty) remoteEmpty.hidden = remoteItems.length > 0;
+    if (emptyEl) emptyEl.hidden = sorted.length > 0;
   }
 
   function clearProjectPollTimer() {
@@ -13553,9 +13890,14 @@
     const repAddForm = document.getElementById("repertoire-add-form");
     const repAddInput = document.getElementById("repertoire-add-input");
     const repAddErr = document.getElementById("repertoire-add-error");
+    const repGitForm = document.getElementById("repertoire-git-form");
+    const repGitInput = document.getElementById("repertoire-git-input");
+    const repGitErr = document.getElementById("repertoire-git-error");
     const repWsForm = document.getElementById("repertoire-workspace-form");
     const repWsInput = document.getElementById("repertoire-workspace-input");
+    const repWsErr = document.getElementById("repertoire-workspace-error");
     const repSearch = document.getElementById("project-card-search");
+    const repSort = document.getElementById("project-sort-select");
     const addBtn = document.getElementById("btn-add-repo");
     const rebuildBtn = document.getElementById("btn-rebuild-project");
     const dialog = document.getElementById("repo-path-dialog");
@@ -13586,12 +13928,9 @@
         renderProjectRepertoireModal();
       });
     }
-    for (const btn of document.querySelectorAll(".repertoire-filter-btn")) {
-      btn.addEventListener("click", () => {
-        workspaceState.repertoireFilter = btn.getAttribute("data-filter") || "all";
-        for (const other of document.querySelectorAll(".repertoire-filter-btn")) {
-          other.setAttribute("aria-pressed", String(other === btn));
-        }
+    if (repSort) {
+      repSort.addEventListener("change", () => {
+        workspaceState.repertoireSort = repSort.value || "recent";
         renderProjectRepertoireModal();
       });
     }
@@ -13604,8 +13943,8 @@
           return;
         }
         const check = validateRepoInput(raw);
-        if (!check.ok) {
-          repAddErr.textContent = check.error;
+        if (!check.ok || check.kind !== "local") {
+          repAddErr.textContent = check.ok ? "Enter a local filesystem path here." : check.error;
           repAddErr.hidden = false;
         } else {
           repAddErr.textContent = "";
@@ -13615,8 +13954,8 @@
       repAddForm.addEventListener("submit", async (e) => {
         e.preventDefault();
         const check = validateRepoInput(repAddInput.value);
-        if (!check.ok) {
-          repAddErr.textContent = check.error;
+        if (!check.ok || check.kind !== "local") {
+          repAddErr.textContent = check.ok ? "Enter a local filesystem path here." : check.error;
           repAddErr.hidden = false;
           return;
         }
@@ -13628,23 +13967,90 @@
           repAddInput.value = "";
         } else if (pickerDialog) {
           const pill = document.getElementById("project-status-pill");
-          repAddErr.textContent = (pill && pill.textContent) || "Failed to load repository.";
+          repAddErr.textContent = (pill && pill.textContent) || "Failed to load local repository.";
           repAddErr.hidden = false;
           if (!pickerDialog.open) pickerDialog.showModal();
         }
       });
     }
-    if (repWsForm && repWsInput && repAddErr) {
+    if (repGitForm && repGitInput && repGitErr) {
+      repGitInput.addEventListener("input", () => {
+        const raw = repGitInput.value;
+        if (!raw.trim()) {
+          repGitErr.textContent = "";
+          repGitErr.hidden = true;
+          return;
+        }
+        const check = validateRepoInput(raw);
+        if (!check.ok || check.kind !== "remote") {
+          repGitErr.textContent = check.ok ? "Enter a valid Git URL (HTTPS, SSH, or git@)." : check.error;
+          repGitErr.hidden = false;
+        } else {
+          repGitErr.textContent = "";
+          repGitErr.hidden = true;
+        }
+      });
+      repGitForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const check = validateRepoInput(repGitInput.value);
+        if (!check.ok || check.kind !== "remote") {
+          repGitErr.textContent = check.ok ? "Enter a valid Git URL (HTTPS, SSH, or git@)." : check.error;
+          repGitErr.hidden = false;
+          return;
+        }
+        repGitErr.textContent = "";
+        repGitErr.hidden = true;
+        if (pickerDialog && pickerDialog.open) pickerDialog.close();
+        const ok = await loadWorkspaceProject(check.value, false);
+        if (ok) {
+          repGitInput.value = "";
+        } else if (pickerDialog) {
+          const pill = document.getElementById("project-status-pill");
+          repGitErr.textContent = (pill && pill.textContent) || "Failed to load remote repository.";
+          repGitErr.hidden = false;
+          if (!pickerDialog.open) pickerDialog.showModal();
+        }
+      });
+    }
+    if (repWsForm && repWsInput) {
+      const wsErrTarget = repWsErr || repAddErr;
+      repWsInput.addEventListener("input", () => {
+        if (!wsErrTarget) return;
+        const raw = repWsInput.value;
+        if (!raw.trim()) {
+          wsErrTarget.textContent = "";
+          wsErrTarget.hidden = true;
+          return;
+        }
+        const check = validateRepoInput(raw);
+        if (!check.ok || check.kind !== "local") {
+          wsErrTarget.textContent = check.ok ? "Enter a local folder path to track." : check.error;
+          wsErrTarget.hidden = false;
+        } else {
+          wsErrTarget.textContent = "";
+          wsErrTarget.hidden = true;
+        }
+      });
       repWsForm.addEventListener("submit", async (e) => {
         e.preventDefault();
-        repAddErr.textContent = "";
-        repAddErr.hidden = true;
-        const result = await addWorkspaceFolder(repWsInput.value);
+        if (wsErrTarget) {
+          wsErrTarget.textContent = "";
+          wsErrTarget.hidden = true;
+        }
+        const check = validateRepoInput(repWsInput.value);
+        if (!check.ok || check.kind !== "local") {
+          if (wsErrTarget) {
+            wsErrTarget.textContent = check.ok ? "Enter a local folder path to track." : check.error;
+            wsErrTarget.hidden = false;
+          }
+          return;
+        }
+        const result = await addWorkspaceFolder(check.value);
         if (result.ok) {
           repWsInput.value = "";
-        } else {
-          repAddErr.textContent = result.error;
-          repAddErr.hidden = false;
+        } else if (wsErrTarget) {
+          wsErrTarget.textContent = result.error;
+          wsErrTarget.hidden = false;
         }
       });
     }

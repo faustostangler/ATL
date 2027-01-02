@@ -1819,6 +1819,176 @@ dialog::backdrop {
   flex: 1 1 240px;
 }
 
+.repertoire-sections-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  padding: 2px 4px 8px 2px;
+  min-height: 160px;
+}
+
+.repertoire-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.repertoire-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.repertoire-section-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.repertoire-section-summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.repertoire-section-empty {
+  margin: 4px 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.repertoire-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.repertoire-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  flex-wrap: wrap;
+}
+
+.repertoire-row.is-active {
+  border-color: var(--hero-fill);
+  box-shadow: 0 0 0 1.5px rgba(30, 41, 59, 0.16);
+}
+
+.repertoire-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 220px;
+  flex: 1 1 auto;
+}
+
+.repertoire-row-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.repertoire-row-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.repertoire-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.repertoire-row-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.repertoire-overflow {
+  position: relative;
+}
+
+.repertoire-overflow-trigger {
+  list-style: none;
+  cursor: pointer;
+  min-width: 28px;
+  text-align: center;
+  user-select: none;
+}
+
+.repertoire-overflow-trigger::-webkit-details-marker {
+  display: none;
+}
+
+.repertoire-overflow-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 30;
+  min-width: 190px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.14);
+}
+
+.repertoire-overflow-item {
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.repertoire-overflow-item:hover {
+  background: var(--slate-fill);
+}
+
+.repertoire-overflow-item.is-danger {
+  color: var(--rose-text);
+}
+
+.repertoire-add-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.repertoire-add-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
 .project-card-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
@@ -2305,15 +2475,102 @@ dialog::backdrop {
 
 .staged-progress-banner {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 6px;
   padding: 6px 14px;
   border-bottom: 1px solid var(--blue-stroke);
   background: var(--blue-fill);
   color: var(--blue-text);
   font-size: 12px;
   flex-shrink: 0;
+}
+
+.staged-banner-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.staged-banner-stages {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 6px 12px;
+}
+
+.staged-banner-current-item,
+.loading-current-item {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.staged-banner-disclosures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+
+.progress-stage-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.progress-stage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.progress-stage-label {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.progress-stage-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: var(--radius-pill);
+}
+
+.progress-disclosure {
+  font-size: 11px;
+  text-align: left;
+  color: var(--text-secondary);
+}
+
+.progress-disclosure summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.progress-errors summary {
+  color: var(--rose-text);
+}
+
+.progress-disclosure-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  max-height: 96px;
+  overflow-y: auto;
+}
+
+.provisional-metrics-badge {
+  align-self: flex-start;
+  margin: 6px 14px 0;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.provisional-metrics-badge[hidden] {
+  display: none;
 }
 
 .staged-progress-banner[hidden] {
@@ -2332,7 +2589,9 @@ dialog::backdrop {
 }
 
 .staged-banner-counter,
-.staged-banner-elapsed {
+.staged-banner-elapsed,
+.staged-banner-eta,
+.atlas-loading-eta {
   font-family: var(--font-mono);
   font-size: 10.5px;
 }
