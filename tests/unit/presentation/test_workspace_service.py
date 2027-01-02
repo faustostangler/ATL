@@ -565,13 +565,14 @@ def test_workspace_service_rename_metadata_and_non_destructive_remove(tmp_path: 
     with pytest.raises(LookupError):
         service.rename_project("missing-12345678", "Valid Name")
 
-    # Non-destructive remove deletes cache dir and hides repo, keeping git repo intact.
-    removed = service.remove_project_from_list(slug)
-    assert removed["removed"] is True
-    assert removed["slug"] == slug
-    assert removed["repo_deleted"] is False
-    assert removed["projects"] == []
-    assert not (data_dir / "projects" / slug).exists()
+    # Default non-destructive remove hides repo while preserving cache and target git repo.
+    removed_list_only = service.remove_project_from_list(slug)
+    assert removed_list_only["removed"] is True
+    assert removed_list_only["deleted_cache"] is False
+    assert removed_list_only["slug"] == slug
+    assert removed_list_only["repo_deleted"] is False
+    assert removed_list_only["projects"] == []
+    assert (data_dir / "projects" / slug).exists()
     assert repo.is_dir()
     assert (repo / ".git").exists()
     assert (repo / "src" / "repertoire_repo" / "core.py").is_file()
@@ -579,7 +580,61 @@ def test_workspace_service_rename_metadata_and_non_destructive_remove(tmp_path: 
     # Force scan does not resurrect hidden repo.
     assert service.list_projects(force_scan=True) == []
 
+    # Explicit remove with delete_cache=True removes cache dir while preserving git repo.
+    service.load_project(str(repo))
+    removed_with_cache = service.remove_project_from_list(slug, delete_cache=True)
+    assert removed_with_cache["removed"] is True
+    assert removed_with_cache["deleted_cache"] is True
+    assert removed_with_cache["slug"] == slug
+    assert removed_with_cache["repo_deleted"] is False
+    assert removed_with_cache["projects"] == []
+    assert not (data_dir / "projects" / slug).exists()
+    assert repo.is_dir()
+    assert (repo / ".git").exists()
+    assert (repo / "src" / "repertoire_repo" / "core.py").is_file()
+
     # Explicit load (Add Repo flow) unhides the repo and restores its listing.
     reloaded = service.load_project(str(repo))
     assert reloaded["cache_hit"] is False
     assert any(p.slug == slug for p in service.list_projects())
+
+
+def test_workspace_service_wave28_enrichment_prioritize_and_multiphase_status(
+    tmp_path: Path,
+) -> None:
+    """Verify Wave 28 project enrichment, commit prioritization, and 4-phase status."""
+    import pytest
+
+    repo = _init_sample_repo(tmp_path / "parent_box" / "w28_repo", "w28_repo")
+    data_dir = tmp_path / "cache"
+    service = WorkspaceProjectService(data_dir=data_dir, workspace_dir=tmp_path)
+
+    loaded = service.load_project(str(repo))
+    slug = loaded["metadata"]["slug"]
+
+    listed = service.list_projects()
+    enriched = service.enrich_project_entry(listed[0])
+    assert enriched["cache_state"] == "ready"
+    assert enriched["parent_dir"] == "parent_box"
+    assert enriched["payload_size_bytes"] > 0
+    assert enriched["last_error"] == ""
+    assert enriched["last_checked_at"] != ""
+
+    # Multiphase status exposes all 4 stages and honest defaults.
+    status = service.get_project_status(slug)
+    stage_ids = [stage["id"] for stage in status["stages"]]
+    assert stage_ids == ["skeleton", "head_ast", "parent_diff", "backfill"]
+    assert status["eta_label"] == "ETA unknown"
+    assert status["errors"] == []
+    assert status["skipped"] == []
+    assert status["provisional_metrics"] is False
+    assert isinstance(status["elapsed_s"], float)
+
+    # Prioritize promotes commit SHAs to the front of the queue and rejects bad inputs.
+    res_a = service.prioritize_commit(slug, "abcdef1234")
+    assert res_a == {"ok": True, "slug": slug, "sha": "abcdef1234"}
+    res_b = service.prioritize_commit(slug, "1234567")
+    assert res_b == {"ok": True, "slug": slug, "sha": "1234567"}
+
+    with pytest.raises(ValueError, match="hexadecimal"):
+        service.prioritize_commit(slug, "not-a-sha")

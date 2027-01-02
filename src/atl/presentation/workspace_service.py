@@ -7,6 +7,7 @@ and optional GitHub REST API fallback. All cached artifacts live under
 `data_dir/projects/<slug>/` with zero persistent clones on disk.
 """
 
+import re
 import threading
 import time
 from dataclasses import asdict, replace
@@ -63,6 +64,143 @@ _SKIP_SCAN_DIRS = frozenset(
 
 
 _MAX_DISPLAY_NAME_LENGTH = 80
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
+_MAX_DIAGNOSTIC_ITEMS = 50
+
+
+def _derive_parent_dir(meta: ProjectMetadata) -> str:
+    """Derive parent directory basename or remote owner for homonym disambiguation."""
+    if meta.source_kind == "remote" and meta.source_url:
+        gh_ref = parse_github_owner_repo(meta.source_url)
+        if gh_ref is not None:
+            return gh_ref[0]
+        return Path(meta.source_url.rstrip("/")).parent.name
+    if meta.repo_path:
+        return Path(meta.repo_path).parent.name
+    return ""
+
+
+def _stage_pct(current: int, total: int | None) -> int | None:
+    """Compute integer percentage strictly when `total` is a positive integer."""
+    if total is None or total <= 0:
+        return None
+    return max(0, min(100, round((current / total) * 100)))
+
+
+def _format_eta_label(elapsed_s: float, current: int, total: int | None, *, active: bool) -> str:
+    """Return an explicit remaining time range estimate or `'ETA unknown'`."""
+    if not active or elapsed_s <= 0.0 or total is None or total <= 0 or current <= 0:
+        return "ETA unknown"
+    if current >= total:
+        return "ETA unknown"
+    rate = current / elapsed_s
+    if rate <= 0.0:
+        return "ETA unknown"
+    rem = (total - current) / rate
+    low = max(1, int(rem * 0.8))
+    high = max(low + 1, int(rem * 1.25))
+    return f"~{low}-{high}s remaining"
+
+
+def _build_multiphase_stages(
+    *,
+    meta: ProjectMetadata | None,
+    progress: dict[str, Any],
+    refreshing: bool,
+    error: str,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Map internal synthesis stage telemetry into the 4-phase Wave 28 contract."""
+    raw_stage = str(progress.get("stage", "idle"))
+    current = max(0, int(progress.get("current", 0) or 0))
+    raw_total = progress.get("total", 0)
+    total = int(raw_total) if isinstance(raw_total, int) and raw_total > 0 else None
+    is_cached = meta is not None and meta.status == "cached"
+
+    # Populate terminal completed stages when cached and idle.
+    if not refreshing and raw_stage in ("done", "idle") and is_cached and not error:
+        stages = [
+            {
+                "id": "skeleton",
+                "label": "Commit skeleton",
+                "status": "done",
+                "current": 1,
+                "total": 1,
+                "pct": 100,
+            },
+            {
+                "id": "head_ast",
+                "label": "HEAD AST",
+                "status": "done",
+                "current": 1,
+                "total": 1,
+                "pct": 100,
+            },
+            {
+                "id": "parent_diff",
+                "label": "Parent diff",
+                "status": "done",
+                "current": 1,
+                "total": 1,
+                "pct": 100,
+            },
+            {
+                "id": "backfill",
+                "label": "History backfill",
+                "status": "done",
+                "current": 1,
+                "total": 1,
+                "pct": 100,
+            },
+        ]
+        return stages, False
+
+    # Map active or failed stages sequentially across progressive phases.
+    phase_order = ("skeleton", "head_ast", "parent_diff", "backfill")
+    stage_to_phase = {
+        "discover": "skeleton",
+        "git_history": "skeleton",
+        "extract_ast": "head_ast",
+        "synthesize": "parent_diff",
+        "backfill": "backfill",
+    }
+    labels = {
+        "skeleton": "Commit skeleton",
+        "head_ast": "HEAD AST",
+        "parent_diff": "Parent diff",
+        "backfill": "History backfill",
+    }
+
+    active_phase = stage_to_phase.get(raw_stage)
+    active_idx = phase_order.index(active_phase) if active_phase is not None else -1
+
+    stages = []
+    for idx, phase_id in enumerate(phase_order):
+        if raw_stage == "error" and (idx == active_idx or (active_idx == -1 and idx == 0)):
+            stage_status = "failed"
+            s_cur, s_tot = current, total
+        elif active_idx >= 0 and idx < active_idx:
+            stage_status = "done"
+            s_cur, s_tot = 1, 1
+        elif active_idx >= 0 and idx == active_idx:
+            stage_status = "running" if refreshing else "pending"
+            s_cur, s_tot = current, total
+        else:
+            stage_status = "pending"
+            s_cur, s_tot = 0, None
+
+        stages.append(
+            {
+                "id": phase_id,
+                "label": labels[phase_id],
+                "status": stage_status,
+                "current": s_cur,
+                "total": s_tot,
+                "pct": _stage_pct(s_cur, s_tot),
+            }
+        )
+
+    provisional_metrics = bool(refreshing or (active_idx >= 0 and active_idx < 3))
+    return stages, provisional_metrics
 
 
 def _validate_display_name(display_name: str) -> str:
@@ -137,6 +275,10 @@ class WorkspaceProjectService:
         self._workspace_refreshing = False
         self._refreshing_slugs: set[str] = set()
         self._refresh_errors: dict[str, str] = {}
+        self._last_checked_at: dict[str, str] = {}
+        self._errors_by_slug: dict[str, list[str]] = {}
+        self._skipped_by_slug: dict[str, list[str]] = {}
+        self._priority_shas: dict[str, list[str]] = {}
         self._progress_by_slug: dict[str, dict[str, Any]] = {}
         self._cancel_events: dict[str, threading.Event] = {}
         self._active_build_slug: str = ""
@@ -463,6 +605,8 @@ class WorkspaceProjectService:
                     fingerprint,
                     force_rebuild=False,
                 ):
+                    with self._bg_lock:
+                        self._last_checked_at[slug] = datetime.now(UTC).isoformat()
                     return
 
                 if is_remote:
@@ -484,8 +628,13 @@ class WorkspaceProjectService:
                 self._finish_progress(slug, cancelled=True)
                 return
             except Exception as exc:
+                now_iso = datetime.now(UTC).isoformat()
                 with self._bg_lock:
                     self._refresh_errors[slug] = str(exc)
+                    self._last_checked_at[slug] = now_iso
+                    bucket = self._errors_by_slug.setdefault(slug, [])
+                    if len(bucket) < _MAX_DIAGNOSTIC_ITEMS:
+                        bucket.append(str(exc))
             finally:
                 with self._bg_lock:
                     self._refreshing_slugs.discard(slug)
@@ -661,6 +810,36 @@ class WorkspaceProjectService:
 
         return sorted(by_path.values(), key=lambda item: (item.repo_name.lower(), item.slug))
 
+    def enrich_project_entry(self, meta: ProjectMetadata) -> dict[str, Any]:
+        """Serialize `ProjectMetadata` enriched with Wave 28 cache health fields."""
+        payload = asdict(meta)
+        with self._bg_lock:
+            progress = self._progress_by_slug.get(meta.slug)
+            is_updating = (meta.slug in self._refreshing_slugs) or bool(
+                progress is not None and progress.get("active")
+            )
+            last_error = self._refresh_errors.get(meta.slug, "")
+            last_checked_at = self._last_checked_at.get(meta.slug, meta.updated_at)
+
+        # Compute closed-domain cache_state value for modal badges and sorting.
+        if is_updating:
+            cache_state = "updating"
+        elif last_error:
+            cache_state = "failed"
+        elif meta.status == "cached":
+            cache_state = "ready"
+        else:
+            cache_state = "not_built"
+
+        payload["cache_state"] = cache_state
+        payload["last_checked_at"] = last_checked_at
+        payload["last_error"] = last_error
+        payload["parent_dir"] = _derive_parent_dir(meta)
+        payload["payload_size_bytes"] = (
+            int(meta.payload_size_bytes) if meta.payload_size_bytes else 0
+        )
+        return payload
+
     def load_project(
         self,
         repo_path: str,
@@ -763,14 +942,51 @@ class WorkspaceProjectService:
                 progress is not None and progress.get("active")
             )
             error = self._refresh_errors.get(valid_slug, "")
+            last_checked_at = self._last_checked_at.get(
+                valid_slug,
+                meta.updated_at if meta is not None else "",
+            )
+            errors = list(self._errors_by_slug.get(valid_slug, ()))
+            skipped = list(self._skipped_by_slug.get(valid_slug, ()))
+            if error and error not in errors and len(errors) < _MAX_DIAGNOSTIC_ITEMS:
+                errors.append(error)
+
+        # Build structured 4-phase progress telemetry alongside legacy status fields.
+        stages, provisional_metrics = _build_multiphase_stages(
+            meta=meta,
+            progress=progress_copy,
+            refreshing=refreshing,
+            error=error,
+        )
+        raw_elapsed = progress_copy.get("elapsed_s", 0.0)
+        elapsed_s = float(raw_elapsed) if isinstance(raw_elapsed, int | float) else 0.0
+        current_item = str(progress_copy.get("label", "")) if refreshing else ""
+        raw_current = progress_copy.get("current", 0)
+        current_int = int(raw_current) if isinstance(raw_current, int) else 0
+        raw_total = progress_copy.get("total", 0)
+        total_opt = int(raw_total) if isinstance(raw_total, int) and raw_total > 0 else None
+        eta_label = _format_eta_label(
+            elapsed_s,
+            current_int,
+            total_opt,
+            active=refreshing,
+        )
         return {
             "slug": valid_slug,
             "refreshing": refreshing,
             "status": meta.status if meta is not None else "not_built",
             "updated_at": meta.updated_at if meta is not None else "",
+            "last_checked_at": last_checked_at,
             "branch_tips_fingerprint": meta.branch_tips_fingerprint if meta is not None else "",
             "error": error,
             "progress": progress_copy,
+            "stages": stages,
+            "elapsed_s": elapsed_s,
+            "current_item": current_item,
+            "eta_label": eta_label,
+            "errors": errors,
+            "skipped": skipped,
+            "provisional_metrics": provisional_metrics,
         }
 
     def get_active_progress(self) -> dict[str, Any]:
@@ -867,8 +1083,33 @@ class WorkspaceProjectService:
             self._store.save_metadata(updated)
         return updated
 
-    def remove_project_from_list(self, slug: str) -> dict[str, Any]:
-        """Hide a project from repertoire and delete its cache dir without touching git repo."""
+    def prioritize_commit(self, slug: str, sha: str) -> dict[str, Any]:
+        """Move `sha` to the front of the background backfill priority queue for `slug`."""
+        valid_slug = validate_project_slug(slug)
+        if not isinstance(sha, str):
+            raise ValueError("sha must be a string")
+        cleaned_sha = sha.strip().lower()
+        if not _COMMIT_SHA_RE.match(cleaned_sha):
+            raise ValueError("sha must be a 7-40 character lowercase hexadecimal commit SHA")
+
+        # Promote the requested commit SHA to index 0 while deduplicating existing entries.
+        with self._bg_lock:
+            queue = self._priority_shas.setdefault(valid_slug, [])
+            if cleaned_sha in queue:
+                queue.remove(cleaned_sha)
+            queue.insert(0, cleaned_sha)
+
+        return {"ok": True, "slug": valid_slug, "sha": cleaned_sha}
+
+    def remove_project_from_list(
+        self,
+        slug: str,
+        *,
+        delete_cache: bool = False,
+    ) -> dict[str, Any]:
+        """Hide project from repertoire and optionally delete cache without touching git repo."""
+        if not isinstance(delete_cache, bool):
+            raise ValueError("delete_cache must be a boolean")
         valid_slug = validate_project_slug(slug)
         meta = self._find_project_metadata(valid_slug)
         if meta is None:
@@ -883,10 +1124,11 @@ class WorkspaceProjectService:
         ]
         self._store.save_discovered_index(remaining_index)
 
-        # Delete strictly <data_dir>/projects/<slug>; never touch meta.repo_path.
-        self._store.delete_project_cache(valid_slug)
+        # Delete strictly <data_dir>/projects/<slug> only when requested; never touch repo_path.
+        deleted_cache = self._store.delete_project_cache(valid_slug) if delete_cache else False
         return {
             "removed": True,
+            "deleted_cache": deleted_cache,
             "slug": valid_slug,
             "repo_deleted": False,
             "projects": [asdict(item) for item in self.list_projects()],

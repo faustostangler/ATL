@@ -194,7 +194,8 @@ class _WorkspaceRequestHandler(BaseHTTPRequestHandler):
             qs = parse_qs(urlsplit(self.path).query)
             force_scan = qs.get("refresh", ["0"])[0].lower() in ("1", "true", "yes")
             projects = [
-                asdict(item) for item in self.workspace_service.list_projects(force_scan=force_scan)
+                self.workspace_service.enrich_project_entry(item)
+                for item in self.workspace_service.list_projects(force_scan=force_scan)
             ]
             self._send_json(
                 200,
@@ -306,11 +307,36 @@ class _WorkspaceRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, asdict(updated_meta))
             return
 
-        # Remove project from repertoire list and cache without deleting target git repo.
+        # Prioritize a commit SHA for background backfill extraction.
+        if parsed_path.startswith("/api/projects/") and parsed_path.endswith("/prioritize"):
+            slug = parsed_path.removeprefix("/api/projects/").removesuffix("/prioritize")
+            sha = body.get("sha")
+            if not isinstance(sha, str) or not sha.strip():
+                self._send_json(400, {"error": "sha is required"})
+                return
+            try:
+                result = self.workspace_service.prioritize_commit(slug, sha)
+            except (InvalidSlugError, ValueError) as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+            except (LookupError, FileNotFoundError) as exc:
+                self._send_json(404, {"error": str(exc)})
+                return
+            self._send_json(200, result)
+            return
+
+        # Remove project from repertoire list and optionally delete cache without touching git repo.
         if parsed_path.startswith("/api/projects/") and parsed_path.endswith("/remove"):
             slug = parsed_path.removeprefix("/api/projects/").removesuffix("/remove")
+            delete_cache = body.get("delete_cache", False)
+            if not isinstance(delete_cache, bool):
+                self._send_json(400, {"error": "delete_cache must be a boolean"})
+                return
             try:
-                result = self.workspace_service.remove_project_from_list(slug)
+                result = self.workspace_service.remove_project_from_list(
+                    slug,
+                    delete_cache=delete_cache,
+                )
             except (InvalidSlugError, ValueError) as exc:
                 self._send_json(400, {"error": str(exc)})
                 return
