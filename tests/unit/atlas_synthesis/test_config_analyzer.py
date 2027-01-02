@@ -327,3 +327,55 @@ def test_security_canary_never_leaks_secret_default_env_or_dotenv(
     assert len(secret_refs) == 2
     for ref in secret_refs:
         assert ref["default_value"] == REDACTED_SECRET_DEFAULT
+
+
+def test_zero_field_settings_stub_and_analysis_scope_metadata() -> None:
+    """Emit zero-field Settings stubs as definition_stub plus analyzed scope denominators."""
+    stub_source = (
+        "from pydantic_settings import BaseSettings\n\n"
+        "class FooSettings(BaseSettings):\n"
+        "    pass\n\n"
+        "class Helper:\n"
+        "    x: int = 1\n"
+    )
+    populated_source = (
+        "from pydantic_settings import BaseSettings\n\n"
+        "class AppSettings(BaseSettings):\n"
+        "    host: str = 'localhost'\n"
+    )
+    result = analyze_commit_config(
+        [
+            _snapshot_module("atl.stub_cfg", "src/atl/stub_cfg.py", stub_source),
+            _snapshot_module("atl.app_cfg", "src/atl/app_cfg.py", populated_source),
+            _snapshot_module("atl.notes", "README.md", "# Readme\n"),
+        ]
+    )
+
+    cmap = result["config_map"]
+    assert cmap["analyzed_modules"] == 2
+    assert cmap["analyzed_classes"] == 3
+    assert "BaseSettings" in cmap["markers_searched"]
+    assert "pyproject.toml" in cmap["markers_searched"]
+
+    assert cmap["settings_classes"] == [
+        {
+            "class_name": "AppSettings",
+            "module": "atl.app_cfg",
+            "file": "src/atl/app_cfg.py",
+            "line": 3,
+            "field_count": 1,
+            "is_stub": False,
+            "bases": ["BaseSettings"],
+        },
+        {
+            "class_name": "FooSettings",
+            "module": "atl.stub_cfg",
+            "file": "src/atl/stub_cfg.py",
+            "line": 3,
+            "field_count": 0,
+            "is_stub": True,
+            "bases": ["BaseSettings"],
+        },
+    ]
+    assert result["module_roles"]["atl.stub_cfg"] == "definition_stub"
+    assert result["module_roles"]["atl.app_cfg"] == "definition"

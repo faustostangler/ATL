@@ -222,3 +222,29 @@ def test_errors_analysis_is_deterministic_and_handles_invalid_source() -> None:
         "broad_catch_count": 0,
         "conversion_count": 0,
     }
+
+
+def test_errors_analysis_scope_counts_and_natural_level() -> None:
+    """Emit analysis_scope with Z3 natural level, denominators, and markers."""
+    ok_src = (
+        "class CustomError(Exception):\n"
+        "    pass\n\n"
+        "def run() -> None:\n"
+        "    raise CustomError('boom')\n"
+    )
+    result = analyze_commit_errors(
+        [
+            _mod("atl.ok", "src/atl/ok.py", ok_src),
+            _mod("atl.bad", "src/atl/bad.py", "def broken(:\n"),
+            _mod("atl.none", "src/atl/none.py", None),
+        ]
+    )
+
+    scope = result["errors_map"]["analysis_scope"]
+    assert scope["natural_level"] == "Z3 (functions, raises & handlers)"
+    assert scope["analyzed_modules"] == 1
+    assert scope["total_modules"] == 3
+    assert scope["analyzed_classes"] == 1
+    assert scope["analyzed_functions"] == 1
+    assert isinstance(scope["markers_searched"], list)
+    assert "raise" in scope["markers_searched"]

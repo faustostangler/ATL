@@ -2001,3 +2001,85 @@ def test_build_atlas_payload_project_docs_absent_when_missing_or_no_lookup() -> 
         "context_map": expected_absent,
         "glossary": expected_absent,
     }
+
+
+def test_build_atlas_payload_emits_deterministic_ref_evidences() -> None:
+    """Emit ref_evidences on commit, context, and module from commits, docstrings, and docs."""
+    sha1 = "c" * 40
+    c1 = _commit(
+        sha1,
+        subject="feat: implement ADR-0023 lens truth",
+        refs=("ADR-0023",),
+    )
+    mod_source = (
+        '"""Module docstring.\n\n'
+        "Implements ADR-0023 and SPEC-0023 contracts.\n"
+        '"""\n\n'
+        "def run() -> None:\n"
+        '    """Execute ADR-0023 check."""\n'
+        "    return None\n"
+    )
+    mod_a = ModuleSnapshot(
+        module="atl.alpha.service",
+        path="src/atl/alpha/service.py",
+        context="alpha",
+        layer="domain",
+        loc=8,
+    )
+    mod_b = ModuleSnapshot(
+        module="atl.beta.other",
+        path="src/atl/beta/other.py",
+        context="beta",
+        layer="domain",
+        loc=2,
+    )
+    s1 = RepoSnapshot(
+        rev=sha1,
+        commit_sha=sha1,
+        modules=(mod_a, mod_b),
+        adr_files=("docs/adr/ADR-0023-lens-truth.md",),
+        spec_files=("docs/specs/SPEC-0023-lens-truth.md",),
+    )
+    sources: dict[tuple[str, str], str] = {
+        (sha1, "src/atl/alpha/service.py"): mod_source,
+        (sha1, "src/atl/beta/other.py"): "x = 1\n",
+    }
+
+    payload = build_atlas_payload(
+        commits=(c1,),
+        snapshots=(s1,),
+        deltas_list=((),),
+        source_lookup=lambda rev, path: sources.get((rev, path)),
+        generated_at="2027-01-01T00:00:00Z",
+    )
+
+    commit_entry = payload["commits"][0]
+    ref_evidences = commit_entry["ref_evidences"]
+    assert set(ref_evidences.keys()) == {"ADR-0023", "SPEC-0023"}
+
+    adr_records = ref_evidences["ADR-0023"]
+    source_kinds = {r["source_kind"] for r in adr_records}
+    assert source_kinds == {"commit_message", "document_index", "docstring"}
+    assert any(
+        r["entity_kind"] == "module"
+        and r["entity_id"] == "mod:atl.alpha.service"
+        and r["source_kind"] == "docstring"
+        and r["file"] == "src/atl/alpha/service.py"
+        and r["line"] == 3
+        for r in adr_records
+    )
+
+    modules_by_name = {m["module_name"]: m for m in commit_entry["modules"]}
+    contexts_by_name = {c["name"]: c for c in commit_entry["contexts"]}
+
+    assert set(modules_by_name["atl.alpha.service"]["ref_evidences"].keys()) == {
+        "ADR-0023",
+        "SPEC-0023",
+    }
+    assert modules_by_name["atl.beta.other"]["ref_evidences"] == {}
+    assert set(contexts_by_name["alpha"]["ref_evidences"].keys()) == {"ADR-0023", "SPEC-0023"}
+    assert all(
+        r["entity_kind"] == "context" and r["entity_id"] == "ctx:alpha"
+        for r in contexts_by_name["alpha"]["ref_evidences"]["ADR-0023"]
+    )
+    assert contexts_by_name["beta"]["ref_evidences"] == {}

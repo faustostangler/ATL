@@ -53,6 +53,18 @@ PERSISTENCE_ROLES: tuple[str, ...] = (
     "none",
 )
 
+PERSISTENCE_NATURAL_LEVEL: str = "Z1/Z3 (stores & read/write modules)"
+
+PERSISTENCE_MARKERS_SEARCHED: tuple[str, ...] = (
+    "open",
+    "Path.read_text/write_text",
+    "Path.mkdir",
+    "json.load/dump",
+    "sqlite execute",
+    "cache",
+    "collection CRUD",
+)
+
 _KNOWN_FILENAME_CONSTANTS: dict[str, str] = {
     "_METADATA_FILE": "project.json",
     "_PAYLOAD_FILE": "atlas_data.json",
@@ -432,12 +444,17 @@ def _scan_module_persistence(
     source: str,
     stores: dict[str, _StoreAccumulator],
     unresolved_dynamic: list[dict[str, Any]],
-) -> tuple[bool, bool]:
-    """Scan one Python module AST for persistence sites and return `(has_write, has_read)`."""
+) -> tuple[bool, bool, bool, int, int]:
+    """Scan one Python module AST for persistence sites and analysis denominators."""
     try:
         tree = ast.parse(source)
     except SyntaxError:
-        return False, False
+        return False, False, False, 0, 0
+
+    class_count = sum(1 for node in ast.walk(tree) if isinstance(node, ast.ClassDef))
+    function_count = sum(
+        1 for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    )
 
     constants = _extract_module_constants(tree)
     schemas = _extract_schema_classes(tree)
@@ -762,7 +779,7 @@ def _scan_module_persistence(
             else:
                 has_read = True
 
-    return has_write, has_read
+    return True, has_write, has_read, class_count, function_count
 
 
 def _compute_asymmetry(acc: _StoreAccumulator) -> str:
@@ -793,6 +810,9 @@ def analyze_commit_persistence(
     stores: dict[str, _StoreAccumulator] = {}
     unresolved_dynamic: list[dict[str, Any]] = []
     module_roles: dict[str, str] = {}
+    analyzed_modules = 0
+    analyzed_classes = 0
+    analyzed_functions = 0
 
     # Scan each module AST independently without opening any persisted data files.
     for mod in sorted(module_inputs, key=lambda item: str(item.get("module_name", ""))):
@@ -802,13 +822,17 @@ def analyze_commit_persistence(
         if not isinstance(source, str) or not source.strip():
             module_roles[mod_name] = "none"
             continue
-        has_write, has_read = _scan_module_persistence(
+        parsed_ok, has_write, has_read, mod_classes, mod_functions = _scan_module_persistence(
             module_name=mod_name,
             repo_path=repo_path,
             source=source,
             stores=stores,
             unresolved_dynamic=unresolved_dynamic,
         )
+        if parsed_ok:
+            analyzed_modules += 1
+            analyzed_classes += mod_classes
+            analyzed_functions += mod_functions
         if has_write and has_read:
             module_roles[mod_name] = "read_write"
         elif has_write:
@@ -892,6 +916,14 @@ def analyze_commit_persistence(
         "stores": stores_payload,
         "unresolved_dynamic": unresolved_sorted,
         "schema_diffs": [],
+        "analysis_scope": {
+            "natural_level": PERSISTENCE_NATURAL_LEVEL,
+            "analyzed_modules": analyzed_modules,
+            "total_modules": len(module_inputs),
+            "analyzed_classes": analyzed_classes,
+            "analyzed_functions": analyzed_functions,
+            "markers_searched": list(PERSISTENCE_MARKERS_SEARCHED),
+        },
         "summary": {
             "total_stores": len(stores_payload),
             "write_only_count": write_only_count,
@@ -962,6 +994,8 @@ def diff_persistence_maps(
 
 __all__: list[str] = [
     "ASYMMETRY_STATES",
+    "PERSISTENCE_MARKERS_SEARCHED",
+    "PERSISTENCE_NATURAL_LEVEL",
     "PERSISTENCE_ROLES",
     "SECURITY_NOTICE",
     "STORE_KINDS",
