@@ -6249,4 +6249,3 @@ assert.strictEqual(shouldAcceptPayloadGeneration("repo-a", 0, "repo-a", 0), fals
     )
     res = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr or res.stdout
-
