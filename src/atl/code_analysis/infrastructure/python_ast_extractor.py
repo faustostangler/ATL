@@ -49,7 +49,19 @@ from atl.contracts.atlas_types import ZonePolicy
 _ENUM_BASES = frozenset({"Enum", "IntEnum", "StrEnum", "Flag", "IntFlag"})
 _SETTINGS_BASES = frozenset({"BaseSettings"})
 _PROTOCOL_BASES = frozenset({"Protocol"})
+_ABC_BASES = frozenset({"ABC", "ABCMeta"})
 _EXCEPTION_BASES = frozenset({"Exception", "BaseException", "ValueError", "RuntimeError"})
+_NESTING_NODES = (
+    ast.If,
+    ast.For,
+    ast.AsyncFor,
+    ast.While,
+    ast.Try,
+    ast.With,
+    ast.AsyncWith,
+    ast.Match,
+)
+_NESTED_SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,12 +73,18 @@ class FunctionAnalysis:
         raises: Sorted tuple of normalized raised exception descriptors.
         comments: Ordered tuple of inline comments within `[lineno, end_lineno]`.
         complexity: McCabe-style cyclomatic complexity score (`>= 1`).
+        max_nesting_depth: Maximum nested control-flow block depth (`>= 0`).
+        self_attrs: Sorted tuple of static `self.<attr>` attribute names accessed.
+        self_calls: Sorted tuple of static `self.<method>()` calls made.
     """
 
     calls: tuple[str, ...]
     raises: tuple[str, ...]
     comments: tuple[str, ...]
     complexity: int
+    max_nesting_depth: int = 0
+    self_attrs: tuple[str, ...] = ()
+    self_calls: tuple[str, ...] = ()
 
 
 def _path_to_module(repo_path: str, src_root: str) -> str:
@@ -216,6 +234,110 @@ def _extract_imports(
         sorted(evidences, key=lambda e: (e.target_module, e.lineno, e.kind, e.symbols))
     )
     return tuple(sorted(internal)), tuple(sorted(external)), symbol_map, sorted_evidences
+
+
+def _max_nesting_depth(node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    """Compute maximum control-flow nesting depth for a callable body.
+
+    Counts nested `If`, `For`, `AsyncFor`, `While`, `Try`, `With`, `AsyncWith`,
+    and `Match` statements. Sequential guards and `elif` chains remain at the
+    same sibling depth, and nested `def`/`class` bodies are excluded.
+
+    Args:
+        node: Parsed function or coroutine AST node.
+
+    Returns:
+        Non-negative integer maximum nesting depth.
+    """
+
+    def _walk_statements(stmts: list[ast.stmt], depth: int) -> int:
+        best = depth
+        for stmt in stmts:
+            # Skip nested callable and class scopes because each owns its own depth.
+            if isinstance(stmt, _NESTED_SCOPE_NODES):
+                continue
+
+            if isinstance(stmt, ast.If):
+                next_depth = depth + 1
+                best = max(best, _walk_statements(stmt.body, next_depth))
+                # Treat `elif` chains at the enclosing depth rather than stacking depth.
+                if len(stmt.orelse) == 1 and isinstance(stmt.orelse[0], ast.If):
+                    best = max(best, _walk_statements(stmt.orelse, depth))
+                elif stmt.orelse:
+                    best = max(best, _walk_statements(stmt.orelse, next_depth))
+            elif isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+                next_depth = depth + 1
+                best = max(best, _walk_statements(stmt.body, next_depth))
+                if stmt.orelse:
+                    best = max(best, _walk_statements(stmt.orelse, next_depth))
+            elif isinstance(stmt, ast.Try):
+                next_depth = depth + 1
+                best = max(best, _walk_statements(stmt.body, next_depth))
+                for handler in stmt.handlers:
+                    best = max(best, _walk_statements(handler.body, next_depth))
+                if stmt.orelse:
+                    best = max(best, _walk_statements(stmt.orelse, next_depth))
+                if stmt.finalbody:
+                    best = max(best, _walk_statements(stmt.finalbody, next_depth))
+            elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                next_depth = depth + 1
+                best = max(best, _walk_statements(stmt.body, next_depth))
+            elif isinstance(stmt, ast.Match):
+                next_depth = depth + 1
+                for case in stmt.cases:
+                    best = max(best, _walk_statements(case.body, next_depth))
+        return best
+
+    # Traverse only top-level body statements of the target callable.
+    return _walk_statements(node.body, 0)
+
+
+def _extract_self_accesses(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    *,
+    is_instance_method: bool,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Extract sorted static `self.<attr>` accesses and `self.<method>()` calls.
+
+    Args:
+        node: Parsed method AST node.
+        is_instance_method: True only for non-static, non-classmethod methods.
+
+    Returns:
+        Tuple `(self_attrs, self_calls)` of sorted unique identifiers.
+    """
+    if not is_instance_method:
+        return (), ()
+
+    # Walk the method body while skipping nested function and class definitions.
+    self_attrs: set[str] = set()
+    self_calls: set[str] = set()
+    call_func_ids: set[int] = set()
+    visited_nodes: list[ast.AST] = []
+
+    stack: list[ast.AST] = list(node.body)
+    while stack:
+        current = stack.pop()
+        if isinstance(current, _NESTED_SCOPE_NODES):
+            continue
+        visited_nodes.append(current)
+        if isinstance(current, ast.Call) and isinstance(current.func, ast.Attribute):
+            call_func_ids.add(id(current.func))
+            if isinstance(current.func.value, ast.Name) and current.func.value.id == "self":
+                self_calls.add(current.func.attr)
+        stack.extend(ast.iter_child_nodes(current))
+
+    # Record attribute accesses that are not the callee expression of a direct call.
+    for current in visited_nodes:
+        if (
+            isinstance(current, ast.Attribute)
+            and id(current) not in call_func_ids
+            and isinstance(current.value, ast.Name)
+            and current.value.id == "self"
+        ):
+            self_attrs.add(current.attr)
+
+    return tuple(sorted(self_attrs)), tuple(sorted(self_calls))
 
 
 def _cyclomatic_complexity(node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
@@ -399,14 +521,19 @@ def _extract_function(
         comments_by_line[ln] for ln in sorted(comments_by_line) if node.lineno <= ln <= end_lineno
     )
 
+    is_classmethod = "classmethod" in dec_heads
+    is_staticmethod = "staticmethod" in dec_heads
+    is_instance_method = owner_class is not None and not is_classmethod and not is_staticmethod
+    self_attrs, self_calls = _extract_self_accesses(node, is_instance_method=is_instance_method)
+
     return FunctionInfo(
         name=node.name,
         signature=signature,
         doc=doc,
         is_async=isinstance(node, ast.AsyncFunctionDef),
         is_method=owner_class is not None,
-        is_classmethod="classmethod" in dec_heads,
-        is_staticmethod="staticmethod" in dec_heads,
+        is_classmethod=is_classmethod,
+        is_staticmethod=is_staticmethod,
         is_property="property" in dec_heads or "cached_property" in dec_heads,
         decorators=decorators,
         lineno=node.lineno,
@@ -418,6 +545,9 @@ def _extract_function(
         comments=body_comments,
         complexity=_cyclomatic_complexity(node),
         ast_fingerprint=ast.unparse(node),
+        max_nesting_depth=_max_nesting_depth(node),
+        self_attrs=self_attrs,
+        self_calls=self_calls,
     )
 
 
@@ -477,15 +607,24 @@ def _extract_class(
         elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
             methods.append(_extract_function(item, node.name, comments_by_line, symbol_map))
 
+    base_heads = {base.split("[", 1)[0].split(".")[-1] for base in bases}
+    is_dataclass_flag = any("dataclass" in dec for dec in decorators)
+    is_protocol_flag = bool(base_heads & _PROTOCOL_BASES)
+    is_enum_flag = bool(base_heads & _ENUM_BASES)
+    is_abc_flag = bool(base_heads & _ABC_BASES) or any(
+        kw.arg == "metaclass" and ast.unparse(kw.value).split(".")[-1] == "ABCMeta"
+        for kw in node.keywords
+    )
+
     return ClassInfo(
         name=node.name,
         bases=bases,
         doc=doc,
         fields=tuple(fields),
         methods=tuple(methods),
-        is_dataclass=kind == "dataclass",
-        is_protocol=kind == "protocol",
-        is_enum=kind == "enum",
+        is_dataclass=is_dataclass_flag,
+        is_protocol=is_protocol_flag,
+        is_enum=is_enum_flag,
         lineno=node.lineno,
         kind=kind,
         type_params=type_params,
@@ -494,6 +633,7 @@ def _extract_class(
         enum_members=tuple(enum_members),
         compositions=(),
         ast_fingerprint=ast.unparse(node),
+        is_abc=is_abc_flag,
     )
 
 
@@ -511,6 +651,7 @@ class PythonAstExtractor:
     """
 
     language_name: str = "python"
+    extractor_version: str = "python:2"
     supported_extensions: frozenset[str] = frozenset({".py"})
 
     def extract_module(
@@ -747,9 +888,22 @@ class PythonAstExtractor:
             if target.lineno <= ln <= end_lineno
         )
         complexity = _cyclomatic_complexity(target)
+        nesting = _max_nesting_depth(target)
+        dec_heads = {_decorator_head(dec) for dec in target.decorator_list}
+        is_instance_method = (
+            owner_class is not None
+            and "classmethod" not in dec_heads
+            and "staticmethod" not in dec_heads
+        )
+        self_attrs, self_calls = _extract_self_accesses(
+            target, is_instance_method=is_instance_method
+        )
         return FunctionAnalysis(
             calls=calls,
             raises=raises,
             comments=body_comments,
             complexity=complexity,
+            max_nesting_depth=nesting,
+            self_attrs=self_attrs,
+            self_calls=self_calls,
         )

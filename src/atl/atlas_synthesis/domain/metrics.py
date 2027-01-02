@@ -5,8 +5,10 @@ references, docstring coverage, commit categories, and brand mark derivation.
 """
 
 import re
+import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 from atl.contracts.ast_types import ModuleSnapshot, RepoSnapshot, SymbolDelta
@@ -43,6 +45,10 @@ class CumulativeState:
     cls_touch_shas: dict[tuple[str, str], set[str]] = field(default_factory=dict)
     mod_touch_meta: dict[str, dict[str, TouchMetaEntry]] = field(default_factory=dict)
     ctx_touch_meta: dict[str, dict[str, TouchMetaEntry]] = field(default_factory=dict)
+    cls_touch_meta: dict[tuple[str, str], dict[str, TouchMetaEntry]] = field(default_factory=dict)
+    fn_touch_shas: dict[tuple[str, str], set[str]] = field(default_factory=dict)
+    fn_touch_meta: dict[tuple[str, str], dict[str, TouchMetaEntry]] = field(default_factory=dict)
+    fn_churn: dict[tuple[str, str], int] = field(default_factory=dict)
 
     @classmethod
     def empty(cls) -> "CumulativeState":
@@ -59,6 +65,10 @@ class CumulativeState:
             cls_touch_shas={},
             mod_touch_meta={},
             ctx_touch_meta={},
+            cls_touch_meta={},
+            fn_touch_shas={},
+            fn_touch_meta={},
+            fn_churn={},
         )
 
     def copy(self) -> "CumulativeState":
@@ -75,6 +85,10 @@ class CumulativeState:
             cls_touch_shas={key: set(val) for key, val in self.cls_touch_shas.items()},
             mod_touch_meta={key: dict(val) for key, val in self.mod_touch_meta.items()},
             ctx_touch_meta={key: dict(val) for key, val in self.ctx_touch_meta.items()},
+            cls_touch_meta={key: dict(val) for key, val in self.cls_touch_meta.items()},
+            fn_touch_shas={key: set(val) for key, val in self.fn_touch_shas.items()},
+            fn_touch_meta={key: dict(val) for key, val in self.fn_touch_meta.items()},
+            fn_churn=dict(self.fn_churn),
         )
 
     @classmethod
@@ -110,6 +124,19 @@ class CumulativeState:
                 for sha, meta_tup in meta_map.items():
                     target_meta.setdefault(sha, meta_tup)
 
+            for cls_key, meta_map in other.cls_touch_meta.items():
+                target_meta = merged.cls_touch_meta.setdefault(cls_key, {})
+                for sha, meta_tup in meta_map.items():
+                    target_meta.setdefault(sha, meta_tup)
+
+            for fn_key, shas in other.fn_touch_shas.items():
+                merged.fn_touch_shas.setdefault(fn_key, set()).update(shas)
+
+            for fn_key, meta_map in other.fn_touch_meta.items():
+                target_meta = merged.fn_touch_meta.setdefault(fn_key, {})
+                for sha, meta_tup in meta_map.items():
+                    target_meta.setdefault(sha, meta_tup)
+
             for path, count in other.mod_churn.items():
                 if path not in merged.mod_touch_shas and path not in merged.mod_churn:
                     merged.mod_churn[path] = count
@@ -137,6 +164,9 @@ class CumulativeState:
 
         for cls_key, shas in merged.cls_touch_shas.items():
             merged.cls_churn[cls_key] = len(shas)
+
+        for fn_key, shas in merged.fn_touch_shas.items():
+            merged.fn_churn[fn_key] = len(shas)
 
         return merged
 
@@ -197,20 +227,30 @@ def update_cumulative_metrics(
         if commit.refs:
             state.ctx_refs.setdefault(ctx, set()).update(commit.refs)
 
-    # Attribute class-level churn only on non-merge commits or conflict-resolution merges.
+    # Attribute class-level and callable-level churn only on non-merge or conflict merges.
     if len(commit.parents) < 2 or commit.changed_files:
         touched_classes: set[tuple[str, str]] = set()
+        touched_functions: set[tuple[str, str]] = set()
         for delta in deltas:
             if delta.kind == "class":
                 touched_classes.add((delta.module, delta.symbol))
             elif delta.kind in {"method", "field"} and "." in delta.symbol:
                 cls_name = delta.symbol.split(".", 1)[0]
                 touched_classes.add((delta.module, cls_name))
+            if delta.kind in {"function", "method"}:
+                touched_functions.add((delta.module, delta.symbol))
 
         for key in touched_classes:
             cls_shas = state.cls_touch_shas.setdefault(key, set())
             cls_shas.add(commit.sha)
+            state.cls_touch_meta.setdefault(key, {}).setdefault(commit.sha, touch_entry)
             state.cls_churn[key] = len(cls_shas)
+
+        for fn_key in touched_functions:
+            fn_shas = state.fn_touch_shas.setdefault(fn_key, set())
+            fn_shas.add(commit.sha)
+            state.fn_touch_meta.setdefault(fn_key, {}).setdefault(commit.sha, touch_entry)
+            state.fn_churn[fn_key] = len(fn_shas)
 
     return state
 
@@ -330,11 +370,104 @@ def summarize_touch_window(
     }
 
 
+def _format_utc_iso_date(unix_ts: int) -> str:
+    """Format a positive Unix timestamp as a UTC `YYYY-MM-DD` date string."""
+    if unix_ts <= 0:
+        return ""
+    return datetime.fromtimestamp(unix_ts, tz=UTC).strftime("%Y-%m-%d")
+
+
+def compute_temporal_intervals(
+    touch_meta: dict[str, TouchMetaEntry] | None,
+    *,
+    snapshot_ts: int,
+    history_completeness: str = "complete",
+) -> dict[str, Any]:
+    """Compute snapshot-anchored temporal interval metrics matching SPEC-0032.
+
+    All age and recency values are computed strictly against `snapshot_ts`
+    (`commit.file_ts`), never wall-clock `now`.
+
+    Args:
+        touch_meta: Mapping from full commit SHA to `(commit_index, short_sha, unix_ts)`.
+        snapshot_ts: Snapshot commit Unix timestamp in seconds.
+        history_completeness: `"complete"` or `"partial"` when history exists.
+
+    Returns:
+        Dictionary containing `birth_sha`, `birth_date`, `last_touch_sha`,
+        `last_touch_date`, `age_days_at_snapshot`, `last_touch_days_at_snapshot`,
+        `median_days_between_changes`, `mean_days_between_changes`,
+        `change_interval_count`, `max_silence_days`, and `history_completeness`.
+    """
+    if not touch_meta:
+        return {
+            "birth_sha": "",
+            "birth_date": "",
+            "last_touch_sha": "",
+            "last_touch_date": "",
+            "age_days_at_snapshot": None,
+            "last_touch_days_at_snapshot": None,
+            "median_days_between_changes": None,
+            "mean_days_between_changes": None,
+            "change_interval_count": 0,
+            "max_silence_days": None,
+            "history_completeness": "unavailable",
+        }
+
+    # Sort touch entries deterministically by commit index, timestamp, and short SHA.
+    entries = sorted(touch_meta.values(), key=lambda item: (item[0], item[2], item[1]))
+    _first_idx, first_short, first_ts = entries[0]
+    _last_idx, last_short, last_ts = entries[-1]
+
+    age_days: int | None = (
+        max(0, (snapshot_ts - first_ts) // _SECONDS_PER_DAY)
+        if (snapshot_ts > 0 and first_ts > 0)
+        else None
+    )
+    last_touch_days: int | None = (
+        max(0, (snapshot_ts - last_ts) // _SECONDS_PER_DAY)
+        if (snapshot_ts > 0 and last_ts > 0)
+        else None
+    )
+
+    # Compute consecutive inter-change day intervals from sorted positive timestamps.
+    sorted_ts = sorted(ts for _idx, _sha, ts in entries if ts > 0)
+    if len(sorted_ts) >= 2:
+        intervals = [
+            max(0.0, (sorted_ts[i] - sorted_ts[i - 1]) / float(_SECONDS_PER_DAY))
+            for i in range(1, len(sorted_ts))
+        ]
+        change_interval_count = len(intervals)
+        median_days: float | None = round(float(statistics.median(intervals)), 2)
+        mean_days: float | None = round(sum(intervals) / len(intervals), 2)
+        max_silence: int | None = int(max(intervals))
+    else:
+        change_interval_count = 0
+        median_days = None
+        mean_days = None
+        max_silence = None
+
+    return {
+        "birth_sha": first_short,
+        "birth_date": _format_utc_iso_date(first_ts),
+        "last_touch_sha": last_short,
+        "last_touch_date": _format_utc_iso_date(last_ts),
+        "age_days_at_snapshot": age_days,
+        "last_touch_days_at_snapshot": last_touch_days,
+        "median_days_between_changes": median_days,
+        "mean_days_between_changes": mean_days,
+        "change_interval_count": change_interval_count,
+        "max_silence_days": max_silence,
+        "history_completeness": history_completeness,
+    }
+
+
 __all__: list[str] = [
     "CumulativeState",
     "TouchMetaEntry",
     "classify_commit_category",
     "compute_docstring_coverage",
+    "compute_temporal_intervals",
     "derive_brand_mark",
     "summarize_touch_window",
     "update_cumulative_metrics",

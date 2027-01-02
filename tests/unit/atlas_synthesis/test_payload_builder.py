@@ -2181,14 +2181,24 @@ def test_build_atlas_payload_wave30_quality_rules_max_cc_owner_and_provisional()
         "symbol": "mid_fn",
         "file": "src/atl/alpha/a.py",
         "line": 20,
+        "end_line": 30,
         "cc": 3,
+        "max_nesting_depth": 0,
+        "loc": 11,
+        "churn": 0,
+        "last_touch_date": "",
     }
     assert mods["atl.alpha.b"]["max_cc_owner"] == {
         "module": "atl.alpha.b",
         "symbol": "peak_fn",
         "file": "src/atl/alpha/b.py",
         "line": 42,
+        "end_line": 60,
         "cc": 9,
+        "max_nesting_depth": 0,
+        "loc": 19,
+        "churn": 0,
+        "last_touch_date": "",
     }
     assert mods["atl.empty"]["complexity_max"] == 0
     assert mods["atl.empty"]["max_cc_owner"] is None
@@ -2203,7 +2213,12 @@ def test_build_atlas_payload_wave30_quality_rules_max_cc_owner_and_provisional()
         "symbol": "peak_fn",
         "file": "src/atl/alpha/b.py",
         "line": 42,
+        "end_line": 60,
         "cc": 9,
+        "max_nesting_depth": 0,
+        "loc": 19,
+        "churn": 0,
+        "last_touch_date": "",
     }
 
     empty_ctx = ctxs["empty"]
