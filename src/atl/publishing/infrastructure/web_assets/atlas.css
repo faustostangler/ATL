@@ -5519,8 +5519,9 @@ mark.tree-match,
   position: relative;
   flex: 1 1 auto;
   min-width: 0;
+  max-height: 120px;
   overflow-x: auto;
-  overflow-y: hidden;
+  overflow-y: auto;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background: #f8fafc;

@@ -420,6 +420,10 @@ def test_head_fast_path_skips_upfront_diff_tree_and_hydrates_lazily(tmp_path: Pa
     ) = orch.synthesize_head_fast_path(target="main", all_branches=True, git_repo_override=adapter)
     assert payload["payload_generation"] == 1
     assert len(calls) == 1, f"Expected only HEAD diff-tree hydrated, got {len(calls)}"
+    assert payload["branches"], "Expected non-empty branches metadata"
+    assert (len(commits) - 1) in payload["branches"][0]["commit_indices"], (
+        "Active branch commit_indices must reference full DAG positions, not [0]"
+    )
 
     orch.run_incremental_backfill(
         commits=commits,

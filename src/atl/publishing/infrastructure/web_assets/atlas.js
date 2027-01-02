@@ -641,13 +641,32 @@
     documentsMap = payload.documents && typeof payload.documents === "object" ? payload.documents : {};
     repoRoot = String(payload.repo_root || "");
     branches = normalizeBranchesForPayload(payload, commits);
+    const tipIdxOf = (b) => (b && b.commit_indices && b.commit_indices.length
+      ? b.commit_indices[b.commit_indices.length - 1]
+      : -1);
+    const readyHeadIdx = payload.head_sha
+      ? commits.findIndex((c) => c && c.sha === payload.head_sha && c.ingestion_state === "ready")
+      : -1;
+    const isBranchTipReady = (b) => {
+      const idx = tipIdxOf(b);
+      return idx >= 0 && commits[idx] && commits[idx].ingestion_state === "ready";
+    };
     defaultBranchObj =
       branches.find((b) => payload.default_branch && b.name === payload.default_branch) ||
       branches.find((b) => b.is_default) ||
       branches[0];
+
+    // On partial payloads, prefer the branch owning the ready target HEAD so Blueprint Z0 is populated immediately.
+    if (readyHeadIdx >= 0 && !isBranchTipReady(defaultBranchObj)) {
+      const readyBranch =
+        branches.find((b) => b.is_current && tipIdxOf(b) === readyHeadIdx) ||
+        branches.find((b) => b.commit_indices && b.commit_indices.includes(readyHeadIdx));
+      if (readyBranch) defaultBranchObj = readyBranch;
+    }
     defaultBranchName = defaultBranchObj ? defaultBranchObj.name : "HEAD";
     const initialIndices = defaultBranchObj ? defaultBranchObj.commit_indices : [];
-    const initialBranchPos = Math.max(0, initialIndices.length - 1);
+    const headPos = readyHeadIdx >= 0 ? initialIndices.indexOf(readyHeadIdx) : -1;
+    const initialBranchPos = headPos >= 0 ? headPos : Math.max(0, initialIndices.length - 1);
     const initialCommitIndex = initialIndices.length ? initialIndices[initialBranchPos] : 0;
     return { initialIndices, initialBranchPos, initialCommitIndex };
   }

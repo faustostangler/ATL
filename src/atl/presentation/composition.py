@@ -19,6 +19,7 @@ from typing import Any
 from atl.atlas_synthesis.application.use_cases import SynthesizeAtlasUseCase
 from atl.atlas_synthesis.domain.errors import SynthesisCancelledError
 from atl.atlas_synthesis.domain.metrics import derive_brand_mark
+from atl.atlas_synthesis.domain.payload_builder import _build_branches_payload
 from atl.atlas_synthesis.infrastructure.json_writer import JsonAtlasWriter
 from atl.code_analysis.application.use_cases import BlobAstCache, BuildRepoSnapshotUseCase
 from atl.code_analysis.domain.diff_engine import diff_snapshots, update_lineage
@@ -892,6 +893,18 @@ class AtlasOrchestrator:
             c.get("ingestion_state") in ("queued", "partial") for c in commits_payload
         )
         target_payload["commits"] = commits_payload
+
+        # Recompute branch commit_indices against the full DAG for accurate commit mapping.
+        full_branches_payload, full_branch_names_by_idx, _ = _build_branches_payload(
+            commits=commits,
+            branches=branches_tuple,
+            resolved_default_branch=resolved_target,
+            target_branch_name=resolved_target,
+        )
+        for idx, entry in enumerate(commits_payload):
+            if idx in full_branch_names_by_idx:
+                entry["branches"] = full_branch_names_by_idx[idx]
+        target_payload["branches"] = full_branches_payload
         target_payload["head_sha"] = target_commit.sha
         target_payload["payload_generation"] = 1
         target_payload["provisional_metrics"] = has_pending
