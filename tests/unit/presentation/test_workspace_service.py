@@ -638,3 +638,64 @@ def test_workspace_service_wave28_enrichment_prioritize_and_multiphase_status(
 
     with pytest.raises(ValueError, match="hexadecimal"):
         service.prioritize_commit(slug, "not-a-sha")
+
+
+def test_workspace_service_wave30_priority_backfill_and_previous_project(
+    tmp_path: Path,
+) -> None:
+    """Verify consume_priority_backfill ordering, previous_project tracking, and monotonicity."""
+    repo_a = _init_sample_repo(tmp_path / "repo_a", "repo_a")
+    repo_b = _init_sample_repo(tmp_path / "repo_b", "repo_b")
+    data_dir = tmp_path / "cache"
+    service = WorkspaceProjectService(data_dir=data_dir, workspace_dir=tmp_path)
+
+    loaded_a = service.load_project(str(repo_a))
+    slug_a = loaded_a["metadata"]["slug"]
+    status_a = service.get_project_status(slug_a)
+    assert status_a["provisional_metrics"] is False
+    assert status_a["previous_project"] == ""
+
+    loaded_b = service.load_project(str(repo_b))
+    slug_b = loaded_b["metadata"]["slug"]
+    status_b = service.get_project_status(slug_b)
+    assert status_b["provisional_metrics"] is False
+    assert status_b["previous_project"] == slug_a
+
+    # Queue priority commit and verify target + immediate neighbors drain first.
+    s0 = "0" * 10
+    s1 = "1" * 10
+    s2 = "2" * 10
+    s3 = "3" * 10
+    s4 = "4" * 10
+    unknown = "f" * 10
+    service.prioritize_commit(slug_b, unknown)
+    service.prioritize_commit(slug_b, s2)
+    ordered = service.consume_priority_backfill(slug_b, [s0, s1, s2, s3, s4])
+    assert ordered == [s2, s1, s3, s0, s4]
+
+    # Queue is drained after consume_priority_backfill returns.
+    assert service.consume_priority_backfill(slug_b, [s0, s1, s2, s3, s4]) == [s0, s1, s2, s3, s4]
+
+    # Stage current counters must never regress across status polls.
+    with service._bg_lock:
+        service._progress_by_slug[slug_b] = {
+            "slug": slug_b,
+            "active": True,
+            "stage": "backfill",
+            "label": "Backfilling",
+            "current": 4,
+            "total": 10,
+            "percent": 40,
+            "elapsed_s": 1.0,
+            "cancelled": False,
+        }
+    poll_1 = service.get_project_status(slug_b)
+    backfill_1 = next(s for s in poll_1["stages"] if s["id"] == "backfill")
+    assert backfill_1["current"] == 4
+    assert poll_1["provisional_metrics"] is True
+
+    with service._bg_lock:
+        service._progress_by_slug[slug_b]["current"] = 2
+    poll_2 = service.get_project_status(slug_b)
+    backfill_2 = next(s for s in poll_2["stages"] if s["id"] == "backfill")
+    assert backfill_2["current"] == 4

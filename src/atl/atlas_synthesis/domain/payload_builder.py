@@ -18,6 +18,8 @@ from atl.atlas_synthesis.domain.architecture_rules import (
 from atl.atlas_synthesis.domain.concurrency_analyzer import analyze_commit_concurrency
 from atl.atlas_synthesis.domain.config_analyzer import analyze_commit_config
 from atl.atlas_synthesis.domain.coverage import (
+    QUALITY_COVERAGE_THRESHOLD_PCT,
+    QUALITY_DOCSTRING_THRESHOLD,
     classify_module_quality,
     parse_coverage_report,
 )
@@ -97,6 +99,16 @@ _SOURCE_PREVIEW_MAX_LINES = 80
 _PROJECT_DOC_MAX_CHARS = 12000
 _REF_ID_RE = re.compile(r"\b((?:ADR|SPEC)-\d{3,4})\b", re.IGNORECASE)
 _REF_EXCERPT_MAX_CHARS = 180
+
+
+def _max_cc_owner_sort_key(owner: dict[str, Any]) -> tuple[int, str, str, int]:
+    """Return deterministic tie-break key: highest `cc`, then `module`, `symbol`, `line`."""
+    return (
+        -int(owner["cc"]),
+        str(owner["module"]),
+        str(owner["symbol"]),
+        int(owner["line"]),
+    )
 
 
 def _bound_ref_excerpt(text: str) -> str:
@@ -845,6 +857,7 @@ def _build_commit_entry(
     config_inputs: list[dict[str, Any]] = []
     sources_by_path: dict[str, str | None] = {}
     ctx_acc: dict[str, dict[str, int]] = {}
+    ctx_max_cc_owner: dict[str, dict[str, Any] | None] = {}
     total_loc = 0
     total_classes = 0
     total_methods = 0
@@ -866,6 +879,21 @@ def _build_commit_entry(
         complexity_sum = sum(fn.complexity for fn in all_fns) if all_fns else 0
         complexity_max = max(fn.complexity for fn in all_fns) if all_fns else 0
         has_callables = bool(all_fns)
+
+        # Resolve the single callable owning peak cyclomatic complexity in this module.
+        mod_max_cc_owner: dict[str, Any] | None = None
+        if all_fns:
+            owner_candidates = [
+                {
+                    "module": mod.module,
+                    "symbol": fn.qualified_name or fn.name,
+                    "file": mod.path,
+                    "line": fn.lineno,
+                    "cc": fn.complexity,
+                }
+                for fn in all_fns
+            ]
+            mod_max_cc_owner = min(owner_candidates, key=_max_cc_owner_sort_key)
         n_methods = sum(len(cls.methods) for cls in mod.classes)
         n_fields = sum(len(cls.fields) for cls in mod.classes)
 
@@ -909,6 +937,14 @@ def _build_commit_entry(
         acc["functions"] += len(mod.functions)
         acc["type_aliases"] += len(mod.type_aliases)
         acc["complexity_sum"] += complexity_sum
+
+        # Track true peak single-callable CC owner across modules in this context.
+        if mod_max_cc_owner is not None:
+            current_owner = ctx_max_cc_owner.get(ctx_name)
+            if current_owner is None or _max_cc_owner_sort_key(
+                mod_max_cc_owner
+            ) < _max_cc_owner_sort_key(current_owner):
+                ctx_max_cc_owner[ctx_name] = mod_max_cc_owner
 
         mod_source = (
             source_lookup(snapshot.rev, mod.path)
@@ -1005,10 +1041,12 @@ def _build_commit_entry(
                 "churn": state.mod_churn.get(mod.path, 0),
                 **mod_recency,
                 "complexity_max": complexity_max,
+                "max_cc_owner": mod_max_cc_owner,
                 "complexity_sum": complexity_sum,
                 "docstring_coverage": doc_cov,
                 "coverage_pct": coverage_pct,
                 "quality_state": quality_state,
+                "quality_status": quality_state,
                 "source_preview": _build_source_preview(source_lookup, snapshot.rev, mod.path),
                 "effects": mod_effects,
                 "mapped_tests": mapped_tests,
@@ -1030,6 +1068,12 @@ def _build_commit_entry(
             "methods": acc["methods"],
             "functions": acc["functions"],
             "type_aliases": acc["type_aliases"],
+            "complexity_max": (
+                int(ctx_owner["cc"])
+                if (ctx_owner := ctx_max_cc_owner.get(ctx_name)) is not None
+                else 0
+            ),
+            "max_cc_owner": ctx_max_cc_owner.get(ctx_name),
             "complexity_sum": acc["complexity_sum"],
             "churn": state.ctx_churn.get(ctx_name, 0),
             **summarize_touch_window(
@@ -1317,6 +1361,15 @@ def _build_commit_entry(
         "edges": edges_payload,
         "architecture_rules": architecture_rules_payload,
         "coverage_status": coverage_report.to_dict(),
+        "quality_rules": {
+            "docstring_threshold": QUALITY_DOCSTRING_THRESHOLD,
+            "coverage_threshold_pct": QUALITY_COVERAGE_THRESHOLD_PCT,
+            "coverage_field": "coverage_pct",
+            "complete_rule": (
+                "mapped_tests > 0 AND docstring_coverage >= 80% "
+                "(or coverage_pct >= 80% when artifact supplied)"
+            ),
+        },
         "effects_summary": effects_summary,
         "config_map": config_analysis["config_map"],
         "persistence_map": persistence_analysis["persistence_map"],
@@ -1497,6 +1550,7 @@ def build_atlas_payload(
         "head_sha": head_sha,
         "default_branch": resolved_default_branch,
         "branches": branches_payload,
+        "provisional_metrics": any(c.get("ingestion_state") != "ready" for c in commits_payload),
         "commits": commits_payload,
         "lineage": dict(sorted(lineage_records.items())),
         "lineage_summary": {
